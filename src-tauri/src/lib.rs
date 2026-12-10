@@ -365,6 +365,8 @@ struct ImportPreview {
     count: usize,
     sample: Vec<import::Item>,
     has_settings: bool,
+    /// lines / entries that were not an http(s) download
+    skipped: usize,
 }
 
 /// Tasks > Import: the file comes from the native dialog; nothing is added before [Add] (I-03 preview)
@@ -377,8 +379,8 @@ fn import_pick(app: A) -> R<Option<ImportPreview>> {
         return Err("too-large".into());
     }
     let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
-    let (items, set) = import::parse_file(&p.display().to_string(), &bytes)?;
-    let pv = ImportPreview { count: items.len(), sample: items.iter().take(50).cloned().collect(), has_settings: set.is_some() };
+    let (items, set, skipped) = import::parse_file(&p.display().to_string(), &bytes)?;
+    let pv = ImportPreview { count: items.len(), sample: items.iter().take(50).cloned().collect(), has_settings: set.is_some(), skipped };
     *lock(&app.import_pending) = Some((items, set));
     Ok(Some(pv))
 }
