@@ -237,7 +237,7 @@ export async function act(r: Row, a: Action | undefined, onWhy: (k: string) => v
     case "findVideo":
       return useStore.getState().setDlg({ k: "video", url: r.url });
     case "newName": {
-      const id = await api.addUrl(r.url);
+      const id = await api.addUrl(r.url, true);
       return id;
     }
   }

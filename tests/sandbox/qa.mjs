@@ -319,7 +319,8 @@ const gdmWins = () =>
     .map((s) => s.trim().split(" ").map(Number))
     .filter((a) => a.length === 6)
     .map(([x, y, w, h, cx, cy]) => ({ x, y, w, h, cx, cy }));
-const isDl = (r) => Math.abs(r.w - 520 * SCALE) < 60 && Math.abs(r.h - 360 * SCALE) < 60;
+// views A/B/C resize the window (A 520 wide, B/C 460; 274 to 360 tall); the main window starts at 1100x700
+const isDl = (r) => r.w <= 600 * SCALE && r.w >= 400 * SCALE && r.h <= 420 * SCALE && r.h >= 220 * SCALE;
 const dlShown = () => gdmWins().filter(isDl);
 const mainShown = () => gdmWins().some((r) => !isDl(r));
 const dlConns = new Map(); // DevTools target id -> Cdp

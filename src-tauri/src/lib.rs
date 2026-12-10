@@ -739,13 +739,14 @@ fn folder_check(app: A) -> FolderCheck {
 
 /// [+] / paste / drop: the user typed this URL (W-02: a LAN host is fine without asking)
 #[tauri::command]
-fn add_url(app: A, url: String) -> R<String> {
+fn add_url(app: A, url: String, again: Option<bool>) -> R<String> {
     let url = url.trim().to_string();
     if url.len() > gdm_bridge::MAX_URL {
         return Err("bad-url".into());
     }
-    // the same link is already in the list, not finished: its window, never a second job
-    if let Some(id) = app.unfinished_job(&url) {
+    // the same link is already in the list, not finished: its window, never a second job (unless the user
+    // asked for another copy under a new name)
+    if let Some(id) = app.unfinished_job(&url).filter(|_| again != Some(true)) {
         capture(app.inner(), &id);
         return Ok(id);
     }

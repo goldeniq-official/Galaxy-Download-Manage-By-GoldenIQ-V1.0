@@ -96,7 +96,7 @@ export const api = {
   settingsSet: (patch: Partial<Settings>) => call<Settings>("settings_set", { patch }),
   pickDownloadDir: () => call<string | null>("pick_download_dir"),
   folderCheck: () => call<FolderCheck>("folder_check"),
-  addUrl: (url: string) => call<string>("add_url", { url }),
+  addUrl: (url: string, again = false) => call<string>("add_url", { url, again }),
   infoConfirm: (id: string, name: string | null, category: string | null, later: boolean, dir: string | null = null) => call<string>("info_confirm", { id, name, category, later, dir }),
   infoCancel: (id: string) => call<void>("info_cancel", { id }),
   start: (id: string, decision?: "restart" | "continue") => call<void>("job_start", { id, decision: decision ?? null }),
