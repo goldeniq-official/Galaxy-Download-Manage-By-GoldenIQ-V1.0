@@ -33,6 +33,8 @@ let settings: Settings = {
   force_key: "ctrl",
   bypass_key: "alt",
   show_info: true,
+  show_progress: true,
+  show_done: true,
   video_button: false,
   clipboard: false,
   update_mode: "auto",
@@ -224,7 +226,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
         .filter((j) => j.state === "downloading")
         .map((j) => (POP ? popLive(j) : { id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]] }));
       return {
-        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), windowed: POP ? jobs.map((j) => j.id) : [], toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
+        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), popups: POP ? jobs.map((j) => j.id) : [], nav: null, toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
         update: { state: P.get("update") ?? "idle", version: "0.9.1", security: P.get("update") === "ready", notes_km: null, notes_en: null, error: null },
       };
     }

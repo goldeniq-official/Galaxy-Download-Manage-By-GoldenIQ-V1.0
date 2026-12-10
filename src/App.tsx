@@ -228,7 +228,8 @@ export async function act(r: Row, a: Action | undefined, onWhy: (k: string) => v
 }
 
 /** double-click / Enter: a finished file opens (a program opens its folder instead), anything else opens its window */
-const openRow = (r: Row, onWhy: (k: string) => void) => (isDone(r) ? void act(r, view(r).action, onWhy) : void api.popupOpen(r.id));
+const openRow = (r: Row, onWhy: (k: string) => void) =>
+  isDone(r) ? void act(r, view(r).action, onWhy) : void api.popupOpen(r.id).catch((e) => errText(e) === "busy" && useStore.getState().notify("busy", r.name));
 
 /** "Added": Today 14:02, Yesterday, 12 Dec */
 function added(t: TFunction, lang: string, sec: number) {
@@ -281,6 +282,14 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   const scroller = useRef<HTMLDivElement>(null);
   const v = useVirtualizer({ count: rows.length, getScrollElement: () => scroller.current, estimateSize: () => ROW_H, overscan: 8 });
   const curIdx = rows.findIndex((r) => r.id === cur);
+  // a job shown from the tray or a download window (tick nav "job:<id>") scrolls into view once
+  const reveal = useStore((s) => s.reveal);
+  useEffect(() => {
+    if (!reveal) return;
+    const i = rows.findIndex((r) => r.id === reveal);
+    if (i >= 0) v.scrollToIndex(i, { align: "center" });
+    useStore.setState({ reveal: null });
+  }, [reveal, rows, v]);
   const picked = rows.filter((r) => sel.has(r.id));
   const total = Object.values(live).reduce((a, l) => a + l.speed, 0);
   const title = nav.startsWith("cat:")
@@ -707,9 +716,9 @@ function InfoDialog() {
   const live = useStore((s) => s.live);
   const settings = useStore((s) => s.settings)!;
   const closed = useStore((s) => s.infoClosed);
-  const windowed = useStore((s) => s.tick?.windowed);
+  const popups = useStore((s) => s.tick?.popups);
   // a capture shown in its own download window is decided there
-  const items = pending.filter((p) => !closed.includes(p.id) && !windowed?.includes(p.id));
+  const items = pending.filter((p) => !closed.includes(p.id) && !popups?.includes(p.id));
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [name, setName] = useState("");
   const [cat, setCat] = useState("");
@@ -909,7 +918,7 @@ function WhyDialog({ k, onClose }: { k: string; onClose: () => void }) {
 }
 
 /** Mazer toast tones: the card is washed from the left in the kind's colour, the badge is filled with it */
-const toneOf = (k: string) => (k === "blocked" || k === "failed" || k === "error" ? "err" : k === "unprotected" ? "warn" : k === "info" || k === "refresh" || k === "video-link" ? "info" : "ok");
+const toneOf = (k: string) => (k === "blocked" || k === "failed" || k === "error" ? "err" : k === "unprotected" ? "warn" : k === "info" || k === "busy" || k === "refresh" || k === "video-link" ? "info" : "ok");
 
 function Toasts() {
   const { t } = useTranslation();
@@ -931,7 +940,7 @@ function Toasts() {
       {toasts.map((x) => (
         <div key={x.n} className={"toast " + x.kind} data-tone={toneOf(x.kind)}>
           <span className="badge">
-            <Icon n={x.kind === "blocked" || x.kind === "failed" || x.kind === "error" ? "warning-circle" : x.kind === "info" ? "info" : x.kind === "video-link" ? "file-video" : x.kind === "unprotected" ? "warning" : "check-circle"} />
+            <Icon n={x.kind === "blocked" || x.kind === "failed" || x.kind === "error" ? "warning-circle" : x.kind === "info" || x.kind === "busy" ? "info" : x.kind === "video-link" ? "file-video" : x.kind === "unprotected" ? "warning" : "check-circle"} />
           </span>
           <div className="tt">
             <b>{x.kind === "info" ? t(`toast.infoMsg.${x.name}`, { defaultValue: x.name }) : t(`toast.${x.kind}`, { defaultValue: x.kind })}</b>

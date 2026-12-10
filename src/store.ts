@@ -19,6 +19,8 @@ interface S {
   /** selected rows (Ctrl/Shift+click, Ctrl+A); cur = the row with keyboard focus and the Shift+click anchor */
   sel: Set<string>;
   cur: string | null;
+  /** a row to scroll into view once (tick nav "job:<id>") */
+  reveal: string | null;
   toasts: Toast[];
   tick: Tick | null;
   adding: boolean;
@@ -55,6 +57,7 @@ export const useStore = create<S>((set, get) => ({
   nav: "all",
   sel: new Set(),
   cur: null,
+  reveal: null,
   toasts: [],
   tick: null,
   adding: false,
@@ -121,6 +124,12 @@ export async function boot() {
       // within one tick too: the newest toast per download wins
       const fresh = t.toasts.filter((x, i, all) => x.kind !== "countdown" && (!x.id || !all.slice(i + 1).some((y) => y.id === x.id && y.kind !== "countdown")));
       const ids = new Set(fresh.map((x) => x.id).filter(Boolean));
+      if (t.nav === "add") set({ adding: true });
+      else if (t.nav === "settings") set({ settingsOpen: true });
+      else if (t.nav?.startsWith("job:")) {
+        const id = t.nav.slice(4);
+        set({ nav: "all", q: "", sel: new Set([id]), cur: id, reveal: id });
+      }
       set({ tick: t, live, ...(fresh.length ? { toasts: [...st.toasts.filter((x) => !ids.has(x.id)), ...fresh].slice(-4) } : {}) });
       if (t.rev !== st.rev) {
         await st.refresh();

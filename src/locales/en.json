@@ -54,7 +54,8 @@
     "hashMismatch": "Verification failed · file not saved",
     "reparse": "This folder cannot be used (junction or link)",
     "badRange": "The server sent wrong data · stopped to protect the file",
-    "failed": "Failed"
+    "failed": "Failed",
+    "fat32": "Files of 4 GB or more can't be saved on a FAT32 drive. Choose another folder."
   },
   "act": {
     "open": "Open",
@@ -140,7 +141,8 @@
     "chooseQuality": "Choose quality",
     "dismiss": "Dismiss",
     "video-link": "Download this video?",
-    "grabbed": "Added from the site grabber"
+    "grabbed": "Added from the site grabber",
+    "busy": "All four download windows are open"
   },
   "banner": {
     "restored": "The list was restored from backup {{name}} · downloads found on disk were recovered",

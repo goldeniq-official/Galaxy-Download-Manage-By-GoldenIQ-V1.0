@@ -60,6 +60,8 @@ export function view(r: Row, live?: Live): View {
       return detail(r).includes(".part")
         ? { key: "foreignPart", tone: "warn", action: "newName" }
         : { key: "askResume", tone: "warn", action: "fresh", second: "continueRisk", bar, barTone: "warn" };
+    case "Fat32TooBig":
+      return { key: "fat32", tone: "err" };
     case "DiskFull":
       return { key: "diskFull", tone: "err", action: "retry" };
     case "SizeExceeded":
