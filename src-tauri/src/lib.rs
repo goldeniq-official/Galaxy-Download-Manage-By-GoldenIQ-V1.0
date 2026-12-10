@@ -165,14 +165,23 @@ fn tick(app: A, w: tauri::WebviewWindow, toast_after: u64) -> R<Tick> {
     })
 }
 
+/// commands from a download window (dl-*) act only on that window's own job (defence in depth)
+fn own(w: &tauri::WebviewWindow, id: &str) -> R<()> {
+    if popup::may_act(w.label(), id) {
+        Ok(())
+    } else {
+        Err("not-this-window".into())
+    }
+}
+
 #[tauri::command]
 fn popup_job(w: tauri::WebviewWindow) -> Option<String> {
     popup::job_of(w.label())
 }
 
 #[tauri::command]
-fn popup_close(w: tauri::WebviewWindow) {
-    popup::release(w.app_handle(), w.label());
+fn popup_close(w: tauri::WebviewWindow, id: Option<String>) {
+    popup::release(w.app_handle(), w.label(), id.as_deref());
 }
 
 #[tauri::command]
@@ -195,7 +204,8 @@ async fn popup_open(app: A<'_>, h: AppHandle, id: String) -> R<()> {
 
 /// the folder for this one job, from the native picker; info_confirm takes it back as `dir`
 #[tauri::command]
-async fn pick_job_dir(app: A<'_>, id: String) -> R<Option<String>> {
+async fn pick_job_dir(app: A<'_>, w: tauri::WebviewWindow, id: String) -> R<Option<String>> {
+    own(&w, &id)?;
     let j = app.engine.job(&id).map_err(|e| e.code())?;
     let Some(p) = os::pick_folder(&j.dir) else { return Ok(None) };
     Ok(Some(cli::safe_dir(&p.display().to_string())?.display().to_string()))
@@ -756,19 +766,30 @@ fn add_url(app: A, url: String, again: Option<bool>) -> R<String> {
 }
 
 #[tauri::command]
-async fn info_confirm(app: A<'_>, id: String, name: Option<String>, category: Option<String>, later: bool, dir: Option<String>) -> R<String> {
+async fn info_confirm(
+    app: A<'_>,
+    w: tauri::WebviewWindow,
+    id: String,
+    name: Option<String>,
+    category: Option<String>,
+    later: bool,
+    dir: Option<String>,
+) -> R<String> {
+    own(&w, &id)?;
     // a folder for this job only; the same checks as the CLI's /p (exists, no Startup/Windows/Program Files)
     let dir = dir.filter(|d| !d.is_empty()).map(|d| cli::safe_dir(&d)).transpose()?;
     app.inner().clone().info_confirm(&id, name, category, later, dir).await
 }
 
 #[tauri::command]
-async fn info_cancel(app: A<'_>, id: String) -> R<()> {
+async fn info_cancel(app: A<'_>, w: tauri::WebviewWindow, id: String) -> R<()> {
+    own(&w, &id)?;
     app.inner().clone().info_cancel(&id).await
 }
 
 #[tauri::command]
-fn job_start(app: A, id: String, decision: Option<String>) -> R<()> {
+fn job_start(app: A, w: tauri::WebviewWindow, id: String, decision: Option<String>) -> R<()> {
+    own(&w, &id)?;
     let d = match decision.as_deref() {
         Some("restart") => Unverified::Restart,
         Some("continue") => Unverified::Continue,
@@ -784,13 +805,15 @@ fn job_start(app: A, id: String, decision: Option<String>) -> R<()> {
 }
 
 #[tauri::command]
-async fn job_pause(app: A<'_>, id: String) -> R<()> {
+async fn job_pause(app: A<'_>, w: tauri::WebviewWindow, id: String) -> R<()> {
+    own(&w, &id)?;
     app.inner().clone().pause_user(&id).await;
     Ok(())
 }
 
 #[tauri::command]
-async fn job_remove(app: A<'_>, id: String, delete_file: bool) -> R<()> {
+async fn job_remove(app: A<'_>, w: tauri::WebviewWindow, id: String, delete_file: bool) -> R<()> {
+    own(&w, &id)?;
     // removing an unfinished download deletes its .part: one key press must not throw away hours (IDM asks too)
     let j = app.engine.job(&id).map_err(|e| e.code())?;
     if j.state != "complete" && j.state != "unprotected" && j.done > 0 {
@@ -815,7 +838,8 @@ fn finished_path(app: &App, id: &str) -> R<(std::path::PathBuf, gdm_core::store:
 
 /// X-02: the path comes from the database; only a finished, protected, non-dangerous file opens directly
 #[tauri::command]
-fn job_open(app: A, id: String) -> R<()> {
+fn job_open(app: A, w: tauri::WebviewWindow, id: String) -> R<()> {
+    own(&w, &id)?;
     let (p, j) = finished_path(&app, &id)?;
     if j.state != "complete" {
         return Err("not-openable".into());
@@ -824,7 +848,8 @@ fn job_open(app: A, id: String) -> R<()> {
 }
 
 #[tauri::command]
-fn job_folder(app: A, id: String) -> R<()> {
+fn job_folder(app: A, w: tauri::WebviewWindow, id: String) -> R<()> {
+    own(&w, &id)?;
     let (p, j) = finished_path(&app, &id)?;
     let target = if matches!(j.state.as_str(), "complete" | "unprotected") { p } else { j.dir.clone() };
     os::open_folder(&target)
@@ -832,13 +857,15 @@ fn job_folder(app: A, id: String) -> R<()> {
 
 /// X-02: the page comes from the job's own referrer (or its URL), looked up by id
 #[tauri::command]
-fn job_page(app: A, id: String) -> R<()> {
+fn job_page(app: A, w: tauri::WebviewWindow, id: String) -> R<()> {
+    own(&w, &id)?;
     let j = app.engine.job(&id).map_err(|e| e.code())?;
     os::open_web(j.referrer.as_deref().filter(|r| r.starts_with("http")).unwrap_or(&j.url))
 }
 
 #[tauri::command]
-fn job_desc(app: A, id: String, text: String) -> R<()> {
+fn job_desc(app: A, w: tauri::WebviewWindow, id: String, text: String) -> R<()> {
+    own(&w, &id)?;
     let t: String = text.chars().take(2000).collect();
     lock(&app.engine.store).set_description(&id, (!t.is_empty()).then_some(t.as_str()))?;
     app.bump();
@@ -846,12 +873,18 @@ fn job_desc(app: A, id: String, text: String) -> R<()> {
 }
 
 #[tauri::command]
-fn job_conns(app: A, id: String, n: usize) {
+fn job_conns(app: A, w: tauri::WebviewWindow, id: String, n: usize) {
+    if own(&w, &id).is_err() {
+        return;
+    }
     app.set_conns(&id, n);
 }
 
 #[tauri::command]
-fn job_limit(app: A, id: String, kbps: u64) {
+fn job_limit(app: A, w: tauri::WebviewWindow, id: String, kbps: u64) {
+    if own(&w, &id).is_err() {
+        return;
+    }
     app.set_job_limit(&id, kbps);
 }
 

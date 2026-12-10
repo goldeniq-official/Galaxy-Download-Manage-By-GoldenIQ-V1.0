@@ -17,7 +17,7 @@ const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const POL = { enabled: true, exts: ["zip", "exe"], min_kb: 100, skip: [], force: "ctrl", bypass: "alt" };
 
 /** answer(msg, n) gives GDM's reply to the n-th message of that type (undefined = never answers) */
-function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false, resumeFails = false } = {}) {
+function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false, resumeFails = false, resumeStuck = false } = {}) {
   const st = {}; // id -> state the fake browser reports
   const items = {};
   const log = [];
@@ -51,7 +51,7 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
       onCreated: ev(),
       search: async ({ id }) => [{ ...items[id], id, ...(st[id] ?? { state: "in_progress" }) }],
       pause: (id) => (log.push(`pause:${id}`), pauseFails ? Promise.reject(new Error("done")) : ok()),
-      resume: (id) => (log.push(`resume:${id}`), (st[id] = resumeFails ? { state: "interrupted", canResume: false } : { state: "in_progress" }), ok()),
+      resume: (id) => (log.push(`resume:${id}`), (st[id] = resumeFails ? { state: "interrupted", canResume: false } : resumeStuck ? { state: "in_progress", paused: true } : { state: "in_progress" }), ok()),
       cancel: (id) => (log.push(`cancel:${id}`), (st[id] = { state: "interrupted" }), ok()),
       download: async (o) => (log.push(`download:${o.url}`), 99),
       erase: (q) => (log.push(`erase:${q.id}`), ok()),
@@ -149,6 +149,11 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   check(w.log.includes("download:https://h.test/f/a.zip") && w.session.went?.[0]?.why === "restarted", `resume failed on a GET: restarted in the browser, listed (${w.log.join(" ")})`);
   await w.create(dl({ id: 99 }));
   check(!w.log.includes("pause:99") && w.session.went.length === 1, "the restarted download is left to the browser silently");
+}
+{
+  const w = world({ resumeStuck: true, answer: (m) => (m.t === "handoff" ? { ok: false } : { ok: true }) });
+  await w.create(dl({}));
+  check(w.log.includes("download:https://h.test/f/a.zip") && w.session.went?.[0]?.why === "restarted", `resume left it paused: restarted in the browser, never stranded (${w.log.join(" ")})`);
 }
 {
   let w;

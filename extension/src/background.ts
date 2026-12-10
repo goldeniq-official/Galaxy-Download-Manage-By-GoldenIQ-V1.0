@@ -227,23 +227,22 @@ async function unpause(item: chrome.downloads.DownloadItem): Promise<string> {
     await new Promise((r) => setTimeout(r, 300)); // a failed resume shows as "interrupted" a moment later
     const [now] = await chrome.downloads.search({ id: item.id }).catch(() => [] as chrome.downloads.DownloadItem[]);
     if (!now || now.state === "complete") return "";
-    if (now.state !== "interrupted") continue;
-    if (now.canResume) {
-      await chrome.downloads.resume(item.id).catch(() => {});
-      continue;
-    }
-    if (methodOf(item) !== "GET") return "lost-resume";
-    const url = item.finalUrl || item.url;
-    restarting.add(url);
-    try {
-      handled.add(await chrome.downloads.download({ url }));
-      return "restarted";
-    } catch {
-      restarting.delete(url);
-      return "lost-resume";
-    }
+    if (now.state === "in_progress" && !now.paused) return "";
+    if (now.state === "interrupted" && !now.canResume) break;
+    await chrome.downloads.resume(item.id).catch(() => {}); // still paused, or interrupted but resumable
   }
-  return "";
+  // never left paused or interrupted in the browser: start it again (GET only) or tell the user
+  if (methodOf(item) !== "GET") return "lost-resume";
+  await chrome.downloads.cancel(item.id).catch(() => {});
+  const url = item.finalUrl || item.url;
+  restarting.add(url);
+  try {
+    handled.add(await chrome.downloads.download({ url }));
+    return "restarted";
+  } catch {
+    restarting.delete(url);
+    return "lost-resume";
+  }
 }
 
 /** the browser keeps this download: unpause it if we paused it, and say why unless the user chose it */

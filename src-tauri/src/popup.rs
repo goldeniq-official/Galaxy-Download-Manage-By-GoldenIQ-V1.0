@@ -94,11 +94,19 @@ fn free(h: &AppHandle, i: usize) {
     lock(&SLOTS)[i] = None;
 }
 
-/// popup_close: frees the slot, the job goes on
-pub fn release(h: &AppHandle, label: &str) {
+/// popup_close: frees the slot, the job goes on. `job`: what the window showed; a late close from a window that
+/// was given another job since then changes nothing
+pub fn release(h: &AppHandle, label: &str, job: Option<&str>) {
     if let Some(i) = slot_of(label) {
-        free(h, i);
+        if job.is_none_or(|j| lock(&SLOTS)[i].as_deref() == Some(j)) {
+            free(h, i);
+        }
     }
+}
+
+/// a download window may act only on the job it shows; the main window on any
+pub fn may_act(label: &str, id: &str) -> bool {
+    slot_of(label).is_none() || job_of(label).as_deref() == Some(id)
 }
 
 /// X / Esc: the capture view (job still waiting in Download Info) cancels like [Cancel]; any other view hides

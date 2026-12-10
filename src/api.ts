@@ -78,6 +78,8 @@ export interface Browser { key: string; name: string; installed: boolean; connec
 export interface FolderCheck { fs: string; free: number; dir: string }
 
 type Args = Record<string, unknown>;
+/** the job this download window shows: popup_close frees the window only while it still holds that job */
+let boundJob: string | null = null;
 let backend: ((cmd: string, args: Args) => Promise<unknown>) | null = null;
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -153,8 +155,8 @@ export const api = {
   jobSetUrl: (id: string, url: string) => call<void>("job_set_url", { id, url }),
   jobMove: (id: string) => call<string | null>("job_move", { id }),
   // v2 download windows (docs/v2/contract.md §1)
-  popupJob: () => call<string | null>("popup_job"),
-  popupClose: () => call<void>("popup_close"),
+  popupJob: () => call<string | null>("popup_job").then((id) => ((boundJob = id), id)),
+  popupClose: () => call<void>("popup_close", { id: boundJob }),
   showMainJob: (id: string) => call<void>("show_main_job", { id }),
   pickJobDir: (id: string) => call<string | null>("pick_job_dir", { id }),
   popupOpen: (id: string) => call<void>("popup_open", { id }),
