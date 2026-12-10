@@ -206,6 +206,12 @@ pub async fn serve(
         },
         "d" => {
             let Some(url) = url else { return json!({"ok": false, "error": "no-url"}) };
+            if let Some(id) = app.unfinished_job(&url) {
+                if !silent {
+                    crate::capture(app, &id);
+                }
+                return json!({"ok": true, "id": id});
+            }
             let target = match dir.as_deref().map(safe_dir) {
                 None => None,
                 Some(Ok(p)) => Some(p),

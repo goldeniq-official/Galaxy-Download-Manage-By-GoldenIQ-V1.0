@@ -739,6 +739,11 @@ fn add_url(app: A, url: String) -> R<String> {
     if url.len() > gdm_bridge::MAX_URL {
         return Err("bad-url".into());
     }
+    // the same link is already in the list, not finished: its window, never a second job
+    if let Some(id) = app.unfinished_job(&url) {
+        capture(app.inner(), &id);
+        return Ok(id);
+    }
     let id = app.add_and_start(&url, None, None, vec![], true, true)?;
     lock(&app.pending).push(id.clone());
     Ok(id)
@@ -748,9 +753,7 @@ fn add_url(app: A, url: String) -> R<String> {
 async fn info_confirm(app: A<'_>, id: String, name: Option<String>, category: Option<String>, later: bool, dir: Option<String>) -> R<String> {
     // a folder for this job only; the same checks as the CLI's /p (exists, no Startup/Windows/Program Files)
     let dir = dir.filter(|d| !d.is_empty()).map(|d| cli::safe_dir(&d)).transpose()?;
-    let new = app.inner().clone().info_confirm(&id, name, category, later, dir).await?;
-    popup::rebind(&id, &new);
-    Ok(new)
+    app.inner().clone().info_confirm(&id, name, category, later, dir).await
 }
 
 #[tauri::command]
@@ -1590,7 +1593,9 @@ GDM cannot open its data and will close.
                             a.push_toast("video-link", "", &u);
                             return;
                         }
-                        if let Ok(id) = a.add_and_start(&u, None, None, vec![], false, false) {
+                        if let Some(id) = a.unfinished_job(&u) {
+                            capture(&a, &id);
+                        } else if let Ok(id) = a.add_and_start(&u, None, None, vec![], false, false) {
                             lock(&a.pending).push(id.clone());
                             capture(&a, &id);
                         }

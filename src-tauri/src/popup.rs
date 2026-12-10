@@ -11,6 +11,8 @@ const W: f64 = 520.0;
 const H: f64 = 360.0;
 const GAP: f64 = 24.0;
 static SLOTS: Mutex<[Option<String>; N]> = Mutex::new([None, None, None, None]);
+/// jobs info_confirm is re-creating under a new id: gc leaves their windows alone until `rebind`
+static MOVING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn label(i: usize) -> String {
     format!("dl-{i}")
@@ -66,8 +68,9 @@ pub fn build(h: &AppHandle, i: usize) -> tauri::Result<WebviewWindow> {
     Ok(w)
 }
 
+/// the window is hidden before the slot is emptied: emptied first, a new capture could take slot 0 and then be
+/// hidden by this call
 fn free(h: &AppHandle, i: usize) {
-    lock(&SLOTS)[i] = None;
     if let Some(w) = h.get_webview_window(&label(i)) {
         if i == 0 {
             let _ = w.hide();
@@ -85,6 +88,7 @@ fn free(h: &AppHandle, i: usize) {
             let _ = w.destroy();
         }
     }
+    lock(&SLOTS)[i] = None;
 }
 
 /// popup_close: frees the slot, the job goes on
@@ -109,8 +113,13 @@ pub fn close(h: &AppHandle, label: &str) {
     }
 }
 
+pub fn hold(id: &str) {
+    lock(&MOVING).push(id.to_string());
+}
+
 /// info_confirm gave the job a new id (renamed or moved): its window follows
 pub fn rebind(old: &str, new: &str) {
+    lock(&MOVING).retain(|m| m != old);
     for j in lock(&SLOTS).iter_mut().filter(|j| j.as_deref() == Some(old)) {
         *j = Some(new.to_string());
     }
@@ -120,7 +129,7 @@ pub fn rebind(old: &str, new: &str) {
 pub fn gc(h: &AppHandle, app: &App) {
     let held: Vec<(usize, String)> = lock(&SLOTS).iter().enumerate().filter_map(|(i, j)| j.clone().map(|j| (i, j))).collect();
     for (i, id) in held {
-        if app.engine.job(&id).is_err() && lock(&SLOTS)[i].as_deref() == Some(id.as_str()) {
+        if !lock(&MOVING).contains(&id) && app.engine.job(&id).is_err() && lock(&SLOTS)[i].as_deref() == Some(id.as_str()) {
             free(h, i);
         }
     }
