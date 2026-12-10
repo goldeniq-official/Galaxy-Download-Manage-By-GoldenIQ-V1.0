@@ -5,7 +5,8 @@
 use serde_json::Value;
 
 /// Options GDM must never pass to yt-dlp (M-01): each one runs code, reads local files,
-/// writes files, hands the download to another program or sends credentials.
+/// writes files, hands the download to another program or sends credentials. The one exception is
+/// `--cookies` with the file `CookieFile` wrote (`ytdlp_args_with`).
 pub const FORBIDDEN: &[&str] = &[
     "--exec",
     "--config-location",
@@ -44,6 +45,11 @@ fn http_url(s: &str) -> Option<url::Url> {
 /// Needs yt-dlp >= 2024.10.22 (first release with `--no-plugin-dirs`); an older one stops on the
 /// unknown option, which fails safe.
 pub fn ytdlp_args(url: &str, proxy: &str) -> Result<Vec<String>, String> {
+    ytdlp_args_with(url, proxy, None)
+}
+
+/// `ytdlp_args` plus `--cookies <file>` when the browser sent a cookie with this handoff (`CookieFile`)
+pub fn ytdlp_args_with(url: &str, proxy: &str, cookies: Option<&CookieFile>) -> Result<Vec<String>, String> {
     let url = http_url(url).ok_or("bad-url")?;
     if !proxy.is_empty() {
         let p = url::Url::parse(proxy).map_err(|_| "bad-proxy")?;
@@ -54,6 +60,10 @@ pub fn ytdlp_args(url: &str, proxy: &str) -> Result<Vec<String>, String> {
             return Err("bad-proxy".into());
         }
     }
+    let cookie_path = match cookies {
+        Some(c) => Some(c.0.to_str().ok_or("bad-cookie")?),
+        None => None,
+    };
     let args = [
         "--ignore-config",       // no system/user/portable yt-dlp.conf can add options
         "--no-config-locations", // and no --config-locations left over from anywhere
@@ -66,10 +76,73 @@ pub fn ytdlp_args(url: &str, proxy: &str) -> Result<Vec<String>, String> {
         proxy,
         "--socket-timeout",
         "30",
-        "--", // M-01: everything after this is a URL, never an option
-        url.as_str(),
     ];
-    Ok(args.iter().map(|s| s.to_string()).collect())
+    let mut out: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    if let Some(p) = cookie_path {
+        out.extend(["--cookies".to_string(), p.to_string()]);
+    }
+    out.extend(["--".to_string(), url.to_string()]); // M-01: everything after "--" is a URL, never an option
+    Ok(out)
+}
+
+/// The Cookie header the browser extension sent with this handoff, as a Netscape cookies.txt for the video
+/// page's own host only (host-only, secure on https), readable by the user only, deleted on drop (yt-dlp
+/// exited, failed or the run was cancelled). Never `--cookies-from-browser`.
+pub struct CookieFile(std::path::PathBuf);
+
+const MAX_COOKIE: usize = 16 * 1024;
+
+impl CookieFile {
+    pub fn create(dir: &std::path::Path, page: &str, cookie: &str) -> Result<CookieFile, String> {
+        let page = http_url(page).ok_or("bad-url")?;
+        let host = page.host_str().ok_or("bad-url")?;
+        let text = cookies_txt(host, page.scheme() == "https", cookie)?;
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let path = dir.join(format!("c{nanos:x}-{}.txt", std::process::id()));
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o.open(&path).map_err(|e| e.to_string())?;
+        let file = CookieFile(path); // from here on, any error still deletes it
+        std::io::Write::write_all(&mut f, text.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(file)
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for CookieFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `a=1; b=2` -> Netscape lines for `host`; any tab, control character or a pair without a name is refused
+fn cookies_txt(host: &str, secure: bool, cookie: &str) -> Result<String, String> {
+    if cookie.len() > MAX_COOKIE || cookie.chars().any(|c| c.is_control()) {
+        return Err("bad-cookie".into());
+    }
+    let mut out = String::from(
+        "# Netscape HTTP Cookie File
+",
+    );
+    for pair in cookie.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, value) = pair.split_once('=').ok_or("bad-cookie")?;
+        let name = name.trim();
+        if name.is_empty() || name.starts_with('#') {
+            return Err("bad-cookie".into());
+        }
+        let secure = if secure { "TRUE" } else { "FALSE" };
+        out += &format!(
+            "{host}	FALSE	/	{secure}	0	{name}	{}
+",
+            value.trim()
+        );
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -352,6 +425,40 @@ mod tests {
                 assert!(!FORBIDDEN.iter().any(|f| arg.starts_with(&format!("{f}="))), "{arg}");
             }
         }
+    }
+
+    #[test]
+    fn cookies_only_for_the_page_host_and_deleted() {
+        assert_eq!(
+            cookies_txt("www.site.example", true, "sid=a1; pref=x=y").unwrap(),
+            "# Netscape HTTP Cookie File
+www.site.example	FALSE	/	TRUE	0	sid	a1
+www.site.example	FALSE	/	TRUE	0	pref	x=y
+"
+        );
+        for bad in [
+            "a=1	b",
+            "a=1
+.evil.example	TRUE",
+            "=x",
+            "novalue",
+            "#HttpOnly_a=1",
+        ] {
+            assert_eq!(cookies_txt("h", false, bad), Err("bad-cookie".into()), "{bad:?}");
+        }
+        let dir = std::env::temp_dir();
+        let c = CookieFile::create(&dir, "https://www.site.example/watch?v=1", "sid=a1").unwrap();
+        let p = c.path().to_path_buf();
+        assert!(std::fs::read_to_string(&p).unwrap().contains("www.site.example	FALSE	/	TRUE	0	sid	a1"));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&p).unwrap().permissions()) & 0o777, 0o600);
+        let a = ytdlp_args_with("https://www.site.example/watch?v=1", "", Some(&c)).unwrap();
+        let i = a.iter().position(|x| x == "--cookies").unwrap();
+        assert_eq!((a[i + 1].as_str(), a[i + 2].as_str()), (p.to_str().unwrap(), "--"));
+        assert!(!a.iter().any(|x| x == "--cookies-from-browser"));
+        drop(c);
+        assert!(!p.exists(), "deleted on drop");
+        assert!(CookieFile::create(&dir, "file:///x", "a=1").is_err());
     }
 
     #[test]

@@ -43,6 +43,8 @@ pub enum Fail {
     SizeExceeded,
     /// not enough free space (E-03, keeps a 1 GB reserve)
     DiskFull,
+    /// the file is 4 GiB or more and the folder is on FAT/FAT32: another folder (or exFAT/NTFS) is needed
+    Fat32TooBig,
     Auth,
     Gone,
     Http(u16),
@@ -123,7 +125,7 @@ pub struct RefreshCheck {
 pub struct NewJob {
     pub url: String,
     pub dir: PathBuf,
-    /// None => from the URL (Content-Disposition naming happens in the Download Info flow, `name::file_name`)
+    /// None => from the URL, then from the server's first response (`name::server_name`) when the job runs
     pub name: Option<String>,
     pub referrer: Option<String>,
     /// Cookie and/or Authorization (nothing else) for the URL's own origin only (W-01); memory only, never persisted
@@ -448,9 +450,14 @@ impl Engine {
         if let Err(f) = &r {
             let state = match f {
                 Fail::Blocked(_) => "blocked",
-                Fail::NeedsDecision(_) | Fail::FileChanged | Fail::SizeChanged | Fail::SizeExceeded | Fail::DiskFull | Fail::Auth | Fail::Gone => {
-                    "paused"
-                }
+                Fail::NeedsDecision(_)
+                | Fail::FileChanged
+                | Fail::SizeChanged
+                | Fail::SizeExceeded
+                | Fail::DiskFull
+                | Fail::Fat32TooBig
+                | Fail::Auth
+                | Fail::Gone => "paused",
                 _ => "failed",
             };
             let _ = self.st().set_state(id, state, Some(&format!("{}: {f}", f.code())));
@@ -492,6 +499,8 @@ impl Engine {
             transfer: Default::default(),
             flushes: 0,
             flush_time: Default::default(),
+            disposition: None,
+            content_type: String::new(),
         };
         Ok(Some(Outcome { path: dir.path.join(&target), name: target, sha256: sha, protection: prot, unverified: job.unverified, transfer }))
     }
@@ -621,9 +630,13 @@ impl Engine {
         drop(file); // the writer thread has exited: this was the last handle
         failpoint::hit("before_finalizing");
         self.st().set_state(id, "finalizing", None).map_err(Fail::Io)?;
+        let name = match name::server_name(&job.name, &url::Url::parse(&job.url).map_err(s)?, done.disposition.as_deref(), &done.content_type) {
+            Some(n) => self.claim_name(&job, &dir, &n)?,
+            None => job.name.clone(),
+        };
         let fin = {
-            let (dir, part, name, exp, url, refr, repl) =
-                (&dir, part.clone(), job.name.clone(), job.sha256_expected.clone(), job.url.clone(), job.referrer.clone(), job.replaces.clone());
+            let (dir, part, exp, url, refr, repl) =
+                (&dir, part.clone(), job.sha256_expected.clone(), job.url.clone(), job.referrer.clone(), job.replaces.clone());
             let total = done.total;
             let mut intent = |target: &str, sha: &str| self.st().set_intent(id, target, sha).map_err(Fail::Io);
             tokio::task::block_in_place(|| {
@@ -973,6 +986,29 @@ impl Engine {
         }
         self.creds.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
         self.st().delete_job(id).map_err(Fail::Io)
+    }
+
+    /// N-04 for a server-given name: the first of "n", "n (1)" ... that no file, .part or other job holds,
+    /// reserved for this job now; none free => the job keeps its own name
+    fn claim_name(&self, job: &store::Job, dir: &fsx::Dir, want: &str) -> Result<String, Fail> {
+        for n in 0..100 {
+            let cand = if n == 0 { want.to_string() } else { name::with_counter(want, n) };
+            if dir.exists(&cand) || dir.exists(&format!("{cand}.part")) || dir.exists(&sidecar::leaf(&cand)) {
+                continue;
+            }
+            let st = self.st();
+            let key = store::name_key(&cand);
+            let p = rusqlite::params![job.dir_id, key, job.id];
+            st.conn.execute("INSERT OR IGNORE INTO names(dir_id, name_key, job_id) VALUES (?1, ?2, ?3)", p).map_err(s)?;
+            let owner: String = st
+                .conn
+                .query_row("SELECT job_id FROM names WHERE dir_id = ?1 AND name_key = ?2", rusqlite::params![job.dir_id, key], |r| r.get(0))
+                .map_err(s)?;
+            if owner == job.id {
+                return Ok(cand);
+            }
+        }
+        Ok(job.name.clone())
     }
 
     /// drop every committed offset of a job (database first, then its sidecar) before its bytes are replaced

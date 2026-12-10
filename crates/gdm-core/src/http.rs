@@ -88,6 +88,11 @@ pub fn identity(h: &HeaderMap) -> bool {
     hv(h, "content-encoding").is_none_or(|e| e.trim().eq_ignore_ascii_case("identity"))
 }
 
+/// raw bytes as UTF-8: many servers send a bare UTF-8 `filename="..."`, which `to_str` refuses
+pub fn disposition(h: &HeaderMap) -> Option<String> {
+    h.get("content-disposition").map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+}
+
 pub fn content_type(h: &HeaderMap) -> String {
     hv(h, "content-type").unwrap_or_default().to_ascii_lowercase()
 }
