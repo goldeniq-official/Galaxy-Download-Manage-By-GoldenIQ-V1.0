@@ -1365,13 +1365,32 @@ pub fn run() {
     #[cfg(unix)]
     if let Err(e) = app::private_dir(&data) {
         eprintln!("GDM cannot use its data folder: {e}");
+        os::alert(
+            "Galaxy Download Manager",
+            &format!(
+                "GDM មិនអាចប្រើថតទិន្នន័យរបស់វាបានទេ។
+GDM cannot use its data folder.
+
+{e}"
+            ),
+        );
         std::process::exit(1);
     }
     let fresh = !data.join("settings.json").exists();
     let app = match App::open(&data) {
         Ok(a) => a,
         Err(e) => {
+            // a windowed build has no console: eprintln alone made GDM vanish without a word
             eprintln!("GDM cannot open its data folder: {e}");
+            let text = format!(
+                "GDM មិនអាចបើកទិន្នន័យរបស់វាបានទេ ហើយនឹងបិទ។
+GDM cannot open its data and will close.
+
+{}
+{e}",
+                data.display()
+            );
+            os::alert("Galaxy Download Manager", &text);
             std::process::exit(1);
         }
     };
