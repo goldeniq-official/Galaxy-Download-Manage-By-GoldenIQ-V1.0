@@ -128,6 +128,14 @@ pub struct Done {
     pub transfer: Duration,
     pub flushes: u64,
     pub flush_time: Duration,
+    /// the first response's Content-Disposition and Content-Type (lower case), for the final name
+    pub disposition: Option<String>,
+    pub content_type: String,
+}
+
+/// FAT12/16/32 cannot hold a file of 4 GiB or more (exFAT can)
+pub fn fat_too_big(fs: &str, total: u64) -> bool {
+    total > u64::from(u32::MAX) && matches!(fs.to_ascii_lowercase().as_str(), "fat" | "fat12" | "fat16" | "fat32" | "vfat" | "msdos")
 }
 
 struct Seg {
@@ -315,6 +323,7 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
     let cur = Arc::new(std::sync::RwLock::new(probe.url().clone()));
     let final_url = || cur.read().unwrap_or_else(|p| p.into_inner()).to_string();
     let ct = http::content_type(probe.headers());
+    let disposition = http::disposition(probe.headers());
     if ct.starts_with("multipart/byteranges") {
         return Err(Fail::Multipart);
     }
@@ -346,6 +355,9 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
     // E-03: space check before preallocation (sparse reserves nothing, so this is the only up-front check)
     // free == 0 means "could not be read" (a really full disk fails at the first write, as DiskFull). The reserve
     // is 1 GiB but at most a tenth of what is free: a 1 KB file still fits on a stick with 800 MB free.
+    if total.is_some_and(|t| fat_too_big(&crate::fsx::fs_name(&rq.file), t)) {
+        return Err(Fail::Fat32TooBig);
+    }
     let reserve = RESERVE.min(rq.free / 10);
     let unknown_cap = cfg.unknown_cap.unwrap_or(if rq.free == 0 { 20u64 << 30 } else { (20u64 << 30).min(rq.free.saturating_sub(reserve) / 10 * 9) });
     let need = total.map(|t| t - resume.as_ref().filter(|_| ranged).map_or(0, |r| r.segs.iter().map(|s| s[2] - s[0]).sum::<u64>()));
@@ -687,7 +699,7 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
         segs: segs.iter().map(|s| [s.start, s.end, s.end]).collect(),
     })?;
     failpoint::hit("after_final_checkpoint");
-    Ok(Done { total: got, final_url: final_url(), validator, ranged, peak_conns: peak, transfer, flushes, flush_time })
+    Ok(Done { total: got, final_url: final_url(), validator, ranged, peak_conns: peak, transfer, flushes, flush_time, disposition, content_type: ct })
 }
 
 enum Seam {
@@ -955,5 +967,20 @@ struct Tasks(Vec<tokio::task::JoinHandle<()>>);
 impl Drop for Tasks {
     fn drop(&mut self) {
         self.0.iter().for_each(|t| t.abort());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fat_limit() {
+        let max = u64::from(u32::MAX);
+        for fs in ["FAT32", "FAT", "vfat", "msdos"] {
+            assert!(super::fat_too_big(fs, max + 1), "{fs}");
+            assert!(!super::fat_too_big(fs, max), "{fs}: 4 GiB - 1 fits");
+        }
+        for fs in ["NTFS", "exFAT", "exfat", "ReFS", "ext4", ""] {
+            assert!(!super::fat_too_big(fs, 10 * max), "{fs}");
+        }
     }
 }

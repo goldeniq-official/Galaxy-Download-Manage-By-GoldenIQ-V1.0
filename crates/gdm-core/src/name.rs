@@ -205,6 +205,62 @@ pub fn file_name(content_disposition: Option<&str>, url: &url::Url) -> String {
     sanitize(&pct_decode(seg))
 }
 
+/// the name a job named from its URL takes from the server once the first response is in: the
+/// Content-Disposition name, plus an extension from Content-Type when the name has none. None = keep the
+/// job's name (the user or the browser chose it, or the server adds nothing).
+pub fn server_name(job_name: &str, url: &url::Url, content_disposition: Option<&str>, content_type: &str) -> Option<String> {
+    let base = file_name(None, url);
+    if job_name != base && !(1..=100).any(|n| with_counter(&base, n) == job_name) {
+        return None;
+    }
+    let mut n = file_name(content_disposition, url);
+    if ext_start(&n).is_none() {
+        if let Some(e) = mime_ext(content_type) {
+            n = sanitize(&format!("{n}.{e}"));
+        }
+    }
+    (n != base).then_some(n)
+}
+
+/// a file extension for a Content-Type (parameters ignored); None for generic or unknown types
+pub fn mime_ext(content_type: &str) -> Option<&'static str> {
+    let t = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    Some(match t.as_str() {
+        "application/pdf" => "pdf",
+        "application/zip" | "application/x-zip-compressed" => "zip",
+        "application/x-7z-compressed" => "7z",
+        "application/vnd.rar" | "application/x-rar-compressed" => "rar",
+        "application/gzip" | "application/x-gzip" => "gz",
+        "application/x-tar" => "tar",
+        "application/x-msdownload" | "application/vnd.microsoft.portable-executable" => "exe",
+        "application/x-msi" => "msi",
+        "application/vnd.android.package-archive" => "apk",
+        "application/x-iso9660-image" => "iso",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/x-matroska" => "mkv",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" | "audio/x-m4a" => "m4a",
+        "audio/ogg" => "ogg",
+        "audio/opus" => "opus",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "pptx",
+        "application/msword" => "doc",
+        "application/epub+zip" => "epub",
+        "application/json" => "json",
+        "text/csv" => "csv",
+        "text/plain" => "txt",
+        _ => return None,
+    })
+}
+
 /// `k=v; k="quoted \" v"` -> [(k lower, v unquoted)]
 fn split_params(s: &str) -> Vec<(String, String)> {
     let mut out = vec![];
@@ -271,4 +327,40 @@ pub(crate) fn pct_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&o).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn u(s: &str) -> url::Url {
+        url::Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn server_name_from_disposition() {
+        let km = "ឯកសារ.pdf";
+        let enc: String = km.bytes().map(|b| format!("%{b:02X}")).collect();
+        let cd = format!("attachment; filename=\"fallback.pdf\"; filename*=UTF-8''{enc}");
+        let url = u("https://h/download.php?id=7");
+        assert_eq!(server_name("download.php", &url, Some(&cd), "application/pdf").as_deref(), Some(km));
+        assert_eq!(server_name("download (2).php", &url, Some(&cd), "").as_deref(), Some(km), "counter name is still from the URL");
+        assert_eq!(server_name("download.php", &url, Some("attachment; filename=\"a/../b.zip\""), "").as_deref(), Some("b.zip"));
+        assert_eq!(server_name("mine.pdf", &url, Some(&cd), ""), None, "the user's name wins");
+        assert_eq!(server_name("download.php", &url, Some("inline"), "application/pdf"), None, "has an extension: kept");
+        assert_eq!(server_name("download.php", &url, None, ""), None);
+    }
+
+    #[test]
+    fn mime_extension_only_when_none() {
+        let url = u("https://drive.example/uc?id=1");
+        assert_eq!(server_name("uc", &url, None, "application/zip").as_deref(), Some("uc.zip"));
+        assert_eq!(server_name("uc", &url, None, "Video/MP4; codecs=avc1").as_deref(), Some("uc.mp4"));
+        assert_eq!(server_name("uc", &url, Some("attachment; filename=report"), "application/pdf").as_deref(), Some("report.pdf"));
+        assert_eq!(server_name("uc", &url, None, "application/octet-stream"), None);
+        assert_eq!(server_name("uc", &url, Some("attachment; filename=r.docx"), "application/pdf").as_deref(), Some("r.docx"));
+        assert_eq!(mime_ext("application/vnd.android.package-archive"), Some("apk"));
+        assert_eq!(mime_ext("application/x-iso9660-image"), Some("iso"));
+        assert_eq!(mime_ext("binary/octet-stream"), None);
+    }
 }
