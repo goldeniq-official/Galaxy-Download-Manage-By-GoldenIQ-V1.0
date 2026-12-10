@@ -62,6 +62,23 @@ pub enum Fail {
     /// junction / symlink / path swap (N-03)
     Reparse(String),
     Io(String),
+    /// the user's proxy: "proxy-unavailable" (GDM's relay is not running), "proxy-unreachable", "proxy-auth".
+    /// Never retried by going direct.
+    Proxy(String),
+}
+
+/// a download through the user's proxy that failed because of the proxy says so, instead of a generic error
+fn proxy_fail(f: Fail) -> Fail {
+    match &f {
+        Fail::Io(m) if m == relay::UNAVAILABLE => Fail::Proxy(m.clone()),
+        Fail::Io(_) | Fail::Timeout | Fail::TooManyRetries(_) | Fail::Http(403 | 407 | 502) => {
+            match relay::global().and_then(|r| r.recent_refusal(std::time::Duration::from_secs(60))) {
+                Some(code) => Fail::Proxy(code.into()),
+                None => f,
+            }
+        }
+        _ => f,
+    }
 }
 
 impl Fail {
@@ -453,7 +470,7 @@ impl Engine {
             return Err(Fail::Io("this job is already running".into()));
         }
         let _guard = RunGuard(self, id.to_string());
-        let r = self.run_inner(id, unverified, limit, live).await;
+        let r = self.run_inner(id, unverified, limit, live).await.map_err(proxy_fail);
         if let Err(f) = &r {
             let state = match f {
                 Fail::Blocked(_) => "blocked",
