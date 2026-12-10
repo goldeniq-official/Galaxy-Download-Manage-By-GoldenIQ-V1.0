@@ -7,13 +7,14 @@ import "./styles/gdm.css";
 import "./styles/tooltip.css";
 import "./i18n";
 import App from "./App";
+import Popup from "./Popup";
 import { TooltipLayer } from "./Tooltip";
 import { boot } from "./store";
 
 void boot().then(() =>
   createRoot(document.getElementById("root") as HTMLElement).render(
     <StrictMode>
-      <App />
+      {new URLSearchParams(location.search).get("w") === "dl" ? <Popup /> : <App />}
       <TooltipLayer />
     </StrictMode>,
   ),

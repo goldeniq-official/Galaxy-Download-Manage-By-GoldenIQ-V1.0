@@ -25,16 +25,18 @@ export interface Row {
   qpos: number | null;
   retries: number;
 }
-export interface Live { id: string; done: number; total: number; speed: number; conns: number; segs: [number, number, number][] }
+export interface Live { id: string; done: number; total: number; speed: number; conns: number; segs: [number, number, number][]; resumable?: boolean }
 export interface Toast { n: number; kind: string; id: string; name: string; dangerous: boolean }
 export interface UpdateStatus { state: string; version: string | null; security: boolean; notes_km: string | null; notes_en: string | null; error: string | null }
-export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast[]; update: UpdateStatus; banner: string | null; store_build: boolean }
+/** popups: jobs shown in a download window (dl-*), the main window's Info dialog skips them;
+ *  nav: one-shot request for the main window ("add", "settings", "job:<id>") from the tray or a download window */
+export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast[]; update: UpdateStatus; banner: string | null; store_build: boolean; popups: string[]; nav: string | null }
 export interface Category { id: string; name_km: string; name_en: string; sub: string; exts: string[]; sites: string[]; dir: string }
 export interface Settings {
   lang: string; theme: string; onboarded: boolean; download_dir: string; max_conns: number; limit_on: boolean; limit_kbps: number;
   catch_enabled: boolean; catch_exts: string[]; catch_min_kb: number; catch_skip: string[]; force_key: string; bypass_key: string;
   show_info: boolean; video_button: boolean; clipboard: boolean; update_mode: string; update_channel: string; silent: boolean;
-  autostart: boolean; columns: string[]; categories: Category[];
+  autostart: boolean; columns: string[]; categories: Category[]; show_progress: boolean; show_done: boolean;
   queues: Queue[]; total_conns: number; host_limits: HostLimit[]; quota_mb: number; quota_hours: number;
   proxy: Proxy; sounds: Partial<Record<SoundEvent, string>>;
   user_agent: string; site_agents: { host: string; ua: string }[]; hash_sidecar: boolean;
@@ -70,7 +72,7 @@ export interface Candidate { url: string; check: RefreshCheck | null; error: str
 export interface SiteLogin { id: string; prefix: string; user: string }
 export interface MediaChoice { label: string; height: number | null; container: string; est_size: number | null }
 export interface Probe { token: string; title: string; choices: MediaChoice[] }
-export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][] }
+export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][]; limit_kbps?: number }
 export interface Browser { key: string; name: string; installed: boolean; connected: boolean }
 export interface FolderCheck { fs: string; free: number; dir: string }
 
@@ -94,7 +96,7 @@ export const api = {
   pickDownloadDir: () => call<string | null>("pick_download_dir"),
   folderCheck: () => call<FolderCheck>("folder_check"),
   addUrl: (url: string) => call<string>("add_url", { url }),
-  infoConfirm: (id: string, name: string | null, category: string | null, later: boolean) => call<string>("info_confirm", { id, name, category, later }),
+  infoConfirm: (id: string, name: string | null, category: string | null, later: boolean, dir: string | null = null) => call<string>("info_confirm", { id, name, category, later, dir }),
   infoCancel: (id: string) => call<void>("info_cancel", { id }),
   start: (id: string, decision?: "restart" | "continue") => call<void>("job_start", { id, decision: decision ?? null }),
   pause: (id: string) => call<void>("job_pause", { id }),
@@ -148,6 +150,12 @@ export const api = {
   categoryPickDir: (id: string, clear: boolean) => call<string | null>("category_pick_dir", { id, clear }),
   jobSetUrl: (id: string, url: string) => call<void>("job_set_url", { id, url }),
   jobMove: (id: string) => call<string | null>("job_move", { id }),
+  // v2 download windows (docs/v2/contract.md §1)
+  popupJob: () => call<string | null>("popup_job"),
+  popupClose: () => call<void>("popup_close"),
+  showMainJob: (id: string) => call<void>("show_main_job", { id }),
+  pickJobDir: (id: string) => call<string | null>("pick_job_dir", { id }),
+  popupOpen: (id: string) => call<void>("popup_open", { id }),
 };
 
 /** a Tauri command error is a plain string code ("drm", "confirm", ...); anything else becomes its message */

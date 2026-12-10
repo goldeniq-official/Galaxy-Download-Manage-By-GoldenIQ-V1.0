@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: RPL-1.5
-// Main window (§06): rail + list (TanStack Virtual) + details pane (wide) / drawer, Download Info, toasts.
+// Main window (v2, design/mockups/v2/d.png): sidebar + toolbar + one dense list (TanStack Virtual) + status bar.
+// Per-file controls live in the download window (Popup.tsx); double-click opens it. Download Info stays here as the
+// fallback when every download window is busy, and for batches.
 // All text is rendered as React text nodes (X-01); actions call commands with job ids only (X-02).
 import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as RKE, type MouseEvent as RME } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { api, droppedLinks, errText, fileName, type Detail, type QueueView, type Row } from "./api";
+import { api, droppedLinks, errText, fileName, type Live, type QueueView, type Row } from "./api";
 import { useStore, type Nav } from "./store";
-import { bytes, eta, host, isActive, isDone, speed, view, type Action } from "./status";
-import { ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, type MenuGroup } from "./ui";
+import { bytes, eta, isActive, isDone, speed, view, type Action, type View } from "./status";
+import { ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, type MenuGroup, type MenuItem } from "./ui";
 import { Onboarding, SettingsView } from "./Settings";
 import { Countdown, G7Dialogs, qName, QueueSelect, rememberDir } from "./Dialogs";
 
 const NONE: Row[] = []; // a stable empty list: a new [] in a selector re-renders forever (React #185)
+const LINK = /^https?:\/\/\S+$/i;
 
-const catName = (lang: string, c: { name_km: string; name_en: string }) => (lang === "en" ? c.name_en : c.name_km);
+export const catName = (lang: string, c: { name_km: string; name_en: string }) => (lang === "en" ? c.name_en : c.name_km);
 /** a video page (not a file): it goes to "Add video" (quality list) instead of being downloaded as an HTML page */
 const videoPage = (u: string) => /^https?:\/\/((www|m|music)\.)?(youtube\.com\/(watch|shorts\/|live\/)|youtu\.be\/)/i.test(u.trim());
 /** a link typed, pasted or added: video pages open the quality list, everything else is a download */
@@ -23,8 +27,12 @@ export function addLink(u: string) {
 }
 /** a dialog is open: window-wide shortcuts (Ctrl+N, Ctrl+F, paste a link) must not act behind it */
 const dialogOpen = () => !!document.querySelector(".scrim");
+const typing = () => {
+  const el = document.activeElement;
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT");
+};
 /** the address as people read it (Khmer, spaces) instead of %E1%9E...; display only, the stored URL is never changed */
-const readable = (u: string) => {
+export const readable = (u: string) => {
   try {
     return decodeURI(u);
   } catch {
@@ -58,24 +66,18 @@ function Shell() {
   const { nav, setNav, settings, jobs, queues } = useStore();
   const setOpen = useStore((s) => s.settingsOpen);
   const [why, setWhy] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; label: string; groups: MenuGroup[] } | null>(null);
   const adding = useStore((s) => s.adding);
   const lang = i18n.language;
   const counts = useMemo(() => {
-    const c: Record<string, number> = { all: jobs.length, active: 0, unfinished: 0, done: 0 };
+    const c: Record<string, number> = { all: jobs.length, unfinished: 0, done: 0 };
     for (const j of jobs) {
-      if (isActive(j)) c.active++;
       if (isDone(j)) c.done++;
       else c.unfinished++;
       c["cat:" + j.category] = (c["cat:" + j.category] ?? 0) + 1;
     }
     return c;
   }, [jobs]);
-  const navs: [Nav, string, string][] = [
-    ["all", "list-bullets", t("nav.all")],
-    ["active", "download-simple", t("nav.active")],
-    ["unfinished", "clock", t("nav.unfinished")],
-    ["done", "check-circle", t("nav.done")],
-  ];
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key.toLowerCase() === "n" && !dialogOpen()) {
@@ -86,28 +88,51 @@ function Shell() {
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
   }, []);
+  const after = () => void useStore.getState().refreshQueues();
+  const qMenu = (q: QueueView, x: number, y: number) =>
+    setMenu({
+      x,
+      y,
+      label: qName(t, q.def),
+      groups: [{ items: [q.state.active ? { label: t("q.stop"), onClick: () => void api.queueStop(q.def.id).then(after) } : { label: t("q.start"), onClick: () => void api.queueStart(q.def.id).then(after) }] }],
+    });
   return (
     <>
       <div id="shell" className="win">
         <div className="body">
           <nav className="rail" aria-label={t("nav.cats")}>
-            {navs.map(([k, ic, label]) => (
-              <NavBtn key={k} k={k} ic={ic} label={label} n={counts[k] ?? 0} sel={nav === k} onClick={() => setNav(k)} />
-            ))}
+            <NavBtn ic="list-bullets" label={t("nav.all")} n={counts.all} sel={nav === "all"} onClick={() => setNav("all")} />
+            <NavBtn ic="download-simple" label={t("nav.unfinished")} n={counts.unfinished} sel={nav === "unfinished"} sub onClick={() => setNav("unfinished")} />
+            <NavBtn ic="check-circle" label={t("nav.done")} n={counts.done} sel={nav === "done"} sub onClick={() => setNav("done")} />
             <div className="grp">{t("nav.cats")}</div>
-            {settings!.categories.map((c) => (
-              <NavBtn key={c.id} k={`cat:${c.id}`} ic={c.id === "general" ? "folder" : ftIcon(c.id)} label={catName(lang, c)} n={counts["cat:" + c.id] ?? 0} sel={nav === `cat:${c.id}`} onClick={() => setNav(`cat:${c.id}`)} />
-            ))}
+            {settings!.categories
+              .filter((c) => counts["cat:" + c.id] || nav === `cat:${c.id}`)
+              .map((c) => (
+                <NavBtn key={c.id} ic={c.id === "general" ? "folder" : ftIcon(c.id)} label={catName(lang, c)} n={counts["cat:" + c.id] ?? 0} sel={nav === `cat:${c.id}`} onClick={() => setNav(`cat:${c.id}`)} />
+              ))}
             <div className="grp">{t("nav.queues")}</div>
             {queues.map((q) => (
-              <NavBtn key={q.def.id} k={`q:${q.def.id}`} ic={q.def.sync ? "arrow-clockwise" : "queue"} label={qName(t, q.def)} n={q.jobs.length} sel={nav === `q:${q.def.id}`} onClick={() => setNav(`q:${q.def.id}`)} />
+              <div key={q.def.id} className="qnav">
+                <NavBtn ic={q.def.sync ? "arrow-clockwise" : "queue"} label={qName(t, q.def)} n={q.jobs.length} sel={nav === `q:${q.def.id}`} onClick={() => setNav(`q:${q.def.id}`)} onMenu={(x, y) => qMenu(q, x, y)} />
+                <button
+                  type="button"
+                  className={"fx qgo" + (q.state.active ? " on" : "")}
+                  tabIndex={-1}
+                  aria-label={(q.state.active ? t("q.stop") : t("q.start")) + ": " + qName(t, q.def)}
+                  data-tip={q.state.active ? t("q.stop") : t("q.start")}
+                  onClick={() => void (q.state.active ? api.queueStop(q.def.id) : api.queueStart(q.def.id)).then(after)}
+                >
+                  <Icon n={q.state.active ? "pause" : "play"} />
+                </button>
+              </div>
             ))}
             <div className="sp" />
-            <NavBtn k="settings" ic="gear-six" label={t("nav.settings")} sel={setOpen} onClick={() => useStore.setState({ settingsOpen: true })} />
+            <NavBtn ic="gear-six" label={t("nav.settings")} sel={setOpen} onClick={() => useStore.setState({ settingsOpen: true })} />
           </nav>
           <Main onWhy={setWhy} />
         </div>
       </div>
+      {menu && <Menu {...menu} onClose={() => setMenu(null)} />}
       {setOpen && <SettingsView />}
       <InfoDialog />
       {adding && <AddDialog />}
@@ -118,12 +143,22 @@ function Shell() {
   );
 }
 
-function NavBtn({ ic, label, n, sel, onClick }: { k: string; ic: string; label: string; n?: number; sel: boolean; onClick: () => void }) {
-  // labels are visible from 1180 px (rail 220 px); below that the icon button needs its name
-  const showLabel = useWide() >= 1180;
+function NavBtn({ ic, label, n, sel, sub, onClick, onMenu }: { ic: string; label: string; n?: number; sel: boolean; sub?: boolean; onClick: () => void; onMenu?: (x: number, y: number) => void }) {
+  // labels are visible from 760 px (sidebar 196 px); below that the icon button needs its name
+  const showLabel = useWide() >= 760;
   return (
-    <button type="button" className={"fx nav" + (sel ? " is-selected" : "")} aria-current={sel ? "page" : undefined} aria-label={showLabel ? undefined : label} data-tip={label} data-tip-overflow={showLabel || undefined} data-tip-side="right" onClick={onClick}>
-      <Icon n={ic} lg fill={sel} />
+    <button
+      type="button"
+      className={"fx nav" + (sub ? " sub" : "") + (sel ? " is-selected" : "")}
+      aria-current={sel ? "page" : undefined}
+      aria-label={showLabel ? undefined : label}
+      data-tip={label}
+      data-tip-overflow={showLabel || undefined}
+      data-tip-side="right"
+      onClick={onClick}
+      onContextMenu={onMenu && ((e) => (e.preventDefault(), onMenu(e.clientX, e.clientY)))}
+    >
+      <Icon n={ic} fill={sel} />
       <span className="lbl" data-tip-measure>
         {label}
       </span>
@@ -136,18 +171,18 @@ function NavBtn({ ic, label, n, sel, onClick }: { k: string; ic: string; label: 
   );
 }
 
-/** list row height + gap, fixed (CSS .row): the virtual list places rows by it, so they never overlap */
-const ROW_H = 50;
+/** list row height, fixed (CSS .row): the virtual list places rows by it, so they never overlap */
+const ROW_H = 34;
 
-export type Col = "name" | "size" | "status" | "speed" | "eta" | "added";
-const ALL: Col[] = ["name", "size", "status", "speed", "eta", "added"];
-const DEF: Col[] = ["name", "size", "status", "speed", "eta"];
-const WIDTH: Record<Col, string> = { name: "minmax(0,1.3fr)", size: "76px", status: "minmax(150px,1fr)", speed: "84px", eta: "64px", added: "92px" };
+export type Col = "name" | "size" | "progress" | "speed" | "eta" | "added";
+const COLS: Col[] = ["name", "size", "progress", "speed", "eta", "added"];
+const GRID = "minmax(0,1fr) 84px 170px 210px 76px 108px";
+const GRID_NARROW = "minmax(0,1fr) 150px";
 // ponytail: the sort rides in settings.columns as one "sort:<col>:<asc|desc>" entry (no separate settings field)
-function colModel(list: string[]) {
-  const shown = list.filter((c): c is Col => (ALL as string[]).includes(c));
-  const sort = list.find((c) => c.startsWith("sort:"))?.split(":") ?? [];
-  return { shown: shown.length ? shown : DEF, sortBy: (sort[1] as Col) || null, desc: sort[2] === "desc" };
+function sortModel(list: string[]) {
+  const s = list.find((c) => c.startsWith("sort:"))?.split(":") ?? [];
+  const by = s[1] === "status" ? "progress" : s[1];
+  return { sortBy: (COLS as string[]).includes(by) ? (by as Col) : null, desc: s[2] === "desc" };
 }
 
 function filterRows(jobs: Row[], nav: Nav, queues: QueueView[]) {
@@ -156,7 +191,6 @@ function filterRows(jobs: Row[], nav: Nav, queues: QueueView[]) {
     const by = new Map(jobs.map((j) => [j.id, j]));
     return (queues.find((q) => q.def.id === nav.slice(2))?.jobs ?? []).flatMap((id) => by.get(id) ?? []);
   }
-  if (nav === "active") return jobs.filter(isActive);
   if (nav === "done") return jobs.filter(isDone);
   if (nav === "unfinished") return jobs.filter((j) => !isDone(j));
   if (nav.startsWith("cat:")) return jobs.filter((j) => j.category === nav.slice(4));
@@ -194,15 +228,41 @@ export async function act(r: Row, a: Action | undefined, onWhy: (k: string) => v
   }
 }
 
+/** double-click / Enter: a finished file opens (a program opens its folder instead), anything else opens its window */
+const openRow = (r: Row, onWhy: (k: string) => void) =>
+  isDone(r) ? void act(r, view(r).action, onWhy) : void api.popupOpen(r.id).catch((e) => errText(e) === "busy" && useStore.getState().notify("busy", r.name));
+
+/** "Added": Today 14:02, Yesterday, 12 Dec */
+function added(t: TFunction, lang: string, sec: number) {
+  const d = new Date(sec * 1000);
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(new Date()) - day(d)) / 86_400_000);
+  const loc = lang === "km" ? "km-KH" : "en-GB";
+  if (diff === 0) return t("list.today", { t: d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit", hour12: false }) });
+  if (diff === 1) return t("list.yesterday");
+  return d.toLocaleDateString(loc, { day: "numeric", month: "short" });
+}
+
+/** the Progress cell: bar + percent, or the word for a finished or failed download */
+function progress(t: TFunction, r: Row, st: View, l?: Live): { pct: number; label: string; tone: string } {
+  const total = l?.total || r.size || 0;
+  const pct = total ? Math.min(100, Math.floor(((l?.done ?? r.done) / total) * 100)) : 0;
+  if (isDone(r)) return { pct: 100, label: t("list.done"), tone: "done" };
+  if (r.state === "finalizing") return { pct: 100, label: "100%", tone: "info" };
+  if (st.tone === "err") return { pct: 0, label: t("list.error"), tone: "err" };
+  return { pct, label: total ? `${pct}%` : "·", tone: st.barTone ?? (st.tone === "warn" ? "warn" : "") };
+}
+
 function Main({ onWhy }: { onWhy: (k: string) => void }) {
   const { t, i18n } = useTranslation();
-  const { jobs, nav, q, setQ, sel, setSel, live, tick, settings, queues } = useStore();
-  const { shown, sortBy, desc } = colModel(settings!.columns);
+  const { jobs, nav, q, setQ, sel, cur, setSel, live, tick, settings, queues } = useStore();
+  const { sortBy, desc } = sortModel(settings!.columns);
   const rows = useMemo(() => {
     const r = filterRows(jobs, nav, queues);
     if (!sortBy || nav.startsWith("q:")) return r; // a queue keeps its own order
+    const left = (j: Row) => (live[j.id] ? (live[j.id].total - live[j.id].done) / (live[j.id].speed || 1) : Infinity);
     const key = (j: Row): number | string =>
-      sortBy === "name" ? j.name.toLowerCase() : sortBy === "size" ? (j.size ?? -1) : sortBy === "status" ? j.state : sortBy === "added" ? j.created_at : sortBy === "speed" ? (live[j.id]?.speed ?? 0) : (live[j.id] ? (live[j.id].total - live[j.id].done) / (live[j.id].speed || 1) : Infinity);
+      sortBy === "name" ? j.name.toLowerCase() : sortBy === "size" ? (j.size ?? -1) : sortBy === "progress" ? (isDone(j) ? 101 : j.size ? j.done / j.size : 0) : sortBy === "added" ? j.created_at : sortBy === "speed" ? (live[j.id]?.speed ?? 0) : left(j);
     return [...r].sort((a, b) => {
       const x = key(a), y = key(b);
       return (x < y ? -1 : x > y ? 1 : 0) * (desc ? -1 : 1);
@@ -211,50 +271,27 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   }, [jobs, nav, queues, sortBy, desc, live]);
   const [menu, setMenu] = useState<{ x: number; y: number; label: string; groups: MenuGroup[] } | null>(null);
   const w = useWide();
-  const [drawer, setDrawer] = useState(false);
-  const wide = w >= 1180;
-  // toolbar words need ~665 px beside the 340 px pane and the 220 px rail: from 1260 px (or any width without the pane)
-  const words = w >= 1260 || (wide && !jobs.length);
-  // compact (< 760 px): name + status; mini (< 480 px): no icon either; wide: speed and time left live in the pane
-  const cols = w < 760 ? shown.filter((c) => c === "name" || c === "status").concat(shown.includes("status") ? [] : ["status"]) : wide ? shown.filter((c) => c !== "speed" && c !== "eta") : shown;
-  const icon = w >= 480;
-  const grid = [...(icon ? ["30px"] : []), ...cols.map((c) => (w < 760 && c === "status" ? "minmax(100px,.9fr)" : WIDTH[c]))].join(" ");
-  const saveCols = (list: Col[], sort: [Col, boolean] | null) => void useStore.getState().saveSettings({ columns: [...list, ...(sort ? [`sort:${sort[0]}:${sort[1] ? "desc" : "asc"}`] : [])] });
-  const sortClick = (c: Col) => saveCols(shown, sortBy !== c ? [c, false] : !desc ? [c, true] : null);
-  const colMenu = (c: Col, x: number, y: number) => {
-    const i = shown.indexOf(c);
-    const move = (d: number) => {
-      const l = [...shown];
-      [l[i], l[i + d]] = [l[i + d], l[i]];
-      saveCols(l, sortBy ? [sortBy, desc] : null);
-    };
-    setMenu({
-      x,
-      y,
-      label: t("cols.menu"),
-      groups: [
-        {
-          label: t("cols.menu"),
-          items: ALL.map((k) => ({
-            label: t(`cols.${k}`),
-            checked: shown.includes(k),
-            disabled: k === "name",
-            onClick: () => saveCols(shown.includes(k) ? shown.filter((x) => x !== k) : [...shown, k], sortBy ? [sortBy, desc] : null),
-          })),
-        },
-        {
-          items: [
-            { label: t("cols.left", { c: t(`cols.${c}`) }), disabled: i <= 0, onClick: () => move(-1) },
-            { label: t("cols.right", { c: t(`cols.${c}`) }), disabled: i < 0 || i >= shown.length - 1, onClick: () => move(1) },
-          ],
-        },
-      ],
-    });
+  // toolbar words need ~860 px beside the 196 px sidebar; below that the buttons are icons with their name as a tooltip
+  const words = w >= 1100;
+  const narrow = w < 760;
+  const grid = narrow ? GRID_NARROW : GRID;
+  const cols: Col[] = narrow ? ["name", "progress"] : COLS;
+  const sortClick = (c: Col) => {
+    const next: [Col, boolean] | null = sortBy !== c ? [c, false] : !desc ? [c, true] : null;
+    void useStore.getState().saveSettings({ columns: next ? [`sort:${next[0]}:${next[1] ? "desc" : "asc"}`] : [] });
   };
   const scroller = useRef<HTMLDivElement>(null);
   const v = useVirtualizer({ count: rows.length, getScrollElement: () => scroller.current, estimateSize: () => ROW_H, overscan: 8 });
-  const selIdx = rows.findIndex((r) => r.id === sel);
-  const selected = selIdx >= 0 ? rows[selIdx] : null;
+  const curIdx = rows.findIndex((r) => r.id === cur);
+  // a job shown from the tray or a download window (tick nav "job:<id>") scrolls into view once
+  const reveal = useStore((s) => s.reveal);
+  useEffect(() => {
+    if (!reveal) return;
+    const i = rows.findIndex((r) => r.id === reveal);
+    if (i >= 0) v.scrollToIndex(i, { align: "center" });
+    useStore.setState({ reveal: null });
+  }, [reveal, rows, v]);
+  const picked = rows.filter((r) => sel.has(r.id));
   const total = Object.values(live).reduce((a, l) => a + l.speed, 0);
   const title = nav.startsWith("cat:")
     ? catName(i18n.language, settings!.categories.find((c) => c.id === nav.slice(4)) ?? { name_km: "", name_en: "" })
@@ -266,57 +303,66 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     return { x: b.left, y: b.bottom + 4 };
   };
   const after = () => void useStore.getState().refreshQueues();
-  const qItems = (f: (id: string) => Promise<void>) => settings!.queues.map((x) => ({ label: qName(t, x), onClick: () => void f(x.id).then(after) }));
-  // one Queues menu (IDM Start queue / Stop queue): each queue appears once, under the action it can take now
-  const running = (id: string) => !!queues.find((x) => x.def.id === id)?.state.active;
-  const queueMenu = (el: Element) =>
-    setMenu({
-      ...at(el),
-      label: t("nav.queues"),
-      groups: [
-        { label: t("q.start"), items: settings!.queues.filter((x) => !running(x.id)).map((x) => ({ label: qName(t, x), onClick: () => void api.queueStart(x.id).then(after) })) },
-        { label: t("q.stop"), items: settings!.queues.filter((x) => running(x.id)).map((x) => ({ label: qName(t, x), onClick: () => void api.queueStop(x.id).then(after) })) },
-      ].filter((g) => g.items.length),
-    });
-  // IDM context menu: Refresh download address, Add to queue, Delete from queue
   // every completed download, not only those matching the search box (the list in the store is the searched one)
   const removeDone = async () => {
     for (const j of (await api.snapshot(null)).jobs.filter(isDone)) await api.remove(j.id, false).catch(() => {});
   };
+  const resume = (list: Row[]) => (list.length ? list.filter((r) => !isActive(r) && !isDone(r)).forEach((r) => void api.start(r.id)) : void api.resumeAll());
+  const pause = (list: Row[]) => (list.length ? list.filter(isActive).forEach((r) => void api.pause(r.id)) : void api.pauseAll());
+  const del = (list: Row[], file: boolean) => list.forEach((r) => void api.remove(r.id, file && isDone(r)));
+  // one queue for the toolbar: the one on screen, else the main queue
+  const qid = nav.startsWith("q:") ? nav.slice(2) : "main";
+  const qRun = !!queues.find((x) => x.def.id === qid)?.state.active;
+  // IDM context menu; items that do not apply are left out, not greyed. Several rows selected: the menu acts on all.
   const rowMenu = (r: Row, x: number, y: number) => {
+    const list = sel.has(r.id) && sel.size > 1 ? rows.filter((j) => sel.has(j.id)) : [r];
+    const one = list.length === 1;
+    const s = useStore.getState();
+    const items = (a: (MenuItem | false)[]) => a.filter((i): i is MenuItem => !!i);
+    const more = items([
+      one && !isDone(r) && { label: t("q.refresh"), onClick: () => s.setDlg({ k: "refresh", id: r.id }) },
+      one && !isActive(r) && !isDone(r) && { label: t("prop.url"), onClick: () => s.setDlg({ k: "url", id: r.id }) },
+      one && !isActive(r) && !isDone(r) && r.done === 0 && {
+        label: t("act.moveTo"),
+        onClick: () =>
+          void api.jobMove(r.id).then(
+            (nid) => nid && s.setSel([nid]),
+            (e) => s.notify("error", t(`prop.e.${errText(e)}`, { defaultValue: errText(e) })),
+          ),
+      },
+      ...settings!.queues.filter((x) => list.some((j) => j.queue !== x.id)).map((x) => ({ label: t("rm.addTo", { q: qName(t, x) }), onClick: () => void api.queuePut(list.map((j) => j.id), x.id).then(after) })),
+      list.some((j) => j.queue) && { label: t("q.removeFrom"), onClick: () => void api.queuePut(list.map((j) => j.id), null).then(after) },
+    ]);
+    // the fix a failed or stopped download offers (Try again, Why?, Allow, ...) comes first
     const st = view(r, live[r.id]);
-    const own = [...new Set([st.action, st.second].filter((a): a is Action => !!a))];
+    const own = one ? [...new Set([st.action, st.second])].filter((a): a is Action => !!a && !["open", "openFolder", "pause", "resume"].includes(a)) : [];
     setMenu({
       x,
       y,
       label: t("q.menu"),
       groups: [
-        ...(own.length ? [{ items: own.map((a) => ({ label: t(`act.${a}`), onClick: () => void act(r, a, onWhy, st.why) })) }] : []),
+        { items: own.map((a) => ({ label: t(`act.${a}`), onClick: () => void act(r, a, onWhy, st.why) })) },
         {
-          items: [
-            { label: t("q.refresh"), disabled: isDone(r), onClick: () => useStore.getState().setDlg({ k: "refresh", id: r.id }) },
-            { label: t("prop.url"), disabled: isActive(r) || isDone(r), onClick: () => useStore.getState().setDlg({ k: "url", id: r.id }) },
-            {
-              label: t("act.moveTo"),
-              disabled: isActive(r) || isDone(r) || r.done > 0,
-              onClick: () =>
-                void api.jobMove(r.id).then(
-                  (nid) => nid && useStore.getState().setSel(nid),
-                  (e) => useStore.getState().notify("error", t(`prop.e.${errText(e)}`, { defaultValue: errText(e) })),
-                ),
-            },
-          ],
+          items: items([
+            one && isDone(r) && !r.dangerous && { label: t("act.open"), onClick: () => void api.open(r.id) },
+            one && (isDone(r) || r.done > 0) && { label: t("act.openFolder"), onClick: () => void api.folder(r.id) },
+            one && { label: t("rm.copy"), onClick: () => void navigator.clipboard?.writeText(r.url).catch(() => {}) },
+          ]),
         },
-        { label: t("q.addTo"), items: qItems((id) => api.queuePut([r.id], id)).filter((_, i) => settings!.queues[i].id !== r.queue) },
-        ...(r.queue ? [{ items: [{ label: t("q.removeFrom"), onClick: () => void api.queuePut([r.id], null).then(after) }] }] : []),
         {
-          items: [
-            { label: t("act.remove"), disabled: isActive(r), onClick: () => void api.remove(r.id, false) },
-            ...(isDone(r) ? [{ label: t("act.removeFile"), onClick: () => void api.remove(r.id, true) }] : []),
-            { label: t("act.removeDone"), disabled: !jobs.some(isDone), onClick: () => void removeDone() },
-          ],
+          items: items([
+            list.some((j) => !isActive(j) && !isDone(j)) && { label: t("act.resume"), onClick: () => resume(list) },
+            list.some(isActive) && { label: t("act.pause"), onClick: () => pause(list) },
+          ]),
         },
-      ],
+        {
+          items: items([
+            { label: t("rm.delete"), onClick: () => del(list, false) },
+            list.some(isDone) && { label: t("rm.deleteFile"), onClick: () => del(list, true) },
+          ]),
+        },
+        { items: more.length ? [{ label: t("rm.more"), sub: [{ items: more }] }] : [] },
+      ].filter((g) => g.items.length),
     });
   };
   const tasks = (el: Element) => {
@@ -343,47 +389,70 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
             { label: t("act.removeDone"), onClick: () => void removeDone() },
           ],
         },
-        { items: [{ label: t("tasks.grab"), onClick: () => s.setDlg({ k: "grab" }) }] },
       ],
     });
   };
   const searchRef = useRef<HTMLInputElement>(null);
 
+  const click = (e: RME, r: Row, i: number) => {
+    const s = useStore.getState();
+    if (e.shiftKey && s.cur) {
+      const a = rows.findIndex((x) => x.id === s.cur);
+      const [lo, hi] = a < 0 ? [i, i] : [Math.min(a, i), Math.max(a, i)];
+      s.setSel(rows.slice(lo, hi + 1).map((x) => x.id), s.cur);
+    } else if (e.ctrlKey || e.metaKey) {
+      const n = new Set(s.sel);
+      if (n.has(r.id)) n.delete(r.id);
+      else n.add(r.id);
+      s.setSel([...n], r.id);
+    } else s.setSel([r.id]);
+  };
   const onKey = (e: RKE) => {
     if (!rows.length || (e.target as HTMLElement).closest(".cols")) return;
     const go = (i: number) => {
       const k = Math.max(0, Math.min(rows.length - 1, i));
-      setSel(rows[k].id);
+      setSel([rows[k].id]);
       v.scrollToIndex(k);
       requestAnimationFrame(() => document.getElementById("row-" + rows[k].id)?.focus());
     };
-    if (e.key === "ArrowDown") go(selIdx + 1);
-    else if (e.key === "ArrowUp") go(selIdx - 1);
+    // the row with keyboard focus leads (Tab lands on a row before anything is selected)
+    const at = rows.findIndex((x) => document.activeElement?.id === "row-" + x.id);
+    const base = at >= 0 ? at : curIdx;
+    const r = base >= 0 ? rows[base] : null;
+    if (e.key === "ArrowDown") go(base + 1);
+    else if (e.key === "ArrowUp") go(base - 1);
     else if (e.key === "Home") go(0);
     else if (e.key === "End") go(rows.length - 1);
-    else if (!selected) return;
-    else if (e.key === "Enter") void act(selected, view(selected, live[selected.id]).action, onWhy, view(selected).why);
-    else if (e.key === " ") void (isActive(selected) ? api.pause(selected.id) : api.start(selected.id));
-    else if (e.key === "Delete") void api.remove(selected.id, e.shiftKey);
+    else if (e.key === "Delete" && picked.length) del(picked, e.shiftKey);
+    else if (!r) return;
+    else if (e.key === "Enter") openRow(r, onWhy);
+    else if (e.key === " ") void (isActive(r) ? api.pause(r.id) : api.start(r.id));
     else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
-      const b = document.getElementById("row-" + selected.id)!.getBoundingClientRect();
-      rowMenu(selected, b.left + 40, b.bottom);
-    }
-    else return;
+      const b = document.getElementById("row-" + r.id)!.getBoundingClientRect();
+      rowMenu(r, b.left + 40, b.bottom);
+    } else return;
     e.preventDefault();
   };
+  // Ctrl+A in the window selects every row on screen (not while typing or behind a dialog)
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key.toLowerCase() === "f" && !dialogOpen()) {
+      if (!e.ctrlKey || dialogOpen()) return;
+      const key = e.key.toLowerCase();
+      if (key === "f") {
         e.preventDefault();
         searchRef.current?.focus();
+      } else if (key === "a" && !typing()) {
+        e.preventDefault();
+        const ids = rowsRef.current.map((r) => r.id);
+        useStore.getState().setSel(ids, useStore.getState().cur ?? ids[0] ?? null);
       }
     };
     const paste = (e: ClipboardEvent) => {
-      const el = document.activeElement;
-      if (dialogOpen() || (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA"))) return;
+      if (dialogOpen() || typing()) return;
       const s = e.clipboardData?.getData("text/plain")?.trim() ?? "";
-      if (/^https?:\/\/\S+$/i.test(s)) void addLink(s);
+      if (LINK.test(s)) void addLink(s);
     };
     window.addEventListener("keydown", k);
     window.addEventListener("paste", paste);
@@ -407,43 +476,30 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   const upd = tick?.update;
   const banner = tick?.banner;
   return (
-    // no downloads at all: no details pane (nothing to select); keyed on all jobs, not the filtered rows, so switching views never resizes the list
-    <main className={"main" + (wide && jobs.length ? " split" : "")} onDragOver={(e) => e.preventDefault()} onDrop={(e) => void onDrop(e)}>
+    <main className="main" onDragOver={(e) => e.preventDefault()} onDrop={(e) => void onDrop(e)}>
       <div className="col">
         <div className="top">
+          <button type="button" className="fx btn btn-p fx-strong" onClick={() => useStore.getState().setAdding(true)}>
+            <Icon n="plus" />
+            {t("tb.add")}
+          </button>
+          <ToolBtn ic="play" label={t("tb.resume")} words={words} onClick={() => resume(picked)} />
+          <ToolBtn ic="pause" label={t("tb.pause")} words={words} onClick={() => pause(picked)} />
+          <ToolBtn ic="trash" label={t("tb.delete")} words={words} disabled={!picked.length} onClick={() => del(picked, false)} />
+          <span className="tsep" aria-hidden="true" />
+          <ToolBtn ic="queue" label={qRun ? t("q.stop") : t("q.start")} words={words} onClick={() => void (qRun ? api.queueStop(qid) : api.queueStart(qid)).then(after)} />
+          <ToolBtn ic="globe" label={t("tb.grab")} words={words} onClick={() => useStore.getState().setDlg({ k: "grab" })} />
+          <ToolBtn ic="dots-three" label={t("tasks.menu")} words={false} menu onClick={(e) => tasks(e.currentTarget)} />
           <label className="search">
             <Icon n="magnifying-glass" />
             <input ref={searchRef} type="search" value={q} placeholder={t("search")} aria-label={t("search")} onChange={(e) => setQ(e.target.value)} />
           </label>
-          {/* every toolbar button says what it does: words when there is room (>= 1180 px), icon + name on hover below that */}
-          <button type="button" className="fx btn btn-p fx-strong" onClick={() => useStore.getState().setAdding(true)}>
-            <Icon n="plus" />
-            {t("add")}
-          </button>
-          <ToolBtn ic="play" label={t("resumeAll")} words={words} onClick={() => void api.resumeAll()} />
-          <ToolBtn ic="pause" label={t("pauseAll")} words={words} onClick={() => void api.pauseAll()} />
-          <ToolBtn ic="queue" label={t("nav.queues")} words={words} menu onClick={(e) => queueMenu(e.currentTarget)} />
-          <ToolBtn ic="list-bullets" label={t("tasks.menu")} words={words} menu onClick={(e) => tasks(e.currentTarget)} />
-          {!wide && <ToolBtn ic="info" label={t("d.title")} words={false} pressed={drawer} onClick={() => setDrawer(!drawer)} />}
         </div>
-        <div className="list" ref={scroller} role="grid" aria-label={title} aria-rowcount={rows.length + 1} onKeyDown={onKey}>
+        <div className="list" ref={scroller} role="grid" aria-label={title} aria-multiselectable="true" aria-rowcount={rows.length + 1} onKeyDown={onKey}>
           <div className="cols" role="row" aria-rowindex={1} style={{ gridTemplateColumns: grid }}>
-            {icon && <span role="columnheader" aria-label={t("cols.type")} />}
             {cols.map((c) => (
-              <span key={c} role="columnheader" className={c === "name" || c === "status" ? "" : "c-end"} aria-sort={sortBy === c ? (desc ? "descending" : "ascending") : undefined}>
-                <button
-                  type="button"
-                  className="fx colh"
-                  data-tip={t("cols.hint")}
-                  onClick={() => sortClick(c)}
-                  onContextMenu={(e) => (e.preventDefault(), colMenu(c, e.clientX, e.clientY))}
-                  onKeyDown={(e) => {
-                    if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
-                    e.preventDefault();
-                    const b = e.currentTarget.getBoundingClientRect();
-                    colMenu(c, b.left, b.bottom);
-                  }}
-                >
+              <span key={c} role="columnheader" aria-sort={sortBy === c ? (desc ? "descending" : "ascending") : undefined}>
+                <button type="button" className="fx colh" data-tip={t("cols.hint")} onClick={() => sortClick(c)}>
                   {t(`cols.${c}`)}
                   {sortBy === c && <Icon n="caret-down" />}
                 </button>
@@ -457,7 +513,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
                 {!q && (
                   <button type="button" className="fx btn btn-p fx-strong" onClick={() => useStore.getState().setAdding(true)}>
                     <Icon n="plus" />
-                    {t("add")}
+                    {t("tb.add")}
                   </button>
                 )}
               </div>
@@ -468,7 +524,20 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
               const r = rows[it.index];
               return (
                 <div key={r.id} style={{ position: "absolute", top: 0, left: 0, right: 0, transform: `translateY(${it.start}px)` }}>
-                  <RowView r={r} idx={it.index} sel={r.id === sel} focusable={r.id === sel || (selIdx < 0 && it.index === 0)} onWhy={onWhy} onMenu={rowMenu} cols={cols} icon={icon} grid={grid} />
+                  <RowView
+                    r={r}
+                    idx={it.index}
+                    sel={sel.has(r.id)}
+                    focusable={r.id === cur || (curIdx < 0 && it.index === 0)}
+                    onWhy={onWhy}
+                    narrow={narrow}
+                    grid={grid}
+                    onClick={(e) => click(e, r, it.index)}
+                    onMenu={(x, y) => {
+                      if (!sel.has(r.id)) setSel([r.id]);
+                      rowMenu(r, x, y);
+                    }}
+                  />
                 </div>
               );
             })}
@@ -476,7 +545,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
         </div>
         <footer className="foot">
           <span className="spd">
-            {t("foot.speed")} <b className="num">{speed(total)}</b>
+            {t("foot.total")} <b className="num">{speed(total)}</b>
           </span>
           <button
             type="button"
@@ -495,16 +564,18 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
               upd && (upd.state === "ready" || upd.state === "available" || upd.state === "failed") && <UpdateBanner />
             )}
           </span>
-          <span>{t("foot.items", { n: rows.length })}</span>
+          <span className="clip1 cnt" data-tip-overflow data-tip={t("foot.hint")}>
+            {t("foot.items", { n: rows.length })}
+            {!banner && !(upd && ["ready", "available", "failed"].includes(upd.state)) && " · " + t("foot.hint")}
+          </span>
         </footer>
       </div>
-      {((wide && jobs.length > 0) || drawer) && <DetailsPane r={selected} onWhy={onWhy} drawer={!wide} onClose={() => setDrawer(false)} />}
       {menu && <Menu {...menu} onClose={() => setMenu(null)} />}
     </main>
   );
 }
 
-function ToolBtn({ ic, label, words, menu, pressed, onClick }: { ic: string; label: string; words: boolean; menu?: boolean; pressed?: boolean; onClick: (e: RME<HTMLButtonElement>) => void }) {
+function ToolBtn({ ic, label, words, menu, disabled, onClick }: { ic: string; label: string; words: boolean; menu?: boolean; disabled?: boolean; onClick: (e: RME<HTMLButtonElement>) => void }) {
   return (
     <button
       type="button"
@@ -513,22 +584,23 @@ function ToolBtn({ ic, label, words, menu, pressed, onClick }: { ic: string; lab
       data-tip={words ? undefined : label}
       data-tip-side="bottom"
       aria-haspopup={menu ? "menu" : undefined}
-      aria-pressed={pressed}
+      disabled={disabled}
       onClick={onClick}
     >
       <Icon n={ic} />
       {words && <span>{label}</span>}
-      {menu && words && <Icon n="caret-down" />}
     </button>
   );
 }
 
-function RowView({ r, idx, sel, focusable, onWhy, onMenu, cols, icon, grid }: { r: Row; idx: number; sel: boolean; focusable: boolean; onWhy: (k: string) => void; onMenu: (r: Row, x: number, y: number) => void; cols: Col[]; icon: boolean; grid: string }) {
+function RowView({ r, idx, sel, focusable, onWhy, narrow, grid, onClick, onMenu }: { r: Row; idx: number; sel: boolean; focusable: boolean; onWhy: (k: string) => void; narrow: boolean; grid: string; onClick: (e: RME) => void; onMenu: (x: number, y: number) => void }) {
   const { t, i18n } = useTranslation();
   const l = useStore((s) => s.live[r.id]);
   const st = view(r, l);
+  const p = progress(t, r, st, l);
   const text = t(`st.${st.key}`, st.vars ?? {});
-  const left = l && l.total ? l.total - l.done : 0;
+  const running = !!l && r.state === "downloading";
+  const showAct = st.action && st.key !== "paused" && !["pause", "resume", "open", "openFolder"].includes(st.action);
   return (
     <div
       id={"row-" + r.id}
@@ -538,208 +610,61 @@ function RowView({ r, idx, sel, focusable, onWhy, onMenu, cols, icon, grid }: { 
       tabIndex={focusable ? 0 : -1}
       className={"fx row" + (sel ? " is-selected" : "")}
       style={{ gridTemplateColumns: grid }}
-      onClick={() => useStore.getState().setSel(r.id)}
-      onFocus={() => useStore.getState().setSel(r.id)}
+      onMouseDown={(e) => e.shiftKey && e.preventDefault()}
+      onClick={onClick}
+      onDoubleClick={() => openRow(r, onWhy)}
       onContextMenu={(e) => {
         e.preventDefault();
-        useStore.getState().setSel(r.id);
-        onMenu(r, e.clientX, e.clientY);
+        onMenu(e.clientX, e.clientY);
       }}
     >
-      {icon && (
-        <span role="gridcell" className={"ft " + ftClass(r.category)}>
+      <span role="gridcell" className="nm">
+        <span className={"ft " + ftClass(r.category)} aria-hidden="true">
           <Icon n={ftIcon(r.category)} />
         </span>
+        <b data-tip-overflow data-tip={r.name}>{r.name}</b>
+        {r.dangerous && r.ext && <span className="ext danger">{r.ext}</span>}
+      </span>
+      {!narrow && (
+        <span role="gridcell" className="num">
+          {bytes(l?.total || r.size)}
+        </span>
       )}
-      {cols.map((c) =>
-        c === "name" ? (
-          <span key={c} role="gridcell" className="nm">
-            <b data-tip-overflow data-tip={r.name}>{r.name}</b>
-            {r.dangerous && r.ext && <span className="ext danger">{r.ext}</span>}
-          </span>
-        ) : c === "status" ? (
-          <span key={c} role="gridcell" className={"st " + st.tone}>
-            <span className="tx" data-tip-overflow data-tip={text}>
-              {text}
-            </span>
-            {st.bar != null ? (
-              <span className={"bar" + (st.barTone ? " " + st.barTone : "")}>
-                <i style={{ width: `${st.bar}%` }} />
-              </span>
+      <span role="gridcell" className="pc">
+        <span className={"bar" + (p.tone ? " " + p.tone : "")}>
+          <i style={{ width: `${p.pct}%` }} />
+        </span>
+        <span className={"pct " + p.tone}>{p.label}</span>
+      </span>
+      {!narrow && (
+        <>
+          <span role="gridcell" className={running ? "num" : "st " + st.tone}>
+            {running ? (
+              speed(l.speed)
+            ) : isDone(r) && st.tone === "done" ? (
+              <span className="num">·</span>
             ) : (
-              st.action && (
-                <button type="button" className="fx act" tabIndex={-1} onClick={(e) => (e.stopPropagation(), void act(r, st.action, onWhy, st.why))}>
-                  {t(`act.${st.action}`)}
-                </button>
-              )
+              <>
+                <span className="tx" data-tip-overflow data-tip={text}>
+                  {text}
+                </span>
+                {showAct && (
+                  <button type="button" className="fx act" tabIndex={-1} onClick={(e) => (e.stopPropagation(), void act(r, st.action, onWhy, st.why))}>
+                    {t(`act.${st.action}`)}
+                  </button>
+                )}
+              </>
             )}
           </span>
-        ) : (
-          <span key={c} role="gridcell" className="num c-end">
-            {c === "size"
-              ? bytes(l?.total || r.size)
-              : c === "speed"
-                ? l
-                  ? speed(l.speed)
-                  : "—"
-                : c === "eta"
-                  ? l && r.state !== "finalizing"
-                    ? eta(left, l.speed)
-                    : "—"
-                  : new Date(r.created_at * 1000).toLocaleDateString(i18n.language === "km" ? "km-KH" : "en-GB")}
+          <span role="gridcell" className="num">
+            {running ? eta(t, l.total - l.done, l.speed) : "·"}
           </span>
-        ),
+          <span role="gridcell" className="num">
+            {added(t, i18n.language, r.created_at)}
+          </span>
+        </>
       )}
     </div>
-  );
-}
-
-function Segments({ segs, total }: { segs: [number, number, number][]; total: number }) {
-  if (!total || !segs.length) return null;
-  // 60 cells: a cell is "on" when an active segment's write head is inside it, "got" when written
-  const cells = Array.from({ length: 60 }, (_, i) => {
-    const a = (i / 60) * total;
-    const b = ((i + 1) / 60) * total;
-    const s = segs.find((x) => x[0] < b && x[1] > a);
-    if (!s) return "";
-    if (s[2] >= b) return "got";
-    if (s[2] > a && s[2] < s[1]) return "on";
-    return "";
-  });
-  return (
-    <div className="seg" aria-hidden="true">
-      {cells.map((c, i) => (
-        <i key={i} className={c} />
-      ))}
-    </div>
-  );
-}
-
-function DetailsPane({ r, onWhy, drawer, onClose }: { r: Row | null; onWhy: (k: string) => void; drawer: boolean; onClose: () => void }) {
-  const { t } = useTranslation();
-  const settings = useStore((s) => s.settings);
-  const l = useStore((s) => (r ? s.live[r.id] : undefined));
-  const [d, setD] = useState<Detail | null>(null);
-  const [desc, setDesc] = useState("");
-  const [descFor, setDescFor] = useState<string | undefined>(undefined);
-  const id = r?.id;
-  const state = r?.state;
-  // the list refreshes every 500 ms with new row objects: details reload only when the row or its state changes
-  // (no flicker), and the description being typed is reset only when another row is selected
-  useEffect(() => {
-    setD(null);
-    if (id) void api.detail(id).then(setD).catch(() => setD(null));
-  }, [id, state]);
-  if (descFor !== id) {
-    setDescFor(id);
-    setDesc(r?.description ?? "");
-  }
-  if (!r)
-    return (
-      <aside className={"pane none" + (drawer ? " drawer" : "")} aria-label={t("d.title")}>
-        <Icon n="info" lg />
-        <p className="meta">{t("d.none")}</p>
-      </aside>
-    );
-  const st = view(r, l);
-  const total = l?.total || r.size || 0;
-  const done = l?.done ?? r.done;
-  const segs = l?.segs ?? d?.segments ?? [];
-  return (
-    <aside className={"pane" + (drawer ? " drawer" : "")} aria-label={t("d.title")}>
-      <div className="card">
-        {drawer && (
-          <button type="button" className="fx mini close-d" aria-label={t("d.close")} onClick={onClose}>
-            <Icon n="x" />
-          </button>
-        )}
-        <h2>{r.name}</h2>
-        <div className="sub">{host(r.url)}</div>
-        <div className={"st big-st " + st.tone}>
-          <span className="tx2">{t(`st.${st.key}`, st.vars ?? {})}</span>
-        </div>
-        <div className="big">
-          <b>{bytes(done)}</b>
-          <span className="meta">/ {bytes(total || null)}</span>
-        </div>
-        <Segments segs={segs} total={total} />
-        <dl className="kv">
-          <dt>{t("d.speed")}</dt>
-          <dd className="num">{l ? speed(l.speed) : "—"}</dd>
-          <dt>{t("d.left")}</dt>
-          <dd className="num">{l && total ? eta(total - done, l.speed) : "—"}</dd>
-          <dt>{t("d.conns")}</dt>
-          <dd>
-            {l ? (
-              <span className="step">
-                <button type="button" className="fx" aria-label={t("d.connsLess")} data-tip={t("d.connsLess")} disabled={l.conns <= 1} onClick={() => void api.conns(r.id, Math.max(1, l.conns - 1))}>
-                  <Icon n="minus" />
-                </button>
-                <span className="num">{l.conns}</span>
-                <button type="button" className="fx" aria-label={t("d.connsMore")} data-tip={t("d.connsMore")} disabled={l.conns >= 32} onClick={() => void api.conns(r.id, Math.min(32, l.conns + 1))}>
-                  <Icon n="plus" />
-                </button>
-              </span>
-            ) : (
-              "—"
-            )}
-          </dd>
-          {r.queue && (
-            <>
-              <dt>{t("d.queue")}</dt>
-              <dd className="clip1">{qName(t, settings?.queues.find((x) => x.id === r.queue))}</dd>
-            </>
-          )}
-          <dt>{t("d.folder")}</dt>
-          <dd className="clip1" data-tip-overflow data-tip={r.dir}>
-            {r.dir}
-          </dd>
-          <dt>{t("d.sha")}</dt>
-          <dd className="mono clip1" data-tip-overflow data-tip={r.sha256 ?? ""}>
-            {r.sha256 ? r.sha256.slice(0, 16) + "…" : t("d.shaWait")}
-          </dd>
-        </dl>
-        <span className="lab">{t("d.url")}</span>
-        <div className="url">{readable(d?.final_url ?? r.url)}</div>
-        <label className="fld">
-          <span>{t("d.desc")}</span>
-          <span className="in">
-            <input value={desc} maxLength={2000} onChange={(e) => setDesc(e.target.value)} onBlur={() => desc !== (r.description ?? "") && void api.desc(r.id, desc)} />
-          </span>
-        </label>
-        {isActive(r) && (
-          <label className="fld">
-            <span>{t("d.limit")}</span>
-            <span className="in">
-              <input type="number" min={0} defaultValue={0} onChange={(e) => void api.limit(r.id, Math.max(0, Number(e.target.value) || 0))} />
-            </span>
-          </label>
-        )}
-        <div className="row-btns">
-          {st.action && (
-            <button type="button" className="fx btn btn-p fx-strong" onClick={() => void act(r, st.action, onWhy, st.why)}>
-              {t(`act.${st.action}`)}
-            </button>
-          )}
-          {st.second && st.second !== st.action && (
-            <button type="button" className="fx btn btn-s" onClick={() => void act(r, st.second, onWhy, st.why)}>
-              {t(`act.${st.second}`)}
-            </button>
-          )}
-          {!isActive(r) && (
-            <button type="button" className="fx btn btn-g" onClick={() => void api.remove(r.id, false)}>
-              <Icon n="trash" />
-              {t("act.remove")}
-            </button>
-          )}
-          {isDone(r) && (
-            <button type="button" className="fx btn btn-g danger" onClick={() => void api.remove(r.id, true)}>
-              {t("act.removeFile")}
-            </button>
-          )}
-        </div>
-      </div>
-    </aside>
   );
 }
 
@@ -747,7 +672,7 @@ function Banner({ text }: { text: string }) {
   return (
     <div className="banner" role="status">
       <Icon n="info" />
-      <span>{text}</span>
+      <span data-tip-overflow data-tip={text}>{text}</span>
     </div>
   );
 }
@@ -761,7 +686,7 @@ function UpdateBanner() {
     return (
       <div className="banner warn" role="status">
         <Icon n="warning" />
-        <span>{t("banner.updFailed")}</span>
+        <span data-tip-overflow data-tip={t("banner.updFailed")}>{t("banner.updFailed")}</span>
         <button type="button" className="fx act" onClick={() => void api.updateCheck()}>
           {t("banner.updRetry")}
         </button>
@@ -773,7 +698,7 @@ function UpdateBanner() {
   return (
     <div className={"banner" + (u.security ? " sec" : "")} role="status" data-tip={notes ?? ""}>
       <Icon n={u.security ? "shield-check" : "arrow-clockwise"} />
-      <span>
+      <span data-tip-overflow data-tip={(u.state === "ready" ? t("banner.updReady", { v: u.version }) : t("banner.updAvail", { v: u.version })) + (u.security ? " · " + t("banner.updSecurity") : "")}>
         {u.state === "ready" ? t("banner.updReady", { v: u.version }) : t("banner.updAvail", { v: u.version })}
         {u.security ? " · " + t("banner.updSecurity") : ""}
       </span>
@@ -796,7 +721,9 @@ function InfoDialog() {
   const live = useStore((s) => s.live);
   const settings = useStore((s) => s.settings)!;
   const closed = useStore((s) => s.infoClosed);
-  const items = pending.filter((p) => !closed.includes(p.id));
+  const popups = useStore((s) => s.tick?.popups);
+  // a capture shown in its own download window is decided there
+  const items = pending.filter((p) => !closed.includes(p.id) && !popups?.includes(p.id));
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [name, setName] = useState("");
   const [cat, setCat] = useState("");
@@ -935,8 +862,15 @@ function AddDialog() {
   const [url, setUrl] = useState("");
   const [bad, setBad] = useState(false);
   const close = () => useStore.getState().setAdding(false);
+  // a link already on the clipboard is filled in; the WebView may refuse clipboard reads, then the field stays empty
+  useEffect(() => {
+    navigator.clipboard
+      ?.readText()
+      .then((s) => LINK.test(s.trim()) && setUrl((u) => u || s.trim()))
+      .catch(() => {});
+  }, []);
   const go = async () => {
-    if (!/^https?:\/\/\S+$/i.test(url.trim())) return setBad(true);
+    if (!LINK.test(url.trim())) return setBad(true);
     try {
       await addLink(url);
       close();
@@ -989,7 +923,7 @@ function WhyDialog({ k, onClose }: { k: string; onClose: () => void }) {
 }
 
 /** Mazer toast tones: the card is washed from the left in the kind's colour, the badge is filled with it */
-const toneOf = (k: string) => (k === "blocked" || k === "failed" || k === "error" ? "err" : k === "unprotected" ? "warn" : k === "info" || k === "refresh" || k === "video-link" ? "info" : "ok");
+const toneOf = (k: string) => (k === "blocked" || k === "failed" || k === "error" ? "err" : k === "unprotected" ? "warn" : k === "info" || k === "busy" || k === "refresh" || k === "video-link" ? "info" : "ok");
 
 function Toasts() {
   const { t } = useTranslation();
@@ -1011,7 +945,7 @@ function Toasts() {
       {toasts.map((x) => (
         <div key={x.n} className={"toast " + x.kind} data-tone={toneOf(x.kind)}>
           <span className="badge">
-            <Icon n={x.kind === "blocked" || x.kind === "failed" || x.kind === "error" ? "warning-circle" : x.kind === "info" ? "info" : x.kind === "video-link" ? "file-video" : x.kind === "unprotected" ? "warning" : "check-circle"} />
+            <Icon n={x.kind === "blocked" || x.kind === "failed" || x.kind === "error" ? "warning-circle" : x.kind === "info" || x.kind === "busy" ? "info" : x.kind === "video-link" ? "file-video" : x.kind === "unprotected" ? "warning" : "check-circle"} />
           </span>
           <div className="tt">
             <b>{x.kind === "info" ? t(`toast.infoMsg.${x.name}`, { defaultValue: x.name }) : t(`toast.${x.kind}`, { defaultValue: x.kind })}</b>

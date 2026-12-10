@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: RPL-1.5
 // Scripted backend for UI tests only (`vite --mode test`); never part of the production bundle.
 // ?scene=states|empty|info|batch|xss|big&onboarded=0|1&lang=km|en&theme=dark|light
+// v2 download window: ?w=dl&mockState=a|b|c (capture, progress, complete)
 // G7: &countdown=1 (a queue's shutdown countdown starts) &comp=0 (video components not installed) &refresh=strong|html
 import type { Candidate, Hook, Queue, QState, Row, Settings, SiteLogin, SoundEvent } from "./api";
 
@@ -32,6 +33,8 @@ let settings: Settings = {
   force_key: "ctrl",
   bypass_key: "alt",
   show_info: true,
+  show_progress: true,
+  show_done: true,
   video_button: false,
   clipboard: false,
   update_mode: "auto",
@@ -91,7 +94,20 @@ const XSS = [
   `<textarea autofocus onfocus=window.__xss=1>.zip`, `<select autofocus onfocus=window.__xss=1>.zip`,
 ];
 
+const POP = P.get("w") === "dl" ? (P.get("mockState") ?? "a") : "";
+function popScene(): Row[] {
+  const km = settings.lang === "km" && POP === "a";
+  const name = km ? "សៀវភៅណែនាំ-គណិតវិទ្យា-ថ្នាក់ទី១២.pdf" : "vscode-setup-x64-1.96.2.exe";
+  const size = km ? 18 * MB : 104.6 * MB;
+  const url = km ? "https://moeys.gov.kh/files/" + encodeURIComponent(name) : "https://update.code.visualstudio.com/1.96.2/win32-x64/" + name;
+  const done = POP === "c" ? size : POP === "b" ? 49.2 * MB : km ? 6.1 * MB : 18.4 * MB;
+  const r = row(name, POP === "c" ? "complete" : "downloading", size, done, { url });
+  if (POP === "c") Object.assign(r, { sha256: "a3f1" + "0".repeat(56) + "9c02", finished_at: r.created_at + 11 });
+  return [r];
+}
+
 function scene(): Row[] {
+  if (POP) return popScene();
   switch (P.get("scene")) {
     case "empty":
       return [];
@@ -108,6 +124,20 @@ function scene(): Row[] {
         row("dataset-2026-q3.zip", "paused", 2.4 * 1024 * MB, 900 * MB),
         row("podcast-episode-112.mp3", "paused", 58 * MB, 12 * MB),
       ];
+    case "v2": { // design/mockups/v2/d.png; "Added" is relative to today
+      const at = (min: number) => ({ created_at: Math.floor(Date.now() / 1000) - min * 60 });
+      return [
+        row("vscode-setup-x64-1.96.2.exe", "downloading", 104.6 * MB, 49.2 * MB, at(1)),
+        row("lecture-week-08-1080p.mp4", "downloading", 860 * MB, 542 * MB, at(8)),
+        row("dataset-2026-q3.zip", "paused", 2.4 * 1024 * MB, 760 * MB, at(30)),
+        row("android-studio-2026.1.iso", "queued", 1.2 * 1024 * MB, 0, { queue: "main", qpos: 1, ...at(60) }),
+        row("សៀវភៅណែនាំ-គណិតវិទ្យា-ថ្នាក់ទី១២.pdf", "complete", 18 * MB, 18 * MB, { ...at(1500) }),
+        row("podcast-episode-112.mp3", "complete", 58 * MB, 58 * MB, { ...at(1500) }),
+        row("project-assets-2026.7z", "complete", 410 * MB, 410 * MB, { ...at(4400) }),
+        row("trailer-4k.webm", "complete", 312 * MB, 312 * MB, { ...at(5900) }),
+        row("annual-report-2026.pdf", "failed", 4 * MB, 0, { error_code: "Gone: Gone", ...at(7300) }),
+      ];
+    }
     case "big":
       return Array.from({ length: 10_000 }, (_, i) => row(i % 97 === 0 ? `មេរៀនគណិតវិទ្យា-${i}.pdf` : `setup-tool-${i}.zip`, "complete", 1_000_000 + i, 1_000_000 + i));
     default:
@@ -149,6 +179,14 @@ if (P.get("countdown") === "1") {
   toastsOut.push({ n: 1, kind: "countdown", id: "main", name: "shutdown", dangerous: false });
 }
 if (P.get("videolink") === "1") toastsOut.push({ n: 2, kind: "video-link", id: "", name: "https://video.example.org/watch?v=abc", dangerous: false });
+// the mockups' numbers: 9.2 MB/s while A waits; B at 47 % with 8 connections at 9.8 MB/s
+const POP_FILL = [100, 92, 71, 64, 40, 22, 9, 0];
+function popLive(j: Row) {
+  const total = j.size ?? 0;
+  const part = total / 8;
+  const segs = POP_FILL.map((p, i): [number, number, number] => [i * part, (i + 1) * part, i * part + (part * p) / 100]);
+  return { id: j.id, done: j.done, total, speed: (POP === "b" ? 9.8 : settings.lang === "km" ? 3.4 : 9.2) * MB, conns: 8, segs, resumable: true };
+}
 let refreshPolls = 0;
 let pendingImport = 0;
 const fail = (code: string) => Promise.reject(code); // Tauri rejects with the command's error string
@@ -166,7 +204,7 @@ function batchUrls(b: B, n: number): string[] {
   const a = num ? Number(b.from) : b.from.charCodeAt(0);
   return Array.from({ length: n }, (_, i) => b.pattern.replace("*", num ? String(a + i).padStart(b.width, "0") : String.fromCharCode(a + i)));
 }
-const pending: string[] = P.get("scene") === "info" || P.get("info") === "1" ? [jobs[0].id] : P.get("scene") === "batch" ? jobs.slice(0, 5).map((j) => j.id) : [];
+const pending: string[] = POP === "a" ? [jobs[0].id] : P.get("scene") === "info" || P.get("info") === "1" ? [jobs[0].id] : P.get("scene") === "batch" ? jobs.slice(0, 5).map((j) => j.id) : [];
 let rev = 1;
 const calls: [string, unknown][] = [];
 (window as unknown as { __calls: typeof calls }).__calls = calls;
@@ -186,9 +224,9 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
     case "tick": {
       const live = jobs
         .filter((j) => j.state === "downloading")
-        .map((j) => ({ id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]] }));
+        .map((j) => (POP ? popLive(j) : { id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]] }));
       return {
-        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
+        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), popups: POP ? jobs.map((j) => j.id) : [], nav: null, toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
         update: { state: P.get("update") ?? "idle", version: "0.9.1", security: P.get("update") === "ready", notes_km: null, notes_en: null, error: null },
       };
     }
@@ -204,7 +242,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return { fs: "NTFS", free: 120 * 1024 * MB, dir: settings.download_dir };
     case "job_detail": {
       const j = jobs.find((x) => x.id === args.id)!;
-      return { url: j.url, final_url: j.url, referrer: null, dir: j.dir, sha256: j.sha256, segments: [], history: [] };
+      return { url: j.url, final_url: j.url, referrer: null, dir: j.dir, sha256: j.sha256, segments: [], history: [], limit_kbps: 0 };
     }
     case "info_confirm":
     case "info_cancel":
@@ -383,6 +421,10 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       rev++;
       return null;
     }
+    case "popup_job":
+      return POP ? jobs[0]?.id ?? null : null;
+    case "pick_job_dir":
+      return "D:\\Setup";
     case "job_move": {
       const j = jobs.find((x) => x.id === args.id);
       if (!j || j.done > 0) return fail("has-progress");
