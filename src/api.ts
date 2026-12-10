@@ -25,7 +25,7 @@ export interface Row {
   qpos: number | null;
   retries: number;
 }
-export interface Live { id: string; done: number; total: number; speed: number; conns: number; segs: [number, number, number][]; resumable?: boolean }
+export interface Live { id: string; done: number; total: number; speed: number; conns: number; segs: [number, number, number][]; resumable: boolean }
 export interface Toast { n: number; kind: string; id: string; name: string; dangerous: boolean }
 export interface UpdateStatus { state: string; version: string | null; security: boolean; notes_km: string | null; notes_en: string | null; error: string | null }
 /** popups: jobs shown in a download window (dl-*), the main window's Info dialog skips them;
@@ -56,7 +56,7 @@ export interface HostLimit { host: string; conns: number }
 export interface Proxy { mode: "none" | "system" | "manual"; http: string; socks: string; bypass: string[]; auth: "none" | "basic" | "windows"; user: string; auth_host: string }
 export type SoundEvent = "complete" | "failed" | "queue";
 export interface ImportItem { url: string; name: string; referrer: string; description: string }
-export interface ImportPreview { count: number; sample: ImportItem[]; has_settings: boolean }
+export interface ImportPreview { count: number; sample: ImportItem[]; has_settings: boolean; skipped: number }
 export interface Batch { pattern: string; from: string; to: string; width: number }
 // F09 site grabber (G9)
 export interface GrabConfig {
@@ -72,8 +72,9 @@ export interface Candidate { url: string; check: RefreshCheck | null; error: str
 export interface SiteLogin { id: string; prefix: string; user: string }
 export interface MediaChoice { label: string; height: number | null; container: string; est_size: number | null }
 export interface Probe { token: string; title: string; choices: MediaChoice[] }
-export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][]; limit_kbps?: number }
-export interface Browser { key: string; name: string; installed: boolean; connected: boolean }
+export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][]; limit_kbps: number }
+/** available: GDM can add its extension there today (false = no store item yet: "coming soon") */
+export interface Browser { key: string; name: string; installed: boolean; connected: boolean; available: boolean }
 export interface FolderCheck { fs: string; free: number; dir: string }
 
 type Args = Record<string, unknown>;
@@ -144,7 +145,8 @@ export const api = {
   loginDelete: (id: string) => call<void>("login_delete", { id }),
   proxyLoginSet: (host: string, user: string, password: string, windows: boolean) => call<void>("proxy_login_set", { host, user, password, windows }),
   componentsState: () => call<{ ytdlp: boolean; ffmpeg: boolean }>("components_state"),
-  componentsInstall: () => call<void>("components_install"),
+  /** the helpers updated or installed now; empty = already up to date */
+  componentsInstall: () => call<string[]>("components_install"),
   mediaProbe: (url: string) => call<Probe>("media_probe", { url }),
   mediaStart: (token: string, choice: number) => call<void>("media_start", { token, choice }),
   categoryPickDir: (id: string, clear: boolean) => call<string | null>("category_pick_dir", { id, clear }),

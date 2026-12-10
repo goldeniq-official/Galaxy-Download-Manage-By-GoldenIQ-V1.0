@@ -55,7 +55,12 @@
     "reparse": "This folder cannot be used (junction or link)",
     "badRange": "The server sent wrong data · stopped to protect the file",
     "failed": "Failed",
-    "fat32": "Files of 4 GB or more can't be saved on a FAT32 drive. Choose another folder."
+    "fat32": "Files of 4 GB or more can't be saved on a FAT32 drive. Choose another folder.",
+    "proxyUnavailable": "GDM's proxy link is not running · downloads wait, they never go without the proxy",
+    "proxyUnreachable": "Your proxy does not answer · check Settings › Network",
+    "proxyAuth": "Your proxy refused the login · check its user and password in Settings › Network",
+    "mediaExpired": "This video link expired, open the page again",
+    "mediaManifest": "This download's working files were changed; remove it and download again"
   },
   "act": {
     "open": "Open",
@@ -142,7 +147,13 @@
     "dismiss": "Dismiss",
     "video-link": "Download this video?",
     "grabbed": "Added from the site grabber",
-    "busy": "All four download windows are open"
+    "busy": "All four download windows are open",
+    "show": "Show",
+    "missing": "This file was moved or deleted",
+    "helperCurrent": "Video helper is up to date",
+    "helperUpdated": "Video helper updated",
+    "queue-needs-you_one": "1 file in {{q}} needs you",
+    "queue-needs-you_other": "{{count}} files in {{q}} need you"
   },
   "banner": {
     "restored": "The list was restored from backup {{name}} · downloads found on disk were recovered",
@@ -155,7 +166,9 @@
     "updGet": "Get update",
     "updFailed": "Update failed",
     "updRetry": "Try again",
-    "updGithub": "Get it from GitHub"
+    "updGithub": "Get it from GitHub",
+    "noExt": "Downloads are not being caught yet: add the GDM extension to your browser",
+    "noExtGo": "Add extension"
   },
   "foot": {
     "limitOn": "Speed limit: {{v}}",
@@ -199,7 +212,7 @@
     "force": "Force GDM",
     "bypass": "Let the browser download",
     "video": "Video button on web pages",
-    "videoS": "Off by default · arrives in P2",
+    "videoS": "Off by default",
     "installExt": "Install extension",
     "unpacked": "Paste {{page}} in the address bar (copied) › turn on “Developer mode” › drag the “extension” folder GDM opened onto that page",
     "connected": "Connected",
@@ -273,7 +286,9 @@
     "showDoneS": "Off = only a Windows notification",
     "queuesS": "Start and stop times, days, what to do when done",
     "open": "Open",
-    "catchWhat": "What to catch"
+    "catchWhat": "What to catch",
+    "soon": "Coming soon",
+    "helperUpdate": "Update video helper"
   },
   "ob": {
     "step": "Step {{n}} of 3",
@@ -284,7 +299,7 @@
     "tip": "{{force}} + click = force GDM · {{bypass}} + click = let the browser download. Keys can be changed in Settings.",
     "t3": "Choices that touch your privacy",
     "p3": "Each one can be changed later.",
-    "videoS": "A small button over videos on web pages (arrives in P2)",
+    "videoS": "A small button over videos on web pages",
     "clipS": "Catch links you copy (only file types GDM catches; never passwords)",
     "updS": "Check daily and install when GDM is idle",
     "fsWarn": "This folder is not NTFS ({{fs}}) · Windows cannot warn when you open programs downloaded from the internet",
@@ -345,7 +360,8 @@
       "bad-json": "This file is not a GDM export",
       "too-many": "The file holds too many downloads (at most 100,000 at a time)",
       "nothing": "No downloads found in this file"
-    }
+    },
+    "skipped": "{{n}} lines skipped"
   },
   "ref": {
     "title": "Refresh download address",
@@ -378,7 +394,8 @@
       "live": "Live streams are not supported in this version.",
       "no-formats": "No downloadable video was found on this page.",
       "need-component": "Video download needs two free programs first.",
-      "bad-url": "Not a valid link"
+      "bad-url": "Not a valid link",
+      "ytdlp-outdated": "This site changed; update the video helper"
     },
     "notice": "Video downloads use the free helpers yt-dlp and FFmpeg (~200 MB, once, signature-checked). Only download what you have the right to; DRM-protected video is never downloaded.",
     "install": "Set up the video helpers (~200 MB)",

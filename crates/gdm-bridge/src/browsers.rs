@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use crate::{CWS_ID, EDGE_ID, FIREFOX_IDS};
+use crate::{AMO_LISTED, CWS_ID, EDGE_ID, FIREFOX_IDS};
 
 /// (key, display name, exe candidates under Program Files / Program Files (x86) / LocalAppData)
 #[cfg(windows)]
@@ -104,6 +104,16 @@ pub fn store_url(key: &str) -> Option<String> {
         "store-edge" => "https://microsoftedge.microsoft.com/addons/search/Galaxy%20Download%20Manager".into(),
         _ => return None,
     })
+}
+
+/// GDM can put its extension in this browser today: a published store item, or (Windows, Chromium) the bundled
+/// unpacked folder. False = the UI says "coming soon" instead of sending the user to an empty store page.
+pub fn available(browser: &str) -> bool {
+    match browser {
+        "firefox" => AMO_LISTED,
+        "edge" => cfg!(windows) || !EDGE_ID.is_empty(),
+        _ => cfg!(windows) || !CWS_ID.is_empty(),
+    }
 }
 
 /// the store key for a browser key

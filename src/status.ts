@@ -50,7 +50,17 @@ export function view(r: Row, live?: Live): View {
   const bar = total ? pct(done, total) : undefined;
   switch (c) {
     case "":
+    case "User":
       return paused ? { key: "paused", tone: "warn", action: "resume", bar, barTone: "warn" } : { key: "failed", tone: "err", action: "retry" };
+    case "Proxy": {
+      const d = detail(r);
+      const k = d.includes("proxy-auth") ? "proxyAuth" : d.includes("proxy-unreachable") ? "proxyUnreachable" : d.includes("proxy-unavailable") ? "proxyUnavailable" : "";
+      return k ? { key: k, tone: "warn", action: "retry", bar, barTone: "warn" } : { key: "failed", tone: "err", action: "retry" };
+    }
+    case "media-expired":
+      return { key: "mediaExpired", tone: "warn", action: "openBrowser", bar, barTone: "warn" };
+    case "media-manifest":
+      return { key: "mediaManifest", tone: "err" };
     case "Recovered":
       return { key: "recovered", tone: "warn", action: "resume", bar, barTone: "warn" };
     case "FileChanged":

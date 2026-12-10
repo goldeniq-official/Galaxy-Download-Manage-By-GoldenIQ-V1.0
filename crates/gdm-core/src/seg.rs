@@ -100,6 +100,8 @@ pub struct Live {
     pub want_conns: AtomicUsize,
     /// [start, end exclusive, written] per segment
     pub segs: std::sync::Mutex<Vec<[u64; 3]>>,
+    /// the server answers byte ranges for this job (a pause can resume)
+    pub ranged: std::sync::atomic::AtomicBool,
 }
 
 pub type Checkpoint<'a> = &'a mut (dyn FnMut(&Snapshot) -> Result<(), Fail> + Send);
@@ -631,6 +633,7 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
                     l.written.store(segs.iter().map(|s| s.written - s.start).sum(), Ordering::Relaxed);
                     l.total.store(total.unwrap_or(0), Ordering::Relaxed);
                     l.conns.store(segs.iter().filter(|s| s.worker.is_some()).count(), Ordering::Relaxed);
+                    l.ranged.store(ranged, Ordering::Relaxed);
                     *l.segs.lock().unwrap_or_else(|p| p.into_inner()) = segs.iter().map(|s| [s.start, s.end, s.written]).collect();
                     // P1 #3: the user's live connection count replaces the ramp. Raising it spawns workers on the
                     // next turn; lowering it stops new leases (running leases finish, never cut mid-chunk).

@@ -11,7 +11,7 @@ import { api, droppedLinks, errText, fileName, type Live, type QueueView, type R
 import { useStore, type Nav } from "./store";
 import { bytes, eta, isActive, isDone, speed, view, type Action, type View } from "./status";
 import { ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, type MenuGroup, type MenuItem } from "./ui";
-import { Onboarding, SettingsView } from "./Settings";
+import { Onboarding, SettingsView, useBrowsers } from "./Settings";
 import { Countdown, G7Dialogs, qName, QueueSelect, rememberDir } from "./Dialogs";
 
 const NONE: Row[] = []; // a stable empty list: a new [] in a selector re-renders forever (React #185)
@@ -23,8 +23,23 @@ const videoPage = (u: string) => /^https?:\/\/((www|m|music)\.)?(youtube\.com\/(
 /** a link typed, pasted or added: video pages open the quality list, everything else is a download */
 export function addLink(u: string) {
   if (videoPage(u)) return void useStore.getState().setDlg({ k: "video", url: u.trim() });
-  return api.addUrl(u.trim());
+  return api.addUrl(u.trim()).then((id) => {
+    // the same unfinished link is already in the list: no new job and no Info dialog, its own window shows
+    if (useStore.getState().jobs.some((j) => j.id === id)) useStore.setState({ sel: new Set([id]), cur: id, reveal: id });
+    return id;
+  });
 }
+/** Open / Open folder; a file moved or deleted outside GDM says so and offers Remove from list */
+export const openJob = (id: string, folder = false) =>
+  (folder ? api.folder(id) : api.open(id)).then(
+    () => true,
+    (e) => {
+      const s = useStore.getState();
+      if (errText(e) === "missing") s.notify("missing", s.jobs.find((j) => j.id === id)?.name ?? "", id);
+      else s.notify("error", errText(e));
+      return false;
+    },
+  );
 /** a dialog is open: window-wide shortcuts (Ctrl+N, Ctrl+F, paste a link) must not act behind it */
 const dialogOpen = () => !!document.querySelector(".scrim");
 const typing = () => {
@@ -200,9 +215,9 @@ function filterRows(jobs: Row[], nav: Nav, queues: QueueView[]) {
 export async function act(r: Row, a: Action | undefined, onWhy: (k: string) => void, why?: string) {
   switch (a) {
     case "open":
-      return api.open(r.id);
+      return openJob(r.id);
     case "openFolder":
-      return api.folder(r.id);
+      return openJob(r.id, true);
     case "why":
       return onWhy(why ?? "blocked");
     case "restart":
@@ -344,8 +359,8 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
         { items: own.map((a) => ({ label: t(`act.${a}`), onClick: () => void act(r, a, onWhy, st.why) })) },
         {
           items: items([
-            one && isDone(r) && !r.dangerous && { label: t("act.open"), onClick: () => void api.open(r.id) },
-            one && (isDone(r) || r.done > 0) && { label: t("act.openFolder"), onClick: () => void api.folder(r.id) },
+            one && isDone(r) && !r.dangerous && { label: t("act.open"), onClick: () => void openJob(r.id) },
+            one && (isDone(r) || r.done > 0) && { label: t("act.openFolder"), onClick: () => void openJob(r.id, true) },
             one && { label: t("rm.copy"), onClick: () => void navigator.clipboard?.writeText(r.url).catch(() => {}) },
           ]),
         },
@@ -470,11 +485,13 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
       if (videoPage(u)) {
         if (!video) void addLink(u);
         video = true;
-      } else await api.addUrl(u).catch(() => {});
+      } else await addLink(u)?.catch((e) => useStore.getState().notify("error", `${fileName(u)} · ${errText(e)}`));
     }
   };
   const upd = tick?.update;
   const banner = tick?.banner;
+  const browsers = useBrowsers();
+  const noExt = settings!.catch_enabled && browsers.length > 0 && !browsers.some((b) => b.connected);
   return (
     <main className="main" onDragOver={(e) => e.preventDefault()} onDrop={(e) => void onDrop(e)}>
       <div className="col">
@@ -560,13 +577,21 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
           <span className="sp">
             {banner ? (
               <Banner text={banner.startsWith("restored:") ? t("banner.restored", { name: banner.slice(9) }) : banner === "readonly" ? t("banner.readonly") : t("banner.pipe")} />
+            ) : noExt ? (
+              <div className="banner warn" role="status">
+                <Icon n="puzzle-piece" />
+                <span data-tip-overflow data-tip={t("banner.noExt")}>{t("banner.noExt")}</span>
+                <button type="button" className="fx act" onClick={() => useStore.getState().openSettings("browsers")}>
+                  {t("banner.noExtGo")}
+                </button>
+              </div>
             ) : (
               upd && (upd.state === "ready" || upd.state === "available" || upd.state === "failed") && <UpdateBanner />
             )}
           </span>
           <span className="clip1 cnt" data-tip-overflow data-tip={t("foot.hint")}>
             {t("foot.items", { n: rows.length })}
-            {!banner && !(upd && ["ready", "available", "failed"].includes(upd.state)) && " · " + t("foot.hint")}
+            {!banner && !noExt && !(upd && ["ready", "available", "failed"].includes(upd.state)) && " · " + t("foot.hint")}
           </span>
         </footer>
       </div>
@@ -797,13 +822,14 @@ function InfoDialog() {
           <label className="fld">
             <span>{t("info.name")}</span>
             <span className="in">
-              <input value={name} onChange={(e) => setName(e.target.value)} />
+              {/* a file that already finished keeps its name and folder: the backend ignores changes to them */}
+              <input value={name} readOnly={isDone(first)} onChange={(e) => setName(e.target.value)} />
             </span>
           </label>
           <div className="two">
             <label className="fld">
               <span>{t("info.cat")}</span>
-              <select className="fx sel" value={cat} onChange={(e) => setCat(e.target.value)}>
+              <select className="fx sel" value={cat} disabled={isDone(first)} onChange={(e) => setCat(e.target.value)}>
                 {settings.categories.map((x) => (
                   <option key={x.id} value={x.id}>
                     {catName(i18n.language, x)}
@@ -923,7 +949,8 @@ function WhyDialog({ k, onClose }: { k: string; onClose: () => void }) {
 }
 
 /** Mazer toast tones: the card is washed from the left in the kind's colour, the badge is filled with it */
-const toneOf = (k: string) => (k === "blocked" || k === "failed" || k === "error" ? "err" : k === "unprotected" ? "warn" : k === "info" || k === "busy" || k === "refresh" || k === "video-link" ? "info" : "ok");
+const toneOf = (k: string) =>
+  k === "blocked" || k === "failed" || k === "error" || k === "missing" ? "err" : k === "unprotected" || k === "queue-needs-you" ? "warn" : k === "info" || k === "busy" || k === "refresh" || k === "video-link" ? "info" : "ok";
 
 function Toasts() {
   const { t } = useTranslation();
@@ -945,11 +972,17 @@ function Toasts() {
       {toasts.map((x) => (
         <div key={x.n} className={"toast " + x.kind} data-tone={toneOf(x.kind)}>
           <span className="badge">
-            <Icon n={x.kind === "blocked" || x.kind === "failed" || x.kind === "error" ? "warning-circle" : x.kind === "info" || x.kind === "busy" ? "info" : x.kind === "video-link" ? "file-video" : x.kind === "unprotected" ? "warning" : "check-circle"} />
+            <Icon n={toneOf(x.kind) === "err" ? "warning-circle" : x.kind === "info" || x.kind === "busy" ? "info" : x.kind === "video-link" ? "file-video" : toneOf(x.kind) === "warn" ? "warning" : "check-circle"} />
           </span>
           <div className="tt">
-            <b>{x.kind === "info" ? t(`toast.infoMsg.${x.name}`, { defaultValue: x.name }) : t(`toast.${x.kind}`, { defaultValue: x.kind })}</b>
-            {x.kind !== "info" && (
+            <b>
+              {x.kind === "info"
+                ? t(`toast.infoMsg.${x.name}`, { defaultValue: x.name })
+                : x.kind === "queue-needs-you"
+                  ? t("toast.queue-needs-you", { count: Number(x.name), q: qName(t, queues.find((q) => q.id === x.id)) })
+                  : t(`toast.${x.kind}`, { defaultValue: x.kind })}
+            </b>
+            {x.kind !== "info" && x.kind !== "queue-needs-you" && (
               <span className="clip1" data-tip-overflow data-tip={sub(x)}>
                 {sub(x)}
               </span>
@@ -965,6 +998,16 @@ function Toasts() {
               </button>
             </>
           )}
+          {x.kind === "queue-needs-you" && (
+            <button type="button" className="fx act" onClick={() => (useStore.getState().setNav("unfinished"), useStore.getState().dismiss(x.n))}>
+              {t("toast.show")}
+            </button>
+          )}
+          {x.kind === "missing" && x.id && (
+            <button type="button" className="fx act" onClick={() => (void api.remove(x.id, false), useStore.getState().dismiss(x.n))}>
+              {t("act.remove")}
+            </button>
+          )}
           {x.kind === "refresh" && (
             <button type="button" className="fx act" onClick={() => (useStore.getState().setDlg({ k: "refresh", id: x.id }), useStore.getState().dismiss(x.n))}>
               {t("toast.choose")}
@@ -972,12 +1015,12 @@ function Toasts() {
           )}
           {/* a finished video has no list row (no id): no Open buttons that would do nothing */}
           {x.kind === "complete" && x.id && !x.dangerous && (
-            <button type="button" className="fx act" onClick={() => void api.open(x.id)}>
+            <button type="button" className="fx act" onClick={() => void openJob(x.id)}>
               {t("act.open")}
             </button>
           )}
           {(x.kind === "complete" || x.kind === "unprotected") && x.id && (
-            <button type="button" className="fx act" onClick={() => void api.folder(x.id)}>
+            <button type="button" className="fx act" onClick={() => void openJob(x.id, true)}>
               {t("act.openFolder")}
             </button>
           )}

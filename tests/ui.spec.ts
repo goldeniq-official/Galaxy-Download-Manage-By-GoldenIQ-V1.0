@@ -637,3 +637,65 @@ test("v2 list: double-click opens a finished file, any other download opens its 
   await expect(page.locator(".rail .nav", { hasText: "Downloading" })).toHaveCount(0);
   await expect(page.locator(".rail .nav", { hasText: "General" })).toHaveCount(0); // a category with no downloads is hidden
 });
+
+// ---------- v2 follow-ups (audit defects) ----------
+test("v2 catch banner: no browser connected shows it, its button opens Settings Browsers, Firefox is coming soon", async ({ page }) => {
+  await open(page, "scene=v2&lang=en&browsers=0", 1120, 640);
+  const banner = page.locator(".foot .banner", { hasText: "not being caught" });
+  await expect(banner).toBeVisible();
+  await banner.locator("button").click();
+  await expect(page.locator(".sethead h2")).toHaveText("Browsers");
+  const ff = page.locator(".opt", { hasText: "Firefox" });
+  await expect(ff).toContainText("Coming soon");
+  await expect(ff.locator("button")).toHaveCount(0);
+  await open(page, "scene=v2&lang=en", 1120, 640);
+  await expect(page.locator(".foot .banner", { hasText: "not being caught" })).toHaveCount(0);
+});
+
+test("v2 open a moved file: the list says so and offers Remove; the download window asks on its own line", async ({ page }) => {
+  await open(page, "scene=v2&lang=en&missing=1", 1120, 640);
+  await page.locator(".row", { hasText: "podcast-episode-112.mp3" }).dblclick();
+  const toast = page.locator(".toast", { hasText: "moved or deleted" });
+  await expect(toast).toContainText("podcast-episode-112.mp3");
+  await toast.locator("button", { hasText: "Remove from list" }).click();
+  await expect.poll(async () => calls(page, "job_remove")).toEqual([{ id: expect.any(String), deleteFile: false }]);
+  await open(page, "w=dl&mockState=c&lang=en&missing=1", 460, 290);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".pacts[role=alert]")).toContainText("moved or deleted");
+  expect(await calls(page, "popup_close")).toHaveLength(0);
+});
+
+test("v2 video helper: an outdated helper says so and updates; up to date is said too", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await tasks(page, 1);
+  await page.locator(".modal input").fill("https://video.example.org/outdated");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".modal .err-line")).toHaveText("This site changed; update the video helper");
+  await page.locator(".modal button", { hasText: "Update video helper" }).click();
+  await expect(page.locator(".toast")).toContainText("Video helper is up to date");
+});
+
+test("v2 import: skipped lines are counted in the preview", async ({ page }) => {
+  await open(page, "scene=states&lang=en&skipped=4", 1100, 700);
+  await tasks(page, 2);
+  await expect(page.locator(".modal")).toContainText("4 lines skipped");
+});
+
+for (const lang of ["en", "km"])
+  test(`v2 download window fits each view without scrolling (${lang})`, async ({ page }) => {
+    for (const [st, w] of [["a", 520], ["b", 460], ["c", 460]] as const) {
+      await open(page, `w=dl&mockState=${st}&lang=${lang}`, 520, 360);
+      const fit = await page.evaluate(() => document.documentElement.dataset.fit ?? "");
+      const [fw, fh] = fit.split("x").map(Number);
+      expect(fw).toBe(w);
+      expect(fh).toBeGreaterThan(200);
+      await page.setViewportSize({ width: fw, height: fh });
+      await page.waitForTimeout(150);
+      expect(await page.evaluate(() => document.documentElement.dataset.fit)).toBe(fit);
+      const pad = await page.evaluate(() => {
+        const p = document.querySelector<HTMLElement>(".ppad")!;
+        return p.scrollHeight - p.clientHeight;
+      });
+      expect(pad, `${st} scrolls`).toBeLessThanOrEqual(0);
+    }
+  });

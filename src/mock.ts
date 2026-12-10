@@ -2,6 +2,7 @@
 // Scripted backend for UI tests only (`vite --mode test`); never part of the production bundle.
 // ?scene=states|empty|info|batch|xss|big&onboarded=0|1&lang=km|en&theme=dark|light
 // v2 download window: ?w=dl&mockState=a|b|c (capture, progress, complete)
+// v2 follow-ups: &browsers=0 (no browser said hello) &missing=1 (Open finds no file) &outdated=1 &skipped=N &limit=N
 // G7: &countdown=1 (a queue's shutdown countdown starts) &comp=0 (video components not installed) &refresh=strong|html
 import type { Candidate, Hook, Queue, QState, Row, Settings, SiteLogin, SoundEvent } from "./api";
 
@@ -224,7 +225,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
     case "tick": {
       const live = jobs
         .filter((j) => j.state === "downloading")
-        .map((j) => (POP ? popLive(j) : { id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]] }));
+        .map((j) => (POP ? popLive(j) : { id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]], resumable: true }));
       return {
         rev, live, pending: jobs.filter((j) => pending.includes(j.id)), popups: POP ? jobs.map((j) => j.id) : [], nav: null, toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
         update: { state: P.get("update") ?? "idle", version: "0.9.1", security: P.get("update") === "ready", notes_km: null, notes_en: null, error: null },
@@ -232,9 +233,9 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
     }
     case "browsers":
       return [
-        { key: "chrome", name: "Chrome", installed: true, connected: true },
-        { key: "edge", name: "Edge", installed: true, connected: false },
-        { key: "firefox", name: "Firefox", installed: true, connected: false },
+        { key: "chrome", name: "Chrome", installed: true, connected: P.get("browsers") !== "0", available: true },
+        { key: "edge", name: "Edge", installed: true, connected: false, available: true },
+        { key: "firefox", name: "Firefox", installed: true, connected: false, available: false },
       ];
     case "add_extension":
       return args.browser === "firefox" ? null : args.browser === "edge" ? "edge://extensions" : "chrome://extensions";
@@ -242,13 +243,15 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return { fs: "NTFS", free: 120 * 1024 * MB, dir: settings.download_dir };
     case "job_detail": {
       const j = jobs.find((x) => x.id === args.id)!;
-      return { url: j.url, final_url: j.url, referrer: null, dir: j.dir, sha256: j.sha256, segments: [], history: [], limit_kbps: 0 };
+      return { url: j.url, final_url: j.url, referrer: null, dir: j.dir, sha256: j.sha256, segments: [], history: [], limit_kbps: Number(P.get("limit") ?? 0) };
     }
     case "info_confirm":
     case "info_cancel":
       pending.splice(0, pending.length, ...pending.filter((p) => p !== args.id));
       return args.id;
     case "add_url": {
+      const dup = jobs.find((j) => j.url === args.url && j.state !== "complete");
+      if (dup) return dup.id;
       const r = row(String(args.url).split("/").pop() || "file", "downloading", 10 * MB, 0, { url: String(args.url) });
       jobs.unshift(r);
       pending.push(r.id);
@@ -305,7 +308,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
     case "import_pick":
       pendingImport = 3;
       return {
-        count: 3, has_settings: true,
+        count: 3, has_settings: true, skipped: Number(P.get("skipped") ?? 0),
         sample: [
           { url: "https://dl.example.org/lecture-01.mp4", name: "lecture-01.mp4", referrer: "https://school.example.org/", description: "មេរៀនទី១" },
           { url: "https://dl.example.org/lecture-02.mp4", name: "lecture-02.mp4", referrer: "", description: "" },
@@ -390,13 +393,15 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return { ...comps };
     case "components_install":
       await new Promise((r) => setTimeout(r, 400));
+      if (comps.ytdlp && comps.ffmpeg && P.get("outdated") !== "1") return [];
       comps.ytdlp = comps.ffmpeg = true;
-      return null;
+      return ["yt-dlp"];
     case "media_probe": {
       const u = String(args.url);
       await new Promise((r) => setTimeout(r, 300));
       if (!comps.ytdlp || !comps.ffmpeg) return fail("need-component");
       if (u.includes("drm")) return fail("drm");
+      if (u.includes("outdated")) return fail("ytdlp-outdated");
       if (u.includes("live")) return fail("live");
       if (u.includes("none")) return fail("no-formats");
       return {
@@ -421,6 +426,9 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       rev++;
       return null;
     }
+    case "job_open":
+    case "job_folder":
+      return P.get("missing") === "1" ? fail("missing") : null;
     case "popup_job":
       return POP ? jobs[0]?.id ?? null : null;
     case "pick_job_dir":

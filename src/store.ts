@@ -43,7 +43,7 @@ interface S {
   setDlg: (d: Dlg | null) => void;
   openSettings: (sec: string) => void;
   /** local notices (export saved, ...) use negative numbers so they never collide with backend toasts */
-  notify: (kind: string, name: string) => void;
+  notify: (kind: string, name: string, id?: string) => void;
 }
 
 let lastToast = 0;
@@ -87,7 +87,7 @@ export const useStore = create<S>((set, get) => ({
   refreshQueues: async () => set({ queues: await api.queueList() }),
   setDlg: (dlg) => set({ dlg }),
   openSettings: (sec) => set({ settingsOpen: true, sec }),
-  notify: (kind, name) => set({ toasts: [...get().toasts, { n: -Date.now(), kind, id: "", name, dangerous: false }].slice(-4) }),
+  notify: (kind, name, id = "") => set({ toasts: [...get().toasts, { n: -Date.now(), kind, id, name, dangerous: false }].slice(-4) }),
 }));
 
 export function applyLook(s: Settings) {

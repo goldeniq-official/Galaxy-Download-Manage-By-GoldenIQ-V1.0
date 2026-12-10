@@ -873,6 +873,8 @@ struct Detail {
     sha256: Option<String>,
     segments: Vec<[u64; 3]>,
     history: Vec<(String, Option<String>)>,
+    /// this download's own speed limit while it runs (0 = none)
+    limit_kbps: u64,
 }
 
 #[tauri::command]
@@ -887,6 +889,7 @@ fn job_detail(app: A, id: String) -> R<Detail> {
         sha256: j.sha256,
         segments: st.segments(&id)?,
         history: st.history(&id)?,
+        limit_kbps: app.job_limit(&id),
     })
 }
 
@@ -933,12 +936,22 @@ struct Browser {
     name: &'static str,
     installed: bool,
     connected: bool,
+    available: bool,
 }
 
 #[tauri::command]
 fn browsers(app: A) -> Vec<Browser> {
     let seen = lock(&app.browsers_seen).clone();
-    os::browsers().into_iter().map(|(key, name, installed)| Browser { key, name, installed, connected: seen.contains_key(key) }).collect()
+    os::browsers()
+        .into_iter()
+        .map(|(key, name, installed)| Browser {
+            key,
+            name,
+            installed,
+            connected: seen.contains_key(key),
+            available: gdm_bridge::browsers::available(key),
+        })
+        .collect()
 }
 
 #[tauri::command]

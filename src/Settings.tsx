@@ -6,7 +6,7 @@ import { api, errText, fileName, type Browser, type FolderCheck, type HostLimit,
 import { useStore } from "./store";
 import { bytes } from "./status";
 import { ErrLine, Icon, Modal, Tabs, Toggle } from "./ui";
-import { Components, rememberDir } from "./Dialogs";
+import { Components, HelperUpdate, rememberDir } from "./Dialogs";
 import { QueuesSection } from "./Queues";
 
 import { version as VERSION } from "../package.json";
@@ -35,7 +35,7 @@ export function Sec({ id, title, sub, children }: { id: string; title: string; s
   );
 }
 
-function useBrowsers() {
+export function useBrowsers() {
   const [b, setB] = useState<Browser[]>([]);
   useEffect(() => {
     const f = () => void api.browsers().then(setB);
@@ -71,6 +71,10 @@ function BrowserRows({ list }: { list: Browser[] }) {
               <span className="ok">
                 <Icon n="check-circle" fill />
                 {t("set.connected")}
+              </span>
+            ) : !b.available ? (
+              <span className="btn btn-s" aria-disabled="true">
+                {t("set.soon")}
               </span>
             ) : (
               <button type="button" className="fx btn btn-s" onClick={() => void add(b.key)}>
@@ -313,6 +317,11 @@ export function SettingsView() {
                 <div className="opt col-opt">
                   <Components onDone={loadComp} />
                 </div>
+              )}
+              {compOk && (
+                <Opt title="yt-dlp · FFmpeg" sub={t("vid.ok")}>
+                  <HelperUpdate onDone={loadComp} />
+                </Opt>
               )}
               <Opt title={t("set.clipboard")} sub={t("set.clipboardS")}>
                 <Toggle on={s.clipboard} label={t("set.clipboard")} onChange={(v) => void save({ clipboard: v })} />
