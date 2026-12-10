@@ -598,9 +598,10 @@ fn components_state(app: A) -> ComponentState {
     }
 }
 
-/// D10 consent given in the UI: fetch the signed components.json, then each component (sha256-checked)
+/// D10 consent given in the UI: fetch the signed components.json, then each component (sha256-checked) that is
+/// not installed with the same hashes yet; also "Update video helper". Returns the names it (re)installed.
 #[tauri::command]
-async fn components_install(app: A<'_>) -> R<()> {
+async fn components_install(app: A<'_>) -> R<Vec<String>> {
     let a = app.inner().clone();
     let c = gdm_core::net::client(Arc::new(Default::default()), false, Duration::from_secs(60))?;
     let get = |u: String, cap: u64| {
@@ -623,12 +624,14 @@ async fn components_install(app: A<'_>) -> R<()> {
     let body = get(components::MANIFEST_URL.to_string(), 256 * 1024).await?;
     let sig = get(format!("{}.sig", components::MANIFEST_URL), 4096).await?;
     let m = components::verify(&body, &String::from_utf8_lossy(&sig), update::PUBKEY, gdm_core::store::now())?;
-    for comp in m.components.iter().filter(|c| c.for_this_build()) {
+    let mut done = vec![];
+    for comp in m.components.iter().filter(|c| c.for_this_build() && !components::current(&a.data, c)) {
         let bytes = get(comp.url.clone(), comp.size.min(components::MAX_DOWNLOAD)).await?;
         let (d, cc) = (a.data.clone(), comp.clone());
         tauri::async_runtime::spawn_blocking(move || components::install(&d, &cc, &bytes)).await.map_err(|e| e.to_string())??;
+        done.push(comp.name.clone());
     }
-    Ok(())
+    Ok(done)
 }
 
 /// P1 #19 "remember this folder for the category": the folder comes from the native picker only

@@ -625,7 +625,10 @@ impl App {
         let limit = Arc::new(limiter::JobLimit { job: job_limit.clone(), queue: qb, global: self.engine.global.clone() });
         let (me, id2, l2) = (self.clone(), id.to_string(), live.clone());
         let handle = tauri::async_runtime::spawn(async move {
-            let r = me.engine.run_live(&id2, decision, Some(limit), Some(l2)).await;
+            let r = match crate::media::parts_of(&me.engine, &id2) {
+                Some(parts) => me.media_run(&id2, &parts, Some(limit), l2).await,
+                None => me.engine.run_live(&id2, decision, Some(limit), Some(l2)).await,
+            };
             lock(&me.runs).remove(&id2);
             me.finished(&id2, r);
         });
@@ -825,6 +828,7 @@ impl App {
     pub async fn remove(self: &Arc<Self>, id: &str, delete_file: bool) -> Result<(), String> {
         self.pause(id).await;
         lock(&self.pending).retain(|p| p != id);
+        crate::media::forget(&self.engine, id);
         let r = self.engine.remove(id, delete_file).map_err(|e| e.code());
         self.bump();
         r

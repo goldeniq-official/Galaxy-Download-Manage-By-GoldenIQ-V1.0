@@ -97,6 +97,12 @@ pub fn has(data: &Path, name: &str) -> bool {
     installed(data).iter().any(|f| f.name == name) && dir(data).join(name).is_file()
 }
 
+/// every file of this signed entry is installed with the same hash: nothing to download (an update is a new hash)
+pub fn current(data: &Path, c: &Component) -> bool {
+    let have = installed(data);
+    c.files.iter().all(|f| have.iter().any(|h| h.name == f.name && h.sha256.eq_ignore_ascii_case(&f.sha256)) && dir(data).join(&f.name).is_file())
+}
+
 /// put downloaded bytes in place: a plain executable, or files taken out of an archive (Windows: its own tar.exe
 /// for .zip; macOS / Linux: unzip for .zip, tar for .tar.xz / .tar.gz); every file must match the signed hash
 /// before it is recorded as installed, and on Unix it is made executable for its owner only
@@ -227,8 +233,20 @@ mod tests {
         let d = std::env::temp_dir().join(format!("gdm-comp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         let exe = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-        fake(&d, "yt-dlp.exe", &exe[..4096]);
+        let f = fake(&d, "yt-dlp.exe", &exe[..4096]);
         assert!(has(&d, "yt-dlp.exe"));
+        let mut entry = Component {
+            name: "yt-dlp".into(),
+            version: "2".into(),
+            url: "https://x/y.exe".into(),
+            sha256: f.sha256.clone(),
+            size: 1,
+            files: vec![f.clone()],
+            platform: None,
+        };
+        assert!(current(&d, &entry), "same hash: no download");
+        entry.files[0].sha256 = "1".repeat(64);
+        assert!(!current(&d, &entry), "a newer yt-dlp (new hash) is downloaded");
         let (h, _) = hold(&d, "yt-dlp.exe").unwrap();
         // Windows: while held, nobody can replace or delete it (share mode). Unix cannot deny writers (update::hold,
         // §10: GDM's 0700 folder); there a link planted at the name is what is refused

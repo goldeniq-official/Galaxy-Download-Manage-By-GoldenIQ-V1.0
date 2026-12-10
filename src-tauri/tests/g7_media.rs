@@ -215,6 +215,29 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     assert_eq!(kind("audio"), 1, "{streams}");
     assert!(name.starts_with("Pair test") && (name.ends_with(".mp4") || name.ends_with(".mkv")), "{name}");
 
+    // 2b. a video row is a job: running() counts it (the updater waits), pause keeps its parts, resume finishes
+    //     it and then the parts go; remove deletes them
+    let id = a.media_add(&p, &pair).unwrap();
+    let parts = gdm_app::media::parts_of(&a.engine, &id).unwrap();
+    a.start(&id, gdm_core::Unverified::Ask);
+    assert_eq!(a.running(), 1);
+    a.pause(&id).await;
+    assert_eq!(a.engine.job(&id).unwrap().state, "paused");
+    assert!(parts.join("job.json").is_file(), "pause keeps the parts");
+    a.start(&id, gdm_core::Unverified::Ask);
+    let t = std::time::Instant::now();
+    while a.is_running(&id) {
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "video job did not finish");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let j = a.engine.job(&id).unwrap();
+    assert!(j.state == "complete" || j.state == "unprotected", "{j:?}");
+    assert!(!parts.exists(), "a finished video leaves no parts folder");
+    let id = a.media_add(&p, &pair).unwrap();
+    let parts = gdm_app::media::parts_of(&a.engine, &id).unwrap();
+    a.remove(&id, false).await.unwrap();
+    assert!(!parts.exists() && a.engine.job(&id).is_err(), "remove deletes the row and its parts");
+
     // 3. DASH: yt-dlp reads the .mpd (through the relay), GDM fetches the fragments, ffmpeg muxes
     let probe = a.media_probe(&fx.url("/static/d.mpd")).await.unwrap();
     let pending = lock(&a.media).remove(&probe.token).unwrap();

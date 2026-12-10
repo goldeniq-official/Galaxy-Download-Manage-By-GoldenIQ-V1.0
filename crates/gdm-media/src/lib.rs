@@ -54,9 +54,53 @@ pub fn media_name(title: &str, ext: &str) -> Result<String, String> {
     Ok(format!("{t}.{ext}"))
 }
 
+/// A part file's progress record: `"<units done> <bytes>"`, written after each whole unit (segment or range).
+pub fn parse_at(text: &str) -> Option<(usize, u64)> {
+    let mut it = text.split_whitespace();
+    let r = (it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    it.next().is_none().then_some(r)
+}
+
+/// Where a part resumes: bytes past the record are a unit cut off mid-way (truncated); a file shorter than its
+/// record was not flushed, so nothing in it is trusted.
+pub fn resume_at(saved: Option<(usize, u64)>, file_len: u64) -> (usize, u64) {
+    match saved {
+        Some((n, len)) if len <= file_len => (n, len),
+        _ => (0, 0),
+    }
+}
+
+/// yt-dlp's own words for "my extractor no longer matches the site" (a newer yt-dlp usually fixes it).
+pub fn ytdlp_outdated(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    ["yt-dlp -u", "please report this issue", "unable to extract", "nsig extraction failed", "signature extraction failed"]
+        .iter()
+        .any(|k| e.contains(k))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn part_resume_position() {
+        assert_eq!(parse_at("12 3456\n"), Some((12, 3456)));
+        for bad in ["", "1", "x 2", "1 2 3", "-1 2"] {
+            assert_eq!(parse_at(bad), None, "{bad}");
+        }
+        assert_eq!(resume_at(None, 500), (0, 0));
+        assert_eq!(resume_at(Some((3, 300)), 300), (3, 300));
+        assert_eq!(resume_at(Some((3, 300)), 450), (3, 300), "half a unit past the record is cut off");
+        assert_eq!(resume_at(Some((3, 300)), 200), (0, 0), "record ahead of the file: start over");
+    }
+
+    #[test]
+    fn outdated_extractor_detected() {
+        assert!(ytdlp_outdated("yt-dlp.exe failed: ERROR: [youtube] abc: Unable to extract nsig; please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U"));
+        assert!(ytdlp_outdated("ERROR: [vimeo] 1: Unable to extract info"));
+        assert!(!ytdlp_outdated("ERROR: Unsupported URL: https://example.com/"));
+        assert!(!ytdlp_outdated("ERROR: [youtube] abc: Video unavailable"));
+    }
 
     #[test]
     fn dash_detect() {

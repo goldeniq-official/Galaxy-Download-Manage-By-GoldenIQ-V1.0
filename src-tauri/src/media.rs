@@ -2,14 +2,17 @@
 //! Video (F07, ADR-4/ADR-6, D10). Paste a page address => yt-dlp runs extract-only (`-J`) through GDM's policy
 //! relay with no credential (M-08); the only cookie it ever gets is the one the browser extension sent with the
 //! user's own click on that page's video button, for that page's host, in a temp file deleted after the run
-//! (v2: members-only and age-checked videos) => the quality popup => GDM's own engine downloads the chosen
-//! streams (http) or GDM's HLS reader fetches the segments => ffmpeg muxes the LOCAL files only
+//! (v2: members-only and age-checked videos) => the quality popup => one row in the main list, run like any job
+//! (pause, resume, queues, exit, restart): GDM fetches each chosen stream itself (http in 10 MiB ranges, HLS/DASH
+//! segment by segment) into `.gdm-media-<row id>` next to the final file, recording after every whole unit how far
+//! it got, so a pause, a crash or an update loses at most one unit => ffmpeg muxes the LOCAL files only
 //! (`-protocol_whitelist file,pipe`) => ffprobe confirms video + audio (M-06) => the final name goes through the
-//! media extension allowlist (M-02) and the sanitizer, then Mark-of-the-Web and the antivirus (N-05).
+//! media extension allowlist (M-02) and the sanitizer, then Mark-of-the-Web and the antivirus (N-05). The parts
+//! folder goes only when the row is finished or removed.
 //! DRM => a clear refusal, never a workaround (M-04, D10). Live streams: not in v1.0 (clear message).
 use crate::app::{lock, App};
 use gdm_core::relay::{Relay, Route};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,6 +61,113 @@ pub struct Pending {
     pub choices: Vec<gdm_media::Choice>,
 }
 
+/// `job.json` in the parts folder: what to fetch, written when the row is made; HLS and plain http are
+/// rewritten once, when their playlist / size is known
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Manifest {
+    pub page: String,
+    pub container: String,
+    pub video: bool,
+    pub audio: bool,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Part {
+    pub file: String,
+    /// yt-dlp's size estimate (progress only)
+    pub est: Option<u64>,
+    pub src: Src,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Src {
+    Http {
+        url: String,
+    },
+    Hls {
+        url: String,
+    },
+    /// `CHUNK`-sized ranges; total 0 = the server has no ranges: one whole GET
+    Ranges {
+        url: String,
+        total: u64,
+    },
+    Segs {
+        segs: Vec<Seg>,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Seg {
+    pub url: String,
+    /// AES-128 key address and IV (never the key itself)
+    pub key: Option<(String, [u8; 16])>,
+}
+
+const CHUNK: u64 = 10 << 20;
+const MAX_SEGMENT: u64 = 256 << 20;
+
+impl Src {
+    fn units(&self) -> usize {
+        match self {
+            Src::Ranges { total, .. } if *total > 0 => total.div_ceil(CHUNK) as usize,
+            Src::Segs { segs } => segs.len(),
+            _ => 1,
+        }
+    }
+}
+
+pub fn parts_dir(job_dir: &Path, id: &str) -> PathBuf {
+    job_dir.join(format!(".gdm-media-{id}"))
+}
+
+/// the parts folder when this row is a video job
+pub fn parts_of(engine: &gdm_core::Engine, id: &str) -> Option<PathBuf> {
+    let p = parts_dir(&engine.job(id).ok()?.dir, id);
+    p.join("job.json").is_file().then_some(p)
+}
+
+/// removing a video row deletes what it fetched so far
+pub fn forget(engine: &gdm_core::Engine, id: &str) {
+    if let Some(p) = parts_of(engine, id) {
+        let _ = std::fs::remove_dir_all(p);
+    }
+}
+
+fn save_json(path: &Path, m: &Manifest) -> Result<(), String> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(m).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+/// Windows: every helper process (and what it starts, like yt-dlp's unpacked Python) is in one Job Object
+/// that kills them all when GDM's last handle closes, however GDM ends. The handle is never closed on purpose.
+/// ponytail: assigned right after spawn; a child started in those microseconds escapes (yt-dlp unpacks first)
+#[cfg(windows)]
+fn contain(child: &tokio::process::Child) {
+    use windows::Win32::Foundation::HANDLE;
+    let job = helper_job();
+    if let (true, Some(h)) = (job != 0, child.raw_handle()) {
+        let _ = unsafe { windows::Win32::System::JobObjects::AssignProcessToJobObject(HANDLE(job as _), HANDLE(h as _)) };
+    }
+}
+
+#[cfg(windows)]
+fn helper_job() -> usize {
+    use windows::Win32::System::JobObjects::*;
+    static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *JOB.get_or_init(|| unsafe {
+        let Ok(j) = CreateJobObjectW(None, windows::core::PCWSTR::null()) else { return 0 };
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = std::mem::size_of_val(&info) as u32;
+        let _ = SetInformationJobObject(j, JobObjectExtendedLimitInformation, &info as *const _ as *const _, size);
+        j.0 as usize
+    })
+}
+
 fn work_dir(data: &Path) -> Result<PathBuf, String> {
     let d = data
         .join("media-work")
@@ -87,6 +197,8 @@ pub async fn run_component(data: &Path, exe: &str, args: &[String], cwd: &Path, 
     #[cfg(windows)]
     c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = c.kill_on_drop(true).spawn().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    contain(&child);
     drop(held); // the process has its own image open now (M-05)
     let mut out = child.stdout.take().ok_or("no stdout")?;
     let mut err = child.stderr.take().ok_or("no stderr")?;
@@ -165,7 +277,8 @@ impl App {
         let _ = std::fs::remove_dir_all(&work);
         LAST_RELAY_SERVED.store(relay.served.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
         drop(relay);
-        let info = gdm_media::parse_info(&String::from_utf8_lossy(&out?))?;
+        let out = out.map_err(|e| if gdm_media::ytdlp_outdated(&e) { "ytdlp-outdated".to_string() } else { e })?;
+        let info = gdm_media::parse_info(&String::from_utf8_lossy(&out))?;
         if info.drm {
             return Err("drm".into()); // M-04, D10: no DRM, ever
         }
@@ -189,172 +302,310 @@ impl App {
         Ok(p)
     }
 
-    /// the user picked a quality: download the streams, mux, check, publish (in the background)
+    /// the user picked a quality: a new row in the list, started like any download
     pub fn media_start(self: &Arc<Self>, token: &str, choice: usize) -> Result<(), String> {
         let p = lock(&self.media).remove(token).ok_or("no-probe")?;
         let c = p.choices.get(choice).cloned().ok_or("bad-choice")?;
-        let me = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let title = p.info.title.clone();
-            match me.media_job(&p, &c).await {
-                Ok(name) => me.push_toast("complete", "", &name),
-                Err(e) => me.push_toast("error", "", &format!("{title}: {e}")),
-            }
-            me.bump();
-        });
+        let id = self.media_add(&p, &c)?;
+        self.start(&id, gdm_core::Unverified::Ask);
         Ok(())
     }
 
-    pub async fn media_job(self: &Arc<Self>, p: &Pending, c: &gdm_media::Choice) -> Result<String, String> {
+    /// the row (the final name, in the video category folder, reserved like any download) and its parts folder
+    pub fn media_add(&self, p: &Pending, c: &gdm_media::Choice) -> Result<String, String> {
         let fmt = |id: &Option<String>| id.as_ref().and_then(|i| p.info.formats.iter().find(|f| &f.id == i).cloned());
-        let (v, a) = (fmt(&c.video_id), fmt(&c.audio_id));
-        let cat = self.category_dir(&self.category_for(&format!("x.{}", c.container)));
-        let parts =
-            cat.join(format!(".gdm-media-{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
-        std::fs::create_dir_all(&parts).map_err(|e| e.to_string())?;
-        let r = async {
-            let mut files = vec![];
-            for (tag, f) in [("video", v), ("audio", a)] {
-                let Some(f) = f else { continue };
-                // HLS segments are MPEG-TS whatever yt-dlp calls the format: always remuxed by ffmpeg
-                let ext = if f.protocol.starts_with("m3u8") {
-                    "ts".to_string()
-                } else if gdm_media::MEDIA_EXTS.contains(&f.ext.as_str()) {
-                    f.ext.clone()
-                } else {
-                    "bin".into()
-                };
-                let path = parts.join(format!("{tag}.{ext}"));
-                if f.protocol.starts_with("m3u8") {
-                    self.hls_fetch(&f.url, &path, &p.page).await?;
-                } else if f.protocol == "http_dash_segments" {
-                    // DASH: yt-dlp read the .mpd; GDM fetches init + segments itself, like HLS
-                    let client = Self::media_client(&p.page)?;
-                    Self::fetch_segments(&client, f.fragments.iter().cloned().map(|u| (u, None)), &path).await?;
-                } else {
-                    self.stream_fetch(&f.url, &parts, &format!("{tag}.{ext}"), &p.page).await?;
-                }
-                files.push(path);
-            }
-            if files.is_empty() {
-                return Err("no-formats".to_string());
-            }
-            let out = parts.join(format!("out.{}", c.container));
-            if files.len() == 1 && !files[0].extension().is_some_and(|e| e == "ts") {
-                std::fs::rename(&files[0], &out).map_err(|e| e.to_string())?;
+        let mut parts = vec![];
+        for (tag, f) in [("video", fmt(&c.video_id)), ("audio", fmt(&c.audio_id))] {
+            let Some(f) = f else { continue };
+            let hls = f.protocol.starts_with("m3u8");
+            // HLS segments are MPEG-TS whatever yt-dlp calls the format: always remuxed by ffmpeg
+            let ext = if hls {
+                "ts"
+            } else if gdm_media::MEDIA_EXTS.contains(&f.ext.as_str()) {
+                f.ext.as_str()
             } else {
-                self.mux(&files, &out, &parts).await?;
-            }
-            self.check_streams(&out, &parts, c.video_id.is_some(), c.audio_id.is_some() || c.video_id.is_none()).await?;
-            self.publish(&out, &cat, &p.info.title, &c.container, &p.page)
+                "bin"
+            };
+            let src = if hls {
+                Src::Hls { url: f.url.clone() }
+            } else if f.protocol == "http_dash_segments" {
+                // DASH: yt-dlp read the .mpd; GDM fetches init + segments itself, like HLS
+                Src::Segs { segs: f.fragments.iter().map(|u| Seg { url: u.to_string(), key: None }).collect() }
+            } else {
+                Src::Http { url: f.url.clone() }
+            };
+            parts.push(Part { file: format!("{tag}.{ext}"), est: f.filesize, src });
         }
-        .await;
-        let _ = std::fs::remove_dir_all(&parts);
-        r
-    }
-
-    /// one http(s) stream through the GDM engine (segments, resume, W-02), shown in the list while it runs
-    async fn stream_fetch(self: &Arc<Self>, url: &str, dir: &Path, name: &str, page: &str) -> Result<(), String> {
-        let same_host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(String::from))
-            == url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from));
-        let id = self
-            .engine
-            .add(gdm_core::NewJob { url: url.into(), dir: dir.to_path_buf(), name: Some(name.into()), typed: same_host, ..Default::default() })
-            .map_err(|e| e.code())?;
-        self.start(&id, gdm_core::Unverified::Restart);
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        while self.is_running(&id) {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+        if parts.is_empty() {
+            return Err("no-formats".into());
         }
-        let j = self.engine.job(&id).map_err(|e| e.code())?;
-        let _ = self.engine.remove(&id, false); // the part stays on disk for the mux; the row goes
+        let cat = self.category_dir(&self.category_for(&format!("x.{}", c.container)));
+        std::fs::create_dir_all(&cat).map_err(|e| format!("dir: {e}"))?;
+        let name = gdm_core::name::sanitize(&gdm_media::media_name(&p.info.title, &c.container)?);
+        let id = self.engine.add(gdm_core::NewJob { url: p.page.clone(), dir: cat, name: Some(name), ..Default::default() }).map_err(|e| e.code())?;
+        let m = Manifest {
+            page: p.page.clone(),
+            container: c.container.clone(),
+            video: c.video_id.is_some(),
+            audio: c.audio_id.is_some() || c.video_id.is_none(),
+            parts,
+        };
+        let made = self.engine.job(&id).map_err(|e| e.code()).and_then(|j| {
+            let d = parts_dir(&j.dir, &id);
+            std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+            save_json(&d.join("job.json"), &m)
+        });
+        if let Err(e) = made {
+            let _ = self.engine.remove(&id, false);
+            return Err(e);
+        }
         self.bump();
-        if j.state == "complete" || j.state == "unprotected" {
-            Ok(())
-        } else {
-            Err(j.error_code.unwrap_or(j.state))
+        Ok(id)
+    }
+
+    /// add + run to the end in the caller's task (tests)
+    pub async fn media_job(self: &Arc<Self>, p: &Pending, c: &gdm_media::Choice) -> Result<String, String> {
+        let id = self.media_add(p, c)?;
+        let parts = parts_of(&self.engine, &id).ok_or("no-parts")?;
+        self.media_run(&id, &parts, None, Arc::default()).await.map(|o| o.name).map_err(|e| e.to_string())
+    }
+
+    /// one run of a video row (App::start runs this instead of the engine). Dropping it is a pause; a failure
+    /// keeps the parts too, so Resume continues from them.
+    pub async fn media_run(
+        self: &Arc<Self>,
+        id: &str,
+        parts: &Path,
+        limit: Option<Arc<gdm_core::limiter::JobLimit>>,
+        live: Arc<gdm_core::seg::Live>,
+    ) -> Result<gdm_core::Outcome, gdm_core::Fail> {
+        let set = |state: &str, err: Option<&str>| {
+            let _ = lock(&self.engine.store).set_state(id, state, err);
+        };
+        set("downloading", None);
+        self.bump();
+        let r = self.media_steps(id, parts, limit.as_deref(), &live).await;
+        match r {
+            Ok(o) => Ok(o),
+            // N-05: the antivirus took the file, as the engine says it
+            Err(e) if e == "blocked" => {
+                set("blocked", Some("Blocked: antivirus"));
+                Err(gdm_core::Fail::Blocked(e))
+            }
+            Err(e) => {
+                set("failed", Some(&e));
+                Err(gdm_core::Fail::Io(e))
+            }
         }
     }
 
-    /// HLS fetched by GDM itself: playlist + segments through the engine's network policy; M-03 limits in the
-    /// parser; clear-key AES-128 decrypted in memory (the key is never written or logged); DRM => refused
+    fn save_done(&self, id: &str, size: Option<u64>, done: u64) {
+        let st = lock(&self.engine.store);
+        let _ = st.conn.execute("UPDATE jobs SET size = ?2, done = ?3 WHERE id = ?1", (id, size.map(|s| s as i64), done as i64));
+    }
+
+    async fn media_steps(
+        self: &Arc<Self>,
+        id: &str,
+        parts: &Path,
+        limit: Option<&gdm_core::limiter::JobLimit>,
+        live: &gdm_core::seg::Live,
+    ) -> Result<gdm_core::Outcome, String> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mp = parts.join("job.json");
+        let mut m: Manifest = serde_json::from_slice(&std::fs::read(&mp).map_err(|e| e.to_string())?).map_err(|_| "bad-manifest")?;
+        let client = Self::media_client(&m.page)?;
+        for i in 0..m.parts.len() {
+            m.parts[i].src = match &m.parts[i].src {
+                Src::Http { url } => Src::Ranges { url: url.clone(), total: Self::range_total(&client, url).await? },
+                Src::Hls { url } => Src::Segs { segs: Self::hls_segments(&client, url).await? },
+                _ => continue,
+            };
+            save_json(&mp, &m)?;
+        }
+        let size = |p: &Part| match p.src {
+            Src::Ranges { total, .. } if total > 0 => Some(total),
+            _ => p.est,
+        };
+        let total = m.parts.iter().map(size).sum::<Option<u64>>();
+        live.total.store(total.unwrap_or(0), Relaxed);
+        live.conns.store(1, Relaxed);
+        let mut base = 0;
+        let mut saved = std::time::Instant::now();
+        let mut files = vec![];
+        for p in &m.parts {
+            let mut progress = |n: u64| {
+                live.written.store(base + n, Relaxed);
+                if saved.elapsed() >= Duration::from_secs(2) {
+                    saved = std::time::Instant::now();
+                    self.save_done(id, total, base + n);
+                }
+            };
+            let n = Self::fetch_part(&client, parts, p, limit, &mut progress).await?;
+            base += n;
+            files.push(parts.join(&p.file));
+        }
+        self.save_done(id, Some(base), base);
+        live.conns.store(0, Relaxed);
+        let out = if files.len() == 1 && !files[0].extension().is_some_and(|e| e == "ts") {
+            files.remove(0)
+        } else {
+            let out = parts.join(format!("out.{}", m.container));
+            self.mux(&files, &out, parts).await?;
+            out
+        };
+        self.check_streams(&out, parts, m.video, m.audio).await?;
+        let o = self.publish(id, &out, &m.page)?;
+        let _ = std::fs::remove_dir_all(parts);
+        Ok(o)
+    }
+
+    /// one part, from where its record says; returns its length. Network errors are tried 3 times per unit.
+    async fn fetch_part(
+        client: &gdm_core::reqwest::Client,
+        dir: &Path,
+        p: &Part,
+        limit: Option<&gdm_core::limiter::JobLimit>,
+        progress: &mut (dyn FnMut(u64) + Send),
+    ) -> Result<u64, String> {
+        use tokio::io::AsyncSeekExt;
+        let path = dir.join(&p.file);
+        let at = dir.join(format!("{}.at", p.file));
+        let saved = std::fs::read_to_string(&at).ok().and_then(|s| gdm_media::parse_at(&s));
+        let on_disk = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let (mut n, mut len) = gdm_media::resume_at(saved, on_disk);
+        let io = |e: std::io::Error| e.to_string();
+        let mut f = tokio::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path).await.map_err(io)?;
+        // M-03/E-03: 20 GB at most, and never into the 1 GB free-space reserve
+        let cap = (20u64 << 30).min(len + gdm_core::fsx::free_space(dir).saturating_sub(gdm_core::seg::RESERVE));
+        let mut keys = std::collections::HashMap::new();
+        progress(len);
+        while n < p.src.units() {
+            let mut tries = 0;
+            let got = loop {
+                f.set_len(len).await.map_err(io)?;
+                f.seek(std::io::SeekFrom::Start(len)).await.map_err(io)?;
+                match Self::fetch_unit(client, &p.src, n, &mut keys, &mut f, len, cap, limit, &mut *progress).await {
+                    Ok(g) => break g,
+                    Err(e) if e.starts_with("net:") && tries < 2 => {
+                        tries += 1;
+                        tokio::time::sleep(Duration::from_secs(2 * tries)).await;
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            f.sync_data().await.map_err(io)?;
+            n += 1;
+            len += got;
+            let tmp = dir.join(format!("{}.at.tmp", p.file));
+            std::fs::write(&tmp, format!("{n} {len}")).map_err(io)?;
+            std::fs::rename(&tmp, &at).map_err(io)?;
+        }
+        Ok(len)
+    }
+
+    /// unit `n` of a part appended at `at`; returns the bytes written. AES-128 segments are decrypted in memory
+    /// (the key is never written or logged).
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_unit(
+        client: &gdm_core::reqwest::Client,
+        src: &Src,
+        n: usize,
+        keys: &mut std::collections::HashMap<String, Vec<u8>>,
+        f: &mut tokio::fs::File,
+        at: u64,
+        cap: u64,
+        limit: Option<&gdm_core::limiter::JobLimit>,
+        progress: &mut (dyn FnMut(u64) + Send),
+    ) -> Result<u64, String> {
+        use tokio::io::AsyncWriteExt;
+        let (url, range, key) = match src {
+            Src::Ranges { url, total } if *total > 0 => {
+                let s = n as u64 * CHUNK;
+                (url.as_str(), Some((s, (s + CHUNK).min(*total) - 1)), None)
+            }
+            Src::Ranges { url, .. } => (url.as_str(), None, None),
+            Src::Segs { segs } => (segs[n].url.as_str(), None, segs[n].key.as_ref()),
+            _ => return Err("unresolved".into()),
+        };
+        if let Some((k, _)) = key {
+            if !keys.contains_key(k) {
+                let v = Self::fetch_key(client, &url::Url::parse(k).map_err(|_| "bad-key")?).await?;
+                keys.insert(k.clone(), v);
+            }
+        }
+        let mut rq = client.get(url);
+        if let Some((a, b)) = range {
+            rq = rq.header("Range", format!("bytes={a}-{b}"));
+        }
+        let mut r = rq.send().await.map_err(|e| format!("net: {e}"))?;
+        let st = r.status();
+        if st.is_server_error() || st.as_u16() == 429 {
+            return Err(format!("net: http {st}"));
+        }
+        let max = match (range, src) {
+            (Some((a, b)), _) => {
+                let cr = r.headers().get("content-range").and_then(|v| v.to_str().ok()).unwrap_or("");
+                if st.as_u16() != 206 || !cr.starts_with(&format!("bytes {a}-{b}/")) {
+                    return Err(format!("bad-range http {st}"));
+                }
+                b - a + 1
+            }
+            _ if !st.is_success() => return Err(format!("segment http {st}")),
+            (None, Src::Segs { .. }) => MAX_SEGMENT,
+            _ => u64::MAX,
+        };
+        let mut got = 0u64;
+        let mut held = Vec::new();
+        while let Some(ch) = r.chunk().await.map_err(|e| format!("net: {e}"))? {
+            got += ch.len() as u64;
+            if got > max || at + got > cap {
+                return Err("too-large".into());
+            }
+            if let Some(l) = limit {
+                l.take(ch.len() as u64).await;
+            }
+            if key.is_some() {
+                held.extend_from_slice(&ch);
+            } else {
+                f.write_all(&ch).await.map_err(|e| e.to_string())?;
+                progress(at + got);
+            }
+        }
+        if range.is_some() && got != max {
+            return Err("net: short range".into());
+        }
+        let Some((k, iv)) = key else { return Ok(got) };
+        let clear = gdm_media::decrypt_segment(&keys[k], iv, &held)?;
+        f.write_all(&clear).await.map_err(|e| e.to_string())?;
+        progress(at + clear.len() as u64);
+        Ok(clear.len() as u64)
+    }
+
+    /// the stream's size from a one-byte range; 0 = no ranges (fetched whole)
+    async fn range_total(client: &gdm_core::reqwest::Client, url: &str) -> Result<u64, String> {
+        let r = client.get(url).header("Range", "bytes=0-0").send().await.map_err(|e| format!("net: {e}"))?;
+        if !r.status().is_success() {
+            return Err(format!("http {}", r.status()));
+        }
+        let total = r.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit('/').next()?.parse().ok());
+        Ok(if r.status().as_u16() == 206 { total.unwrap_or(0) } else { 0 })
+    }
+
     /// the client for playlists and segments: GDM's network policy (W-02), the page's own host may be on the LAN
     fn media_client(page: &str) -> Result<gdm_core::reqwest::Client, String> {
         let host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
         gdm_core::net::client(Arc::new(gdm_core::net::Policy { allow_private: vec![host] }), false, Duration::from_secs(30))
     }
 
-    /// init + segments, in order, into one file (HLS and DASH); M-03/E-03 bounds per segment and in total, and
-    /// never into the 1 GB free-space reserve
-    async fn fetch_segments(
-        client: &gdm_core::reqwest::Client,
-        segs: impl Iterator<Item = (url::Url, Option<gdm_media::SegKey>)>,
-        out: &Path,
-    ) -> Result<(), String> {
-        use tokio::io::AsyncWriteExt;
-        const MAX_SEGMENT: u64 = 256 << 20;
-        let dir = out.parent().unwrap_or(Path::new("."));
-        let total_cap = (20u64 << 30).min(gdm_core::fsx::free_space(dir).saturating_sub(gdm_core::seg::RESERVE));
-        let mut total = 0u64;
-        let mut keys: std::collections::HashMap<url::Url, Vec<u8>> = std::collections::HashMap::new();
-        let mut f = tokio::fs::File::create(out).await.map_err(|e| e.to_string())?;
-        let fail = |e: String| async move {
-            let _ = tokio::fs::remove_file(out).await;
-            Err::<(), String>(e)
-        };
-        for (s, key) in segs {
-            if let Some(k) = &key {
-                if !keys.contains_key(&k.uri) {
-                    match Self::fetch_key(client, &k.uri).await {
-                        Ok(v) => keys.insert(k.uri.clone(), v),
-                        Err(e) => {
-                            drop(f);
-                            return fail(e).await;
-                        }
-                    };
-                }
-            }
-            let mut r = client.get(s).send().await.map_err(|e| e.to_string())?;
-            if !r.status().is_success() {
-                return Err(format!("segment http {}", r.status()));
-            }
-            let mut seg = 0u64;
-            let mut held = Vec::new();
-            while let Some(ch) = r.chunk().await.map_err(|e| e.to_string())? {
-                seg += ch.len() as u64;
-                total += ch.len() as u64;
-                if seg > MAX_SEGMENT || total > total_cap {
-                    drop(f);
-                    return fail("too-large".into()).await;
-                }
-                if key.is_some() {
-                    held.extend_from_slice(&ch);
-                } else {
-                    f.write_all(&ch).await.map_err(|e| e.to_string())?;
-                }
-            }
-            if let Some(k) = &key {
-                let clear = match gdm_media::decrypt_segment(&keys[&k.uri], &k.iv, &held) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        drop(f);
-                        return fail(e).await;
-                    }
-                };
-                f.write_all(&clear).await.map_err(|e| e.to_string())?;
-            }
-        }
-        f.sync_all().await.map_err(|e| e.to_string())
-    }
-
     /// an AES-128 key: exactly 16 bytes, through the same client and policy as the playlist
     async fn fetch_key(client: &gdm_core::reqwest::Client, uri: &url::Url) -> Result<Vec<u8>, String> {
-        let mut r = client.get(uri.clone()).send().await.map_err(|e| e.to_string())?;
+        let mut r = client.get(uri.clone()).send().await.map_err(|e| format!("net: {e}"))?;
         if !r.status().is_success() {
             return Err(format!("key http {}", r.status()));
         }
         let mut k = Vec::with_capacity(16);
-        while let Some(ch) = r.chunk().await.map_err(|e| e.to_string())? {
+        while let Some(ch) = r.chunk().await.map_err(|e| format!("net: {e}"))? {
             if k.len() + ch.len() > 16 {
                 return Err("bad-key".into());
             }
@@ -366,17 +617,17 @@ impl App {
         Ok(k)
     }
 
-    async fn hls_fetch(&self, url: &str, out: &Path, page: &str) -> Result<(), String> {
-        let client = Self::media_client(page)?;
+    /// HLS read by GDM itself (M-03 limits in the parser; DRM refused there): the best variant's init + segments
+    async fn hls_segments(client: &gdm_core::reqwest::Client, url: &str) -> Result<Vec<Seg>, String> {
         let get_text = |u: url::Url| {
             let c = client.clone();
             async move {
-                let mut r = c.get(u).send().await.map_err(|e| e.to_string())?;
+                let mut r = c.get(u).send().await.map_err(|e| format!("net: {e}"))?;
                 if !r.status().is_success() {
                     return Err(format!("playlist http {}", r.status()));
                 }
                 let mut b = Vec::new();
-                while let Some(ch) = r.chunk().await.map_err(|e| e.to_string())? {
+                while let Some(ch) = r.chunk().await.map_err(|e| format!("net: {e}"))? {
                     if b.len() + ch.len() > gdm_media::MAX_TEXT {
                         return Err("too-large".to_string());
                     }
@@ -385,6 +636,7 @@ impl App {
                 Ok::<_, String>(String::from_utf8_lossy(&b).into_owned())
             }
         };
+        let seg = |u: url::Url, k: Option<gdm_media::SegKey>| Seg { url: u.to_string(), key: k.map(|k| (k.uri.to_string(), k.iv)) };
         let mut u = url::Url::parse(url).map_err(|_| "bad-url")?;
         for _depth in 0..gdm_media::MAX_DEPTH {
             match gdm_media::parse_m3u8(&get_text(u.clone()).await?, &u)? {
@@ -395,8 +647,8 @@ impl App {
                     if !endlist {
                         return Err("live".into());
                     }
-                    let segs = segments.into_iter().zip(keys.into_iter().chain(std::iter::repeat(None)));
-                    return Self::fetch_segments(&client, init.map(|i| (i, init_key)).into_iter().chain(segs), out).await;
+                    let segs = segments.into_iter().zip(keys.into_iter().chain(std::iter::repeat(None))).map(|(u, k)| seg(u, k));
+                    return Ok(init.map(|i| seg(i, init_key)).into_iter().chain(segs).collect());
                 }
             }
         }
@@ -448,14 +700,16 @@ impl App {
     }
 
     /// final name (M-02 allowlist + sanitizer), a free name in the category folder, MOTW + antivirus (N-05),
-    /// then a finished row in the list
-    fn publish(&self, out: &Path, cat: &Path, title: &str, container: &str, page: &str) -> Result<String, String> {
-        let base = gdm_core::name::sanitize(&gdm_media::media_name(title, container)?);
-        let mut name = base.clone();
+    /// then the row is finished (protection checked as the engine's record_finished does)
+    fn publish(&self, id: &str, out: &Path, page: &str) -> Result<gdm_core::Outcome, String> {
+        use gdm_core::{finalize::Protection, fsx};
+        let job = self.engine.job(id).map_err(|e| e.code())?;
+        let (cat, base) = (job.dir.as_path(), job.name.as_str());
+        let mut name = base.to_string();
         let mut n = 0;
         while cat.join(&name).exists() {
             n += 1;
-            name = gdm_core::name::with_counter(&base, n);
+            name = gdm_core::name::with_counter(base, n);
         }
         // fail closed (like finalize): the work folder is GDM's own data folder on a normal volume, so a folder
         // that cannot be held or a mark that cannot be written stops the publish instead of skipping MOTW / AV
@@ -467,8 +721,117 @@ impl App {
         }
         saved?;
         std::fs::rename(out, cat.join(&name)).map_err(|e| e.to_string())?;
-        let sha = gdm_core::finalize::sha_handle(&std::fs::File::open(cat.join(&name)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        self.engine.record_finished(page, cat, &name, &sha).map_err(|e| e.code())?;
-        Ok(name)
+        let path = cat.join(&name);
+        let f = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        let sha = gdm_core::finalize::sha_handle(&f).map_err(|e| e.to_string())?;
+        let size = f.metadata().map_err(|e| e.to_string())?.len();
+        let zone = fsx::Dir::open(cat).ok().and_then(|d| fsx::zone_identifier(&d, &name));
+        #[cfg(windows)]
+        let protection = if gdm_core::finalize::zone_internet(zone.as_deref()) { Ok(()) } else { Err("no Zone.Identifier".to_string()) };
+        #[cfg(unix)]
+        let protection = fsx::os_protected(&f, zone.as_deref());
+        let (state, prot, protection) = match protection {
+            Ok(()) => ("complete", "protected", Protection::Protected),
+            Err(why) => ("unprotected", "unprotected", Protection::Unprotected(why)),
+        };
+        {
+            let mut st = lock(&self.engine.store);
+            st.finish(id, state, &name, &sha, prot)?;
+            let _ = st.conn.execute("UPDATE jobs SET size = ?2, done = ?2 WHERE id = ?1", (id, size as i64));
+        }
+        let transfer = gdm_core::seg::Done {
+            total: size,
+            final_url: page.into(),
+            validator: None,
+            ranged: false,
+            peak_conns: 1,
+            transfer: Duration::ZERO,
+            flushes: 0,
+            flush_time: Duration::ZERO,
+            disposition: None,
+            content_type: String::new(),
+        };
+        Ok(gdm_core::Outcome { name, path, sha256: sha, protection, unverified: false, transfer })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gdm-mres-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// a part cut off mid-segment (pause, crash, update) resumes at the first segment not fully written:
+    /// the half segment is dropped, the whole ones are not fetched again
+    #[tokio::test(flavor = "multi_thread")]
+    async fn segments_resume_from_the_record() {
+        let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+        let segs: Vec<Vec<u8>> = (0..4u8).map(|i| vec![b'a' + i; 1000 + i as usize * 77]).collect();
+        for (i, s) in segs.iter().enumerate() {
+            fx.add_blob(&format!("s{i}.ts"), s.clone());
+        }
+        let d = tmp("segs");
+        let part = Part {
+            file: "video.ts".into(),
+            est: None,
+            src: Src::Segs { segs: (0..4).map(|i| Seg { url: fx.url(&format!("/static/s{i}.ts")), key: None }).collect() },
+        };
+        let whole: Vec<u8> = segs.concat();
+        let two = segs[0].len() + segs[1].len();
+        std::fs::write(d.join("video.ts"), &whole[..two + 300]).unwrap();
+        std::fs::write(d.join("video.ts.at"), format!("2 {two}")).unwrap();
+        let client = App::media_client(&fx.url("/")).unwrap();
+        fx.clear_log();
+        let len = App::fetch_part(&client, &d, &part, None, &mut |_| {}).await.unwrap();
+        assert_eq!(len, whole.len() as u64);
+        assert_eq!(std::fs::read(d.join("video.ts")).unwrap(), whole);
+        let got: Vec<String> = fx.log().into_iter().map(|r| r.target).collect();
+        assert_eq!(got, ["/static/s2.ts", "/static/s3.ts"]);
+        assert_eq!(gdm_media::parse_at(&std::fs::read_to_string(d.join("video.ts.at")).unwrap()), Some((4, len)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// a plain http stream: its size from a one-byte range, then 10 MiB ranges; resume asks only for what is missing
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ranges_resume_from_the_record() {
+        let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+        let size = 2 * CHUNK + 12345;
+        let url = fx.url(&format!("/file?size={size}&seed=7"));
+        let client = App::media_client(&url).unwrap();
+        assert_eq!(App::range_total(&client, &url).await.unwrap(), size);
+        let d = tmp("ranges");
+        let part = Part { file: "video.mp4".into(), est: None, src: Src::Ranges { url, total: size } };
+        std::fs::write(d.join("video.mp4.at"), format!("1 {CHUNK}")).unwrap();
+        let mut first = vec![0u8; CHUNK as usize];
+        gdm_fixture::fill(7, 0, &mut first);
+        std::fs::write(d.join("video.mp4"), [&first[..], &[9u8; 999][..]].concat()).unwrap();
+        fx.clear_log();
+        assert_eq!(App::fetch_part(&client, &d, &part, None, &mut |_| {}).await.unwrap(), size);
+        let sha = gdm_core::finalize::sha_handle(&std::fs::File::open(d.join("video.mp4")).unwrap()).unwrap();
+        assert_eq!(sha, gdm_fixture::expected_sha256(7, size));
+        let ranges: Vec<String> = fx.log().iter().filter_map(|r| r.headers.iter().find(|(k, _)| k == "range").map(|(_, v)| v.clone())).collect();
+        assert_eq!(ranges, [format!("bytes={CHUNK}-{}", 2 * CHUNK - 1), format!("bytes={}-{}", 2 * CHUNK, size - 1)]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Windows: a helper process is in GDM's kill-on-close Job Object
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn helpers_die_with_gdm() {
+        use windows::Win32::Foundation::HANDLE;
+        let mut c = tokio::process::Command::new("cmd").args(["/c", "ping -n 3 127.0.0.1 >nul"]).kill_on_drop(true).spawn().unwrap();
+        contain(&c);
+        let mut inside = windows::core::BOOL(0);
+        unsafe {
+            windows::Win32::System::JobObjects::IsProcessInJob(HANDLE(c.raw_handle().unwrap() as _), Some(HANDLE(helper_job() as _)), &mut inside)
+        }
+        .unwrap();
+        assert!(inside.as_bool());
+        let _ = c.kill().await;
     }
 }
