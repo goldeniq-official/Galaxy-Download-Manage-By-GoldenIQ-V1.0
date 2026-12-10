@@ -3,7 +3,8 @@
 // Extension handoff and link-menu rules in real Chromium with the real extension (audit 2026-11-13). The native
 // port is stubbed inside the service worker, so nothing reaches the user's GDM:
 //  - a caught download carries the browser's User-Agent and cookie; on GDM's ack the browser copy is cancelled;
-//  - no ack in 3 s: the browser keeps its download and GDM is told to drop a late job ({t:"dup"});
+//  - no ack (first try, fresh hello, one retry with the same hid; up to 20 s while the browser copy is paused):
+//    the browser download is resumed and GDM is told to drop a late job ({t:"dup"});
 //  - link menu: one message per origin, the cookie only with its own origin's links, every message < 150 KB;
 //  - an older GDM that rejects the new fields gets the message again without them;
 //  - a malformed %-escape in the URL does not break the catch.
@@ -88,14 +89,16 @@ try {
   check(h?.ua === ua && h?.cookie === "sid=S1", `handoff carries the browser UA and cookie (${JSON.stringify(h && { ua: h.ua, cookie: h.cookie })})`);
   check((await state("one.bin")).length === 0, "GDM acked: the browser's own copy is gone");
 
-  // 2. no ack: the browser keeps downloading, a dup withdraws a late GDM job
+  // 2. no ack: the paused browser download is resumed, a dup withdraws a late GDM job
   await stub("silent");
   await page.click("#b", { modifiers: ["Control"] });
-  await until(async () => (await sent()).some((m) => m.t === "dup"));
+  await until(async () => (await sent()).some((m) => m.t === "dup"), 25_000);
   const s2 = await sent();
-  const h2 = s2.find((m) => m.t === "handoff");
-  check(!!h2 && s2.some((m) => m.t === "dup" && m.hid === h2.hid), "no ack in 3 s: dup sent for that hid");
-  check((await state("two.bin")).some((x) => x === "in_progress" || x === "complete"), `no ack: the browser keeps its download (${await state("two.bin")})`);
+  const hs = s2.filter((m) => m.t === "handoff");
+  check(hs.length === 2 && hs[0].hid === hs[1].hid && s2.some((m) => m.t === "dup" && m.hid === hs[0].hid), `no ack: retried once with the same hid, then dup for it (${hs.length} handoffs)`);
+  const resumed = () => sw.evaluate(async () => (await chrome.downloads.search({})).filter((d) => d.url.includes("two.bin")).map((d) => (d.state === "complete" ? "complete" : d.paused ? "paused" : d.state)));
+  await until(async () => (await resumed()).some((x) => x === "in_progress" || x === "complete"), 5_000);
+  check((await resumed()).some((x) => x === "in_progress" || x === "complete"), `no ack: the browser download was resumed (${await resumed()})`);
 
   // 3. malformed %-escape: still caught (no URIError out of onCreated)
   await stub("ok");

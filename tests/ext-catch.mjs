@@ -17,7 +17,9 @@ const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const POL = { enabled: true, exts: ["zip", "exe"], min_kb: 100, skip: [], force: "ctrl", bypass: "alt" };
 
 /** answer(msg, n) gives GDM's reply to the n-th message of that type (undefined = never answers) */
-function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false } = {}) {
+function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false, resumeFails = false } = {}) {
+  const st = {}; // id -> state the fake browser reports
+  const items = {};
   const log = [];
   const ev = () => ({ fns: [], addListener(f) { this.fns.push(f); } });
   const count = {};
@@ -47,10 +49,11 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
     i18n: { getMessage: (k) => k },
     downloads: {
       onCreated: ev(),
-      search: async ({ id }) => [{ id, state: "interrupted" }],
+      search: async ({ id }) => [{ ...items[id], id, ...(st[id] ?? { state: "in_progress" }) }],
       pause: (id) => (log.push(`pause:${id}`), pauseFails ? Promise.reject(new Error("done")) : ok()),
-      resume: (id) => (log.push(`resume:${id}`), ok()),
-      cancel: (id) => (log.push(`cancel:${id}`), ok()),
+      resume: (id) => (log.push(`resume:${id}`), (st[id] = resumeFails ? { state: "interrupted", canResume: false } : { state: "in_progress" }), ok()),
+      cancel: (id) => (log.push(`cancel:${id}`), (st[id] = { state: "interrupted" }), ok()),
+      download: async (o) => (log.push(`download:${o.url}`), 99),
       erase: (q) => (log.push(`erase:${q.id}`), ok()),
     },
   };
@@ -58,7 +61,7 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
   vm.runInContext(js, ctx);
   const click = (url, key = null) => chrome.runtime.onMessage.fns[0]({ t: "click", url, key }, { id: "me" });
   const net = (url, method) => chrome.webRequest.onBeforeRequest.fns[0]({ tabId: 1, url, method });
-  const create = (it) => chrome.downloads.onCreated.fns[0](it);
+  const create = (it) => chrome.downloads.onCreated.fns[0]((items[it.id] = it));
   return { ctx, log, session, click, net, create };
 }
 const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filename: "a.zip", referrer: "", mime: "application/zip", fileSize: 0, totalBytes: 0, state: "in_progress", incognito: false, ...o });
@@ -128,6 +131,28 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   w.click("https://h.test/f/a.zip", "alt");
   await w.create(dl({}));
   check(!w.log.some((x) => x.startsWith("pause")) && !w.session.went?.length, "Alt click: never paused, not listed (the user's choice)");
+}
+{
+  const w = world();
+  await w.ctx.hello(); // a fresh policy is known
+  await w.create(dl({ id: 2, totalBytes: 10 }));
+  await w.create(dl({ id: 3, url: "https://h.test/f/doc.pdf", filename: "", mime: "application/pdf" }));
+  await w.create(dl({ id: 4, url: "https://h.test/get.php?f=1", filename: "", mime: "" }));
+  check(!w.log.includes("pause:2") && !w.log.includes("pause:3") && !w.session.went?.length, `fresh policy: small or unlisted type left to the browser without a pause, silently (${w.log.join(" ")})`);
+  check(w.log.includes("pause:4"), "a script name may still be a file: paused and GDM asked");
+}
+{
+  const w = world({ resumeFails: true, answer: (m) => (m.t === "handoff" ? { ok: false } : { ok: true }) });
+  await w.create(dl({}));
+  check(w.log.includes("download:https://h.test/f/a.zip") && w.session.went?.[0]?.why === "restarted", `resume failed on a GET: restarted in the browser, listed (${w.log.join(" ")})`);
+  await w.create(dl({ id: 99 }));
+  check(!w.log.includes("pause:99") && w.session.went.length === 1, "the restarted download is left to the browser silently");
+}
+{
+  let w;
+  w = world({ resumeFails: true, answer: (m) => (m.t === "handoff" ? (w.net("https://h.test/f/a.zip", "POST"), { ok: false }) : { ok: true }) });
+  await w.create(dl({}));
+  check(!w.log.some((x) => x.startsWith("download")) && w.session.went?.[0]?.why === "lost-resume", "resume failed on a POST: never replayed, the user is told (lost-resume)");
 }
 {
   const w = world({ session: { holding: [7] } });

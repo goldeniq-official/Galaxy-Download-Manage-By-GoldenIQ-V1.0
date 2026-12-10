@@ -94,7 +94,7 @@ void (async () => {
   for (const w of (r?.went as { name: string; why: string; at: number }[] | undefined) ?? []) {
     const li = document.createElement("li");
     const a = document.createElement("span");
-    const why = msg("why_" + w.why) || w.why;
+    const why = msg("why_" + w.why.replace("-", "_")) || w.why;
     a.textContent = chrome.i18n.getMessage("went", [w.name || "?", why]);
     a.title = a.textContent;
     const b = document.createElement("span");

@@ -70,5 +70,11 @@
   },
   "why_refused": {
     "message": "GDM refused it"
+  },
+  "why_restarted": {
+    "message": "the server could not continue after the pause, so the browser started it again"
+  },
+  "why_lost_resume": {
+    "message": "the server could not continue after the pause; start it again from the page"
   }
 }

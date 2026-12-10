@@ -119,6 +119,9 @@ async function localSkip(): Promise<{ paused: boolean; sites: string[] }> {
 
 const fresh = (e?: Ev) => (e && Date.now() - e.at <= 30_000 ? e : undefined); // stale evidence never steers a later download
 const keyOf = (item: chrome.downloads.DownloadItem) => fresh(seen.get(item.url))?.key ?? fresh(seen.get(item.finalUrl || item.url))?.key;
+// the final URL first: a POST form that redirects (303) to a GET file is a GET by the time the file comes;
+// nothing seen = a plain GET
+const methodOf = (item: chrome.downloads.DownloadItem) => (fresh(seen.get(item.finalUrl || item.url)) ?? fresh(seen.get(item.url)))?.method ?? "GET";
 
 /** why a download is left to the browser, from local facts only (no GDM round trip): "" = ask GDM.
  * Reasons in SILENT are the user's own choices; the others are shown in the popup (owner: never fail silently). */
@@ -132,7 +135,18 @@ async function early(item: chrome.downloads.DownloadItem, bypass = policy?.bypas
   // CDN host (github.com -> objects.githubusercontent.com), so both hosts count
   if (sites.includes(hostOf(url)) || (hostOf(item.referrer) && sites.includes(hostOf(item.referrer)))) return "site";
   const key = keyOf(item);
-  return key && key === bypass ? "bypass" : "";
+  if (key && key === bypass) return "bypass";
+  return methodOf(item) === "GET" ? "" : "post"; // POST/PUT: never replayed by GDM
+}
+/** the policy rules that need no GDM round trip and no file name from the browser. "" = may be caught */
+function cheap(item: chrome.downloads.DownloadItem, p: Catch): string {
+  if (p.skip.some((s) => glob(s, (item.finalUrl || item.url).replace(/^https?:\/\//i, "")))) return "skip";
+  const key = keyOf(item);
+  if (key && key === p.force) return "";
+  const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
+  if (size > 0 && size < p.min_kb * 1024) return "small";
+  const ext = extOf(nameOf(item));
+  return ext && !SCRIPT.test(ext) && !p.exts.includes(ext) ? "type" : "";
 }
 const SILENT = new Set(["other", "paused", "site", "bypass", "disabled", "skip", "small", "type"]);
 const TEXT = /^(text\/|application\/(json|xml|javascript|ecmascript|xhtml\+xml)|[^;]*\+(json|xml)\b)/i;
@@ -146,15 +160,11 @@ async function decide(item: chrome.downloads.DownloadItem): Promise<string> {
   if (!p.enabled) return "disabled";
   const pre = await early(item, p.bypass);
   if (pre) return pre;
-  const url = item.finalUrl || item.url;
-  // the final URL first: a POST form that redirects (303) to a GET file is a GET by the time the file comes
-  const ev = fresh(seen.get(url)) ?? fresh(seen.get(item.url));
-  if ((ev?.method ?? "GET") !== "GET") return "post"; // POST/PUT: never replayed by GDM; nothing seen = a plain GET
-  if (p.skip.some((s) => glob(s, url.replace(/^https?:\/\//i, "")))) return "skip";
+  const c = cheap(item, p);
+  if (c) return c;
   const key = keyOf(item);
   if (key && key === p.force) return "";
   const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
-  if (size > 0 && size < p.min_kb * 1024) return "small";
   const ext = extOf(nameOf(item));
   const mime = item.mime || "";
   if (p.exts.includes(ext)) return size > 0 || !TEXT.test(mime) ? "" : "type";
@@ -205,11 +215,40 @@ const loaded = session
   .catch(() => {});
 const save = () => session.set({ handled: [...handled].slice(-500), holding: [...holding], went, notice }).catch(() => {});
 
+const restarting = new Set<string>(); // URLs this worker restarts in the browser: their new download is not caught
+
+/** resume what we paused. A server without Range support can fail the resume: then the browser starts it again
+ * (a GET only; a POST cannot be repeated, so the user is told). Returns the reason to show, "" = resumed */
+async function unpause(item: chrome.downloads.DownloadItem): Promise<string> {
+  await chrome.downloads.resume(item.id).catch(() => {});
+  for (let i = 0; i < 10; i++) {
+    await new Promise((r) => setTimeout(r, 300)); // a failed resume shows as "interrupted" a moment later
+    const [now] = await chrome.downloads.search({ id: item.id }).catch(() => [] as chrome.downloads.DownloadItem[]);
+    if (!now || now.state === "complete") return "";
+    if (now.state !== "interrupted") continue;
+    if (now.canResume) {
+      await chrome.downloads.resume(item.id).catch(() => {});
+      continue;
+    }
+    if (methodOf(item) !== "GET") return "lost-resume";
+    const url = item.finalUrl || item.url;
+    restarting.add(url);
+    try {
+      handled.add(await chrome.downloads.download({ url }));
+      return "restarted";
+    } catch {
+      restarting.delete(url);
+      return "lost-resume";
+    }
+  }
+  return "";
+}
+
 /** the browser keeps this download: unpause it if we paused it, and say why unless the user chose it */
 async function leave(item: chrome.downloads.DownloadItem, why: string, paused: boolean) {
-  if (paused) await chrome.downloads.resume(item.id).catch(() => {});
+  if (paused) why = (await unpause(item)) || why;
   holding.delete(item.id);
-  if (!SILENT.has(why)) {
+  if (why && !SILENT.has(why)) {
     went = [{ name: nameOf(item).slice(0, 200), why, at: Date.now() }, ...went].slice(0, 10);
     notice = true;
     void badges();
@@ -221,9 +260,13 @@ const HOLD = 20_000; // the file is safe while paused, so GDM gets longer than t
 
 chrome.downloads.onCreated.addListener(async (created) => {
   await loaded;
-  if (handled.has(created.id)) return;
+  if (restarting.delete(created.url)) handled.add(created.id); // our own restart after a failed resume
+  if (handled.has(created.id)) return void save();
   handled.add(created.id);
-  const pre = await early(created);
+  // pausing a download GDM will not take is a risk for nothing (a server without Range support may not resume
+  // it), so a fresh policy's cheap rules run first; with no fresh policy it is paused and GDM is asked
+  const p = policy && Date.now() - lastHello < 60_000 ? policy : null;
+  const pre = (await early(created)) || (p ? (p.enabled ? cheap(created, p) : "disabled") : "");
   if (pre) return leave(created, pre, false);
   // pause BEFORE anything waits on GDM: a small file must not finish in the browser meanwhile
   try {
@@ -263,7 +306,7 @@ chrome.downloads.onCreated.addListener(async (created) => {
   const [now] = await chrome.downloads.search({ id: item.id }).catch(() => [] as chrome.downloads.DownloadItem[]);
   // GDM keeps the job unless the browser really finished (or still runs) its own copy: never lose both
   if (now?.state === "complete" || (!cancelled && now?.state !== "interrupted")) {
-    await chrome.downloads.resume(item.id).catch(() => {});
+    if (now?.state !== "complete") await leave(item, "", true);
     await send({ t: "dup", hid });
     return;
   }

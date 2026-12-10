@@ -70,5 +70,11 @@
   },
   "why_refused": {
     "message": "GDM បដិសេធ"
+  },
+  "why_restarted": {
+    "message": "server មិនអាចបន្តបន្ទាប់ពីផ្អាក ដូច្នេះ browser ចាប់ផ្ដើមវាម្ដងទៀត"
+  },
+  "why_lost_resume": {
+    "message": "server មិនអាចបន្តបន្ទាប់ពីផ្អាក សូមចាប់ផ្ដើមវាម្ដងទៀតពីទំព័រនោះ"
   }
 }
