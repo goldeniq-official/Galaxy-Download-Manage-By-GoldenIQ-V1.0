@@ -355,6 +355,8 @@ pub struct App {
     pub power: Mutex<crate::queue::Power>,
     /// Q-02 countdown before a power action (60 s; tests shorten it)
     pub countdown_ms: AtomicU64,
+    /// first wait before a queue retries a failed file (30 s, then x4, x20; tests shorten it)
+    pub retry_ms: AtomicU64,
     /// queue speed buckets (queue id -> bucket)
     pub qbuckets: Mutex<HashMap<String, Arc<limiter::Bucket>>>,
     /// jobs whose 401 already led to one Digest attempt
@@ -415,6 +417,7 @@ impl App {
             finishing: Default::default(),
             power: Mutex::new(crate::queue::real_power()),
             countdown_ms: AtomicU64::new(crate::queue::COUNTDOWN.as_millis() as u64),
+            retry_ms: AtomicU64::new(30_000),
             qbuckets: Default::default(),
             digest_tried: Default::default(),
             import_pending: Default::default(),
@@ -667,7 +670,11 @@ impl App {
             let sync = self.queue_defs().iter().any(|d| d.id == q && d.sync);
             match &r {
                 Ok(o) => {
-                    lock(&self.qstate).entry(q.clone()).or_default().last_file = Some(o.path.clone());
+                    let mut qs = lock(&self.qstate);
+                    let s = qs.entry(q.clone()).or_default();
+                    s.last_file = Some(o.path.clone());
+                    s.completed += 1;
+                    drop(qs);
                     if !sync {
                         let _ = lock(&self.engine.store).set_queue(&[id.to_string()], None);
                         // main queue: done files leave
@@ -676,7 +683,9 @@ impl App {
                 Err(_) => {
                     let failed = self.engine.job(id).map(|j| j.state == "failed").unwrap_or(false);
                     if failed {
-                        let _ = lock(&self.engine.store).requeue_failed(id);
+                        let n = lock(&self.engine.store).requeue_failed(id).unwrap_or(1);
+                        let wait = crate::queue::retry_wait(n, self.retry_ms.load(Ordering::Relaxed));
+                        lock(&self.qstate).entry(q.clone()).or_default().retry_at.insert(id.to_string(), Instant::now() + wait);
                     }
                 }
             }
@@ -811,10 +820,23 @@ impl App {
         self.bump();
     }
 
-    pub async fn pause_all(self: &Arc<Self>) {
+    /// a pause the user asked for (button, Pause all, tray, quit): marked "User" so a running queue does not start
+    /// it again by itself; any start clears the mark. Queue stop, quota and update pauses stay plain.
+    pub async fn pause_user(self: &Arc<Self>, id: &str) {
+        self.pause(id).await;
+        if self.engine.job(id).is_ok_and(|j| j.state == "paused" && j.error_code.is_none()) {
+            let _ = lock(&self.engine.store).set_state(id, "paused", Some("User"));
+        }
+    }
+
+    pub async fn pause_all(self: &Arc<Self>, user: bool) {
         let ids: Vec<String> = lock(&self.runs).keys().cloned().collect();
         for id in ids {
-            self.pause(&id).await;
+            if user {
+                self.pause_user(&id).await;
+            } else {
+                self.pause(&id).await;
+            }
         }
     }
 
