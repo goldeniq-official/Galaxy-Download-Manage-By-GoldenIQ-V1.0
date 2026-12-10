@@ -36,10 +36,13 @@ opens every time, and can be turned off.
 | `popup_close` | – | `void` (frees the slot, hides/closes the calling window; does not cancel) |
 | `show_main_job` | `id` | `void` (shows main, selects the job) |
 | `pick_job_dir` | `id` | `string \| null` (folder picker for this job only) |
+| `popup_open` | `id` | `void` (opens a slot for this job in its current view, focused; used by double-click in the main list) |
 | `info_confirm` | `id, name, category, later, dir: string \| null` | `string` (new optional `dir`) |
 
 Existing commands the popup also uses: `tick`, `snapshot`, `settings_get`, `info_cancel`, `job_start`,
-`job_pause`, `job_remove`, `job_open`, `job_folder`, `job_detail`, `queue_list`.
+`job_pause`, `job_remove`, `job_open`, `job_folder`, `job_detail`, `queue_list`, and for B's collapsed
+"More" (per-file settings that used to sit in the main window's detail pane, which v2 removes):
+`job_conns`, `job_limit`, `job_desc`, `job_page`.
 
 Capability `src-tauri/capabilities/popup.json`: windows `dl-*`, only the commands above plus
 `core:window:allow-start-dragging`, `allow-minimize`, `allow-close`. `main.json` stays main-only and gains the
