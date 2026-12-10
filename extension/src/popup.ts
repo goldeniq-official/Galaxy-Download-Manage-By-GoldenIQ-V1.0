@@ -89,6 +89,21 @@ void (async () => {
   get.textContent = msg("getGdm");
   // the official download page: it picks the user's computer and always follows the latest GitHub release
   get.onclick = () => chrome.tabs.create({ url: "https://gdm.goldeniq.app/download" });
+  // downloads the browser kept for a reason the user did not choose (never fail silently)
+  const wl = $("went");
+  for (const w of (r?.went as { name: string; why: string; at: number }[] | undefined) ?? []) {
+    const li = document.createElement("li");
+    const a = document.createElement("span");
+    const why = msg("why_" + w.why) || w.why;
+    a.textContent = chrome.i18n.getMessage("went", [w.name || "?", why]);
+    a.title = a.textContent;
+    const b = document.createElement("span");
+    b.className = "meta";
+    b.textContent = new Date(w.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    li.append(a, b);
+    wl.append(li);
+  }
+  wl.hidden = !wl.childElementCount;
   const ul = $("recent");
   for (const it of (r?.status?.recent as { name: string; state: string }[] | undefined) ?? []) {
     const li = document.createElement("li");
