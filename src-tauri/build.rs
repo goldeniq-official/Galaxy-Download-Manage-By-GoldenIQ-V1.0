@@ -60,6 +60,11 @@ const COMMANDS: &[&str] = &[
     "category_pick_dir",
     "job_set_url",
     "job_move",
+    "popup_job",
+    "popup_close",
+    "show_main_job",
+    "pick_job_dir",
+    "popup_open",
 ];
 
 fn main() {

@@ -67,18 +67,15 @@ pub fn norm(p: &Path) -> String {
 pub fn call(pipe: &str, expected: &Path, msg: &[u8], wait: Duration) -> Result<Vec<u8>, String> {
     let flags = FILE_FLAGS_AND_ATTRIBUTES(SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0);
     let deadline = Instant::now() + wait;
+    // a busy pipe means GDM is there, serving someone else: always worth a wait, even when `wait` is zero
+    let busy_deadline = Instant::now() + wait.max(Duration::from_secs(5));
     let h = loop {
         match unsafe { CreateFileW(&HSTRING::from(pipe), GENERIC_RW, FILE_SHARE_NONE, None, OPEN_EXISTING, flags, None) } {
             Ok(h) => break H(h),
-            Err(e) if Instant::now() < deadline => {
-                if e.code() == ERROR_PIPE_BUSY.to_hresult() {
-                    unsafe {
-                        let _ = WaitNamedPipeW(&HSTRING::from(pipe), 500);
-                    }
-                } else {
-                    std::thread::sleep(Duration::from_millis(100)); // gdm.exe still starting
-                }
-            }
+            Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() && Instant::now() < busy_deadline => unsafe {
+                let _ = WaitNamedPipeW(&HSTRING::from(pipe), 500);
+            },
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)), // gdm.exe still starting
             Err(e) => return Err(format!("no GDM: {e}")),
         }
     };

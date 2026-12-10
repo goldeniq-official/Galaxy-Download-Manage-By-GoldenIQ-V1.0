@@ -229,7 +229,7 @@ pub async fn serve(
                 app.start(&id, gdm_core::Unverified::Ask);
                 if !silent {
                     lock(&app.pending).push(id.clone()); // /n absent: the Download Info dialog, like IDM
-                    crate::show_main(app, true);
+                    crate::capture(app, &id);
                 }
             }
             app.bump();

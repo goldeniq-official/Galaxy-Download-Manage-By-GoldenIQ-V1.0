@@ -44,7 +44,8 @@ fn host(origin: String) -> i32 {
             Err(_) => br#"{"ok":false,"error":"rejected"}"#.to_vec(),
             Ok(msg) => {
                 let env = serde_json::to_vec(&Envelope { origin: origin.clone(), msg: msg.clone() }).unwrap_or_default();
-                let mut r = call(&pipe, &exe, &env, Duration::from_millis(300));
+                // no pipe = GDM is not running: start it at once instead of waiting (a busy pipe still waits, in call)
+                let mut r = call(&pipe, &exe, &env, Duration::ZERO);
                 if r.as_ref().is_err_and(|e| e.starts_with("no GDM")) && !launched && !matches!(msg, Msg::Status {}) {
                     // B-06: GDM is installed but not running: start it in the tray, then retry (< 3 s ack budget)
                     launched = true;
@@ -55,7 +56,7 @@ fn host(origin: String) -> i32 {
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
                         .spawn();
-                    // a cold start (first download after boot; autostart is off by default) takes several seconds:
+                    // a cold start (first download after boot, autostart turned off) takes several seconds:
                     // 2.5 s lost that download to the browser. Waiting is harmless: the browser keeps downloading
                     // until GDM acknowledges (the extension's hello waits 20 s)
                     r = call(&pipe, &exe, &env, Duration::from_secs(15));

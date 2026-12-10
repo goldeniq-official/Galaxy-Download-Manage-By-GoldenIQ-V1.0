@@ -12,6 +12,7 @@ pub mod import;
 pub mod media;
 pub mod os;
 pub mod pipe;
+pub mod popup;
 pub mod proxy;
 pub mod queue;
 pub mod quota;
@@ -65,7 +66,46 @@ fn fit_to_screen(w: &tauri::WebviewWindow) {
     }
 }
 
+/// what the pipe asked for before the windows existed (the pipe opens before Tauri starts): replayed at the
+/// end of setup. Some = still starting.
+enum Early {
+    Main,
+    Capture(String),
+}
+static EARLY: Mutex<Option<Vec<Early>>> = Mutex::new(Some(Vec::new()));
+/// one-shot request for the main window, read by its next tick: "add", "settings" or "job:<id>"
+static NAV: Mutex<Option<String>> = Mutex::new(None);
+
+fn too_early(r: Early) -> Option<Early> {
+    match lock(&EARLY).as_mut() {
+        Some(q) => {
+            q.push(r);
+            None
+        }
+        None => Some(r),
+    }
+}
+
+fn show_main_nav(app: &Arc<App>, nav: String) {
+    *lock(&NAV) = Some(nav);
+    show_main(app, false);
+}
+
+/// a single caught or pasted download: its own small window (A); all four busy => the main window's
+/// Download Info, as before
+pub fn capture(app: &Arc<App>, id: &str) {
+    if too_early(Early::Capture(id.to_string())).is_none() {
+        return;
+    }
+    if !HANDLE.get().is_some_and(|h| popup::open_focused(h, id)) {
+        show_main(app, true);
+    }
+}
+
 pub fn show_main(_app: &Arc<App>, from_browser: bool) {
+    if too_early(Early::Main).is_none() {
+        return;
+    }
     if let Some(w) = HANDLE.get().and_then(|h| h.get_webview_window("main")) {
         let _ = w.show();
         let _ = w.unminimize();
@@ -100,10 +140,16 @@ struct Tick {
     update: update::Status,
     banner: Option<String>,
     store_build: bool,
+    /// jobs shown in a small window: the main window does not open Download Info for them
+    popups: Vec<String>,
+    /// main window only, once: "add" | "settings" | "job:<id>"
+    nav: Option<String>,
 }
 
 #[tauri::command]
-fn tick(app: A, toast_after: u64) -> R<Tick> {
+fn tick(app: A, w: tauri::WebviewWindow, toast_after: u64) -> R<Tick> {
+    popup::gc(w.app_handle(), &app);
+    let nav = if w.label() == "main" { lock(&NAV).take() } else { None };
     let pend = lock(&app.pending).clone();
     let pending = if pend.is_empty() { vec![] } else { app.rows(None)?.into_iter().filter(|r| pend.contains(&r.row.id)).collect() };
     Ok(Tick {
@@ -114,7 +160,45 @@ fn tick(app: A, toast_after: u64) -> R<Tick> {
         update: lock(&UPDATE).clone(),
         banner: lock(&app.banner).clone(),
         store_build: cfg!(feature = "store"),
+        popups: popup::jobs(),
+        nav,
     })
+}
+
+#[tauri::command]
+fn popup_job(w: tauri::WebviewWindow) -> Option<String> {
+    popup::job_of(w.label())
+}
+
+#[tauri::command]
+fn popup_close(w: tauri::WebviewWindow) {
+    popup::release(w.app_handle(), w.label());
+}
+
+#[tauri::command]
+fn show_main_job(app: A, id: String) -> R<()> {
+    app.engine.job(&id).map_err(|e| e.code())?;
+    show_main_nav(app.inner(), format!("job:{id}"));
+    Ok(())
+}
+
+/// async: a window is built off the main thread (a sync command runs on it and would wait for itself)
+#[tauri::command]
+async fn popup_open(app: A<'_>, h: AppHandle, id: String) -> R<()> {
+    app.engine.job(&id).map_err(|e| e.code())?;
+    if popup::open_focused(&h, &id) {
+        Ok(())
+    } else {
+        Err("busy".into())
+    }
+}
+
+/// the folder for this one job, from the native picker; info_confirm takes it back as `dir`
+#[tauri::command]
+async fn pick_job_dir(app: A<'_>, id: String) -> R<Option<String>> {
+    let j = app.engine.job(&id).map_err(|e| e.code())?;
+    let Some(p) = os::pick_folder(&j.dir) else { return Ok(None) };
+    Ok(Some(cli::safe_dir(&p.display().to_string())?.display().to_string()))
 }
 
 #[tauri::command]
@@ -661,8 +745,12 @@ fn add_url(app: A, url: String) -> R<String> {
 }
 
 #[tauri::command]
-async fn info_confirm(app: A<'_>, id: String, name: Option<String>, category: Option<String>, later: bool) -> R<String> {
-    app.inner().clone().info_confirm(&id, name, category, later).await
+async fn info_confirm(app: A<'_>, id: String, name: Option<String>, category: Option<String>, later: bool, dir: Option<String>) -> R<String> {
+    // a folder for this job only; the same checks as the CLI's /p (exists, no Startup/Windows/Program Files)
+    let dir = dir.filter(|d| !d.is_empty()).map(|d| cli::safe_dir(&d)).transpose()?;
+    let new = app.inner().clone().info_confirm(&id, name, category, later, dir).await?;
+    popup::rebind(&id, &new);
+    Ok(new)
 }
 
 #[tauri::command]
@@ -1004,15 +1092,17 @@ async fn install_update(app: &Arc<App>) {
     }
 }
 
-fn tray_labels(lang: &str) -> [&'static str; 6] {
+fn tray_labels(lang: &str) -> [&'static str; 7] {
     if lang == "en" {
-        ["Open GDM", "Pause all", "Speed limit on", "Speed limit off", "Quit", "Resume all"]
+        ["Add link…", "Open GDM", "Pause all", "Resume all", "Speed limit", "Settings", "Exit"]
     } else {
-        ["បើក GDM", "ផ្អាកទាំងអស់", "បើកការកំណត់ល្បឿន", "បិទការកំណត់ល្បឿន", "ចាកចេញ", "បន្តទាំងអស់"]
+        ["បន្ថែមតំណ…", "បើក GDM", "ផ្អាកទាំងអស់", "បន្តទាំងអស់", "កំណត់ល្បឿន", "ការកំណត់", "ចាកចេញ"]
     }
 }
 
+/// tray menu (v2 mockup e): Add link…, Open GDM | Pause all, Resume all, Speed limit (ticked = on) | Settings, Exit
 fn rebuild_tray(h: &AppHandle, app: &App) -> tauri::Result<()> {
+    use tauri::menu::{CheckMenuItem, PredefinedMenuItem};
     let (lang, on) = {
         let s = lock(&app.settings);
         (s.lang.clone(), s.limit_on)
@@ -1021,11 +1111,15 @@ fn rebuild_tray(h: &AppHandle, app: &App) -> tauri::Result<()> {
     let menu = Menu::with_items(
         h,
         &[
-            &MenuItem::with_id(h, "open", l[0], true, None::<&str>)?,
-            &MenuItem::with_id(h, "resume", l[5], true, None::<&str>)?,
-            &MenuItem::with_id(h, "pause", l[1], true, None::<&str>)?,
-            &MenuItem::with_id(h, "limit", if on { l[3] } else { l[2] }, true, None::<&str>)?,
-            &MenuItem::with_id(h, "quit", l[4], true, None::<&str>)?,
+            &MenuItem::with_id(h, "add", l[0], true, None::<&str>)?,
+            &MenuItem::with_id(h, "open", l[1], true, None::<&str>)?,
+            &PredefinedMenuItem::separator(h)?,
+            &MenuItem::with_id(h, "pause", l[2], true, None::<&str>)?,
+            &MenuItem::with_id(h, "resume", l[3], true, None::<&str>)?,
+            &CheckMenuItem::with_id(h, "limit", l[4], true, on, None::<&str>)?,
+            &PredefinedMenuItem::separator(h)?,
+            &MenuItem::with_id(h, "settings", l[5], true, None::<&str>)?,
+            &MenuItem::with_id(h, "quit", l[6], true, None::<&str>)?,
         ],
     )?;
     if let Some(t) = h.tray_by_id("gdm") {
@@ -1215,6 +1309,11 @@ fn notifier(h: AppHandle, app: &Arc<App>) {
     let a2 = Arc::downgrade(app);
     *lock(&app.notify) = Some(Box::new(move |t: &app::Toast| {
         use tauri_plugin_notification::NotificationExt;
+        // v2: the "Download complete" window instead of the OS notification (push_toast already dropped it when silent)
+        let done_view = a2.upgrade().is_some_and(|a| lock(&a.settings).show_done);
+        if done_view && matches!(t.kind.as_str(), "complete" | "unprotected") && !t.id.is_empty() && popup::open_done(&h, &t.id) {
+            return;
+        }
         // the in-app toast shows it only when the window is really in front (minimized still counts as "visible")
         let seen = h
             .get_webview_window("main")
@@ -1265,6 +1364,7 @@ pub fn run() {
         eprintln!("GDM cannot use its data folder: {e}");
         std::process::exit(1);
     }
+    let fresh = !data.join("settings.json").exists();
     let app = match App::open(&data) {
         Ok(a) => a,
         Err(e) => {
@@ -1272,6 +1372,11 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    // the pipe opens before Tauri and WebView2 start (a cold start took seconds): what arrives before the windows
+    // exist waits in EARLY and is replayed at the end of setup
+    if let Err(e) = pipe::serve(app.clone(), tauri::async_runtime::handle()) {
+        *lock(&app.banner) = Some(e); // B-02: never serve on a pipe someone else owns
+    }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|h, _args, _cwd| {
             if let Some(a) = h.try_state::<Arc<App>>() {
@@ -1288,6 +1393,7 @@ pub fn run() {
                         | tauri_plugin_window_state::StateFlags::POSITION
                         | tauri_plugin_window_state::StateFlags::MAXIMIZED,
                 )
+                .with_denylist(&["dl-0", "dl-1", "dl-2", "dl-3"])
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
@@ -1356,14 +1462,31 @@ pub fn run() {
             components_install,
             category_pick_dir,
             job_set_url,
-            job_move
+            job_move,
+            popup_job,
+            popup_close,
+            show_main_job,
+            pick_job_dir,
+            popup_open
         ])
         .setup(move |tapp| {
             let h = tapp.handle().clone();
             let _ = HANDLE.set(h.clone());
             notifier(h.clone(), &app);
-            if let Err(e) = pipe::serve(app.clone(), tauri::async_runtime::handle()) {
-                *lock(&app.banner) = Some(e); // B-02: never serve on a pipe someone else owns
+            // a new install starts with Windows (default on): the Run entry is written once, here; later only
+            // when the switch changes (apply_settings)
+            if fresh && !cfg!(debug_assertions) && lock(&app.settings).autostart {
+                #[cfg(windows)]
+                let r = os::set_autostart(true);
+                #[cfg(unix)]
+                let r = {
+                    use tauri_plugin_autostart::ManagerExt;
+                    h.autolaunch().enable().map_err(|e| e.to_string())
+                };
+                if r.is_err() {
+                    lock(&app.settings).autostart = false;
+                }
+                let _ = app.save_settings();
             }
             // GDM writes the browsers' native-messaging entries itself on every start (idempotent): macOS / Linux
             // have no per-user installer step, and on Windows a failed NSIS step (it ignores the exit code) was never
@@ -1384,6 +1507,8 @@ pub fn run() {
                 .menu(&tray_menu)
                 .on_menu_event(move |h, ev| match ev.id().as_ref() {
                     "open" => show_main(&a2, false),
+                    "add" => show_main_nav(&a2, "add".into()),
+                    "settings" => show_main_nav(&a2, "settings".into()),
                     "pause" => {
                         let a = a2.clone();
                         tauri::async_runtime::spawn(async move { a.pause_all().await });
@@ -1423,6 +1548,8 @@ pub fn run() {
                     let _ = w.show();
                 }
             }
+            // dl-0 waits hidden, so the first capture shows at once
+            let _ = popup::build(&h, 0);
             app.resume_interrupted();
             // I-01: clipboard monitor (reads nothing while off); a URL opens the Download Info dialog, unstarted
             let (ac, ao) = (Arc::downgrade(&app), Arc::downgrade(&app));
@@ -1442,8 +1569,8 @@ pub fn run() {
                             return;
                         }
                         if let Ok(id) = a.add_and_start(&u, None, None, vec![], false, false) {
-                            lock(&a.pending).push(id);
-                            show_main(&a, true);
+                            lock(&a.pending).push(id.clone());
+                            capture(&a, &id);
                         }
                     }
                 }),
@@ -1461,7 +1588,7 @@ pub fn run() {
                 }
             });
             // backups + updater timer (§07: daily, at start after a minute, never more often than 6 h)
-            let a3 = app.clone();
+            let (a3, h2) = (app.clone(), h.clone());
             tauri::async_runtime::spawn(async move {
                 let mut idle_since: Option<Instant> = None;
                 let t0 = Instant::now();
@@ -1476,7 +1603,7 @@ pub fn run() {
                         };
                         let age = gdm_core::store::now() - last;
                         if mode != "off" && t0.elapsed() > Duration::from_secs(60) && age > 6 * 3600 {
-                            check_update(&h, &a3, false).await;
+                            check_update(&h2, &a3, false).await;
                         }
                         idle_since = if a3.running() == 0 { idle_since.or(Some(Instant::now())) } else { None };
                         let ready = lock(&UPDATE).state == update::State::Ready;
@@ -1488,11 +1615,19 @@ pub fn run() {
                     }
                     #[cfg(feature = "store")]
                     {
-                        let _ = (&h, &mut idle_since, t0);
+                        let _ = (&h2, &mut idle_since, t0);
                         set_update(|u| u.state = update::State::Store);
                     }
                 }
             });
+            // what the pipe asked for while the windows were being made
+            let early = lock(&EARLY).take().unwrap_or_default(); // the lock is let go before the replay takes it again
+            for r in early {
+                match r {
+                    Early::Main => show_main(&app, true),
+                    Early::Capture(id) => capture(&app, &id),
+                }
+            }
             Ok(())
         })
         .run(context())
