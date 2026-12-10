@@ -7,7 +7,7 @@ import { api, errText, fileName, type Queue, type Schedule } from "./api";
 import { useStore } from "./store";
 import { ErrLine, Icon, Tabs, Toggle } from "./ui";
 import { qName } from "./Dialogs";
-import { NumIn, Opt, Sec } from "./Settings";
+import { Adv, NumIn, Opt, Sec } from "./Settings";
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -137,9 +137,11 @@ export function QueuesSection() {
               <input value={newName} maxLength={64} onChange={(e) => setNewName(e.target.value)} />
             </span>
           </label>
-          <Opt title={t("qs.type")} sub={t("qs.typeS")}>
-            <Tabs value={newSync ? "sync" : "dl"} label={t("qs.type")} items={[["dl", t("qs.tDownload")], ["sync", t("qs.tSync")]]} onChange={(x) => setNewSync(x === "sync")} />
-          </Opt>
+          <Adv bare>
+            <Opt title={t("qs.type")} sub={t("qs.typeS")}>
+              <Tabs value={newSync ? "sync" : "dl"} label={t("qs.type")} items={[["dl", t("qs.tDownload")], ["sync", t("qs.tSync")]]} onChange={(x) => setNewSync(x === "sync")} />
+            </Opt>
+          </Adv>
           <div className="row-btns flush">
             <button type="button" className="fx btn btn-s" onClick={() => void create()}>
               {t("qs.create")}
@@ -184,9 +186,6 @@ export function QueuesSection() {
                   <input key={q.id} defaultValue={q.name} maxLength={64} onBlur={(e) => e.target.value.trim() && e.target.value.trim() !== q.name && void put({ name: e.target.value.trim() })} />
                 </span>
               </label>
-              <Opt title={t("qs.type")} sub={t("qs.typeS")}>
-                <Tabs value={q.sync ? "sync" : "dl"} label={t("qs.type")} items={[["dl", t("qs.tDownload")], ["sync", t("qs.tSync")]]} onChange={(x) => void put({ sync: x === "sync" })} />
-              </Opt>
             </div>
           )}
           <Opt title={t("qs.sched")} sub={t("qs.schedS")}>
@@ -224,16 +223,6 @@ export function QueuesSection() {
           <Opt title={t("qs.maxActive")}>
             <NumIn label={t("qs.maxActive")} value={q.max_active} lo={1} hi={32} onSave={(x) => void put({ max_active: x })} />
           </Opt>
-          <Opt title={t("qs.retries")} sub={t("qs.retriesS")}>
-            <NumIn label={t("qs.retries")} value={q.retries} lo={0} hi={1000} onSave={(x) => void put({ retries: x })} />
-          </Opt>
-          <Opt title={t("qs.speed")}>
-            <NumIn label={t("qs.speed")} value={q.speed_kbps} lo={0} hi={10_000_000} unit={t("set.kbps")} onSave={(x) => void put({ speed_kbps: x })} />
-          </Opt>
-          <Opt title={t("qs.quota")} sub={t("set.quotaS")}>
-            <NumIn label={t("qs.quota") + " MB"} value={q.quota_mb} lo={0} hi={100_000_000} unit="MB" onSave={(x) => void put({ quota_mb: x })} />
-            <NumIn label={t("qs.quota") + " · " + t("set.hours")} value={q.quota_hours} lo={1} hi={720} unit={t("set.hours")} onSave={(x) => void put({ quota_hours: x })} />
-          </Opt>
           <Opt title={t("qs.onDone")} sub={t("qs.onDoneS")}>
             <select className="fx sel od" aria-label={t("qs.onDone")} value={q.on_done} onChange={(e) => void put({ on_done: e.target.value as Queue["on_done"], force: e.target.value === "shutdown" && q.force })}>
               {(["none", "exit", "sleep", "hibernate", "shutdown"] as const).map((x) => (
@@ -248,45 +237,62 @@ export function QueuesSection() {
               <Toggle on={q.force} label={t("qs.force")} onChange={(x) => void put({ force: x })} />
             </Opt>
           )}
-          <Opt title={t("qs.wake")} sub={t("qs.wakeS")}>
-            <Toggle on={q.wake} label={t("qs.wake")} onChange={(x) => void put({ wake: x })} />
-          </Opt>
-          {q.sync && (
-            <Opt title={t("qs.metered")}>
-              <Toggle on={q.sync_metered} label={t("qs.metered")} onChange={(x) => void put({ sync_metered: x })} />
+          <Adv bare>
+            {user && (
+              <Opt title={t("qs.type")} sub={t("qs.typeS")}>
+                <Tabs value={q.sync ? "sync" : "dl"} label={t("qs.type")} items={[["dl", t("qs.tDownload")], ["sync", t("qs.tSync")]]} onChange={(x) => void put({ sync: x === "sync" })} />
+              </Opt>
+            )}
+            <Opt title={t("qs.retries")} sub={t("qs.retriesS")}>
+              <NumIn label={t("qs.retries")} value={q.retries} lo={0} hi={1000} onSave={(x) => void put({ retries: x })} />
             </Opt>
-          )}
-          <Opt title={t("qs.hook")} sub={v?.hook ? fileName(v.hook.program) : t("qs.hookNone")}>
-            <Toggle on={q.run_hook} label={t("qs.hook")} onChange={(x) => void put({ run_hook: x })} />
-          </Opt>
-          <div className="opt col-opt">
-            <label className="fld wide-fld">
-              <span>{t("qs.args")}</span>
-              <span className="in">
-                <textarea
-                  ref={argsRef}
-                  rows={2}
-                  key={q.id + (v?.hook?.args.join("\n") ?? "")}
-                  className="mono"
-                  defaultValue={v?.hook?.args.join("\n") ?? ""}
-                  onBlur={(e) => v?.hook && e.target.value !== v.hook.args.join("\n") && void hook(false, argList(e.target.value))}
-                />
-              </span>
-            </label>
-            <p className="meta">{t("qs.argsS")}</p>
-            <ErrLine msg={hookErr && t(`qs.e.${hookErr}`, { defaultValue: hookErr })} />
-            <div className="row-btns flush">
-              <button type="button" className="fx btn btn-s" onClick={() => void hook(true, argList(argsRef.current?.value ?? ""))}>
-                <Icon n="folder-open" />
-                {t("qs.choose")}
-              </button>
-              {v?.hook && (
-                <button type="button" className="fx btn btn-g" onClick={() => void hook(false, [], true)}>
-                  {t("qs.hookRemove")}
+            <Opt title={t("qs.speed")}>
+              <NumIn label={t("qs.speed")} value={q.speed_kbps} lo={0} hi={10_000_000} unit={t("set.kbps")} onSave={(x) => void put({ speed_kbps: x })} />
+            </Opt>
+            <Opt title={t("qs.quota")} sub={t("set.quotaS")}>
+              <NumIn label={t("qs.quota") + " MB"} value={q.quota_mb} lo={0} hi={100_000_000} unit="MB" onSave={(x) => void put({ quota_mb: x })} />
+              <NumIn label={t("qs.quota") + " · " + t("set.hours")} value={q.quota_hours} lo={1} hi={720} unit={t("set.hours")} onSave={(x) => void put({ quota_hours: x })} />
+            </Opt>
+            <Opt title={t("qs.wake")} sub={t("qs.wakeS")}>
+              <Toggle on={q.wake} label={t("qs.wake")} onChange={(x) => void put({ wake: x })} />
+            </Opt>
+            {q.sync && (
+              <Opt title={t("qs.metered")}>
+                <Toggle on={q.sync_metered} label={t("qs.metered")} onChange={(x) => void put({ sync_metered: x })} />
+              </Opt>
+            )}
+            <Opt title={t("qs.hook")} sub={v?.hook ? fileName(v.hook.program) : t("qs.hookNone")}>
+              <Toggle on={q.run_hook} label={t("qs.hook")} onChange={(x) => void put({ run_hook: x })} />
+            </Opt>
+            <div className="opt col-opt">
+              <label className="fld wide-fld">
+                <span>{t("qs.args")}</span>
+                <span className="in">
+                  <textarea
+                    ref={argsRef}
+                    rows={2}
+                    key={q.id + (v?.hook?.args.join("\n") ?? "")}
+                    className="mono"
+                    defaultValue={v?.hook?.args.join("\n") ?? ""}
+                    onBlur={(e) => v?.hook && e.target.value !== v.hook.args.join("\n") && void hook(false, argList(e.target.value))}
+                  />
+                </span>
+              </label>
+              <p className="meta">{t("qs.argsS")}</p>
+              <ErrLine msg={hookErr && t(`qs.e.${hookErr}`, { defaultValue: hookErr })} />
+              <div className="row-btns flush">
+                <button type="button" className="fx btn btn-s" onClick={() => void hook(true, argList(argsRef.current?.value ?? ""))}>
+                  <Icon n="folder-open" />
+                  {t("qs.choose")}
                 </button>
-              )}
+                {v?.hook && (
+                  <button type="button" className="fx btn btn-g" onClick={() => void hook(false, [], true)}>
+                    {t("qs.hookRemove")}
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          </Adv>
         </>
       )}
     </Sec>

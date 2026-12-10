@@ -90,27 +90,52 @@ const KEYS: [string, string][] = [
   ["shift", "Shift"],
 ];
 
+/** settings the backend gains in v2 (contract §1); api.ts's Settings type is agent U's, so read them through this */
+type V2 = Settings & { show_progress?: boolean; show_done?: boolean };
+
+/** rare expert rows: closed until asked for, so the page shows only what people use */
+export function Adv({ children, bare }: { children: ReactNode; bare?: boolean }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const btn = (
+    <button type="button" className="fx btn btn-g" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <span style={{ display: "inline-flex", transform: open ? "rotate(180deg)" : undefined }}>
+        <Icon n="caret-down" />
+      </span>
+      {t("set.advanced")}
+    </button>
+  );
+  // bare: rows join the card it sits in (a queue's rows); otherwise its own card under the page
+  return bare ? (
+    <>
+      <div className="opt">{btn}</div>
+      {open && children}
+    </>
+  ) : (
+    <section className="sec" aria-label={t("set.advanced")}>
+      {btn}
+      {open && <div className="card list-card">{children}</div>}
+    </section>
+  );
+}
+
 export function SettingsView() {
   const { t, i18n } = useTranslation();
-  const s = useStore((x) => x.settings)!;
+  const s = useStore((x) => x.settings)! as V2;
   const save = useStore((x) => x.saveSettings);
   const tick = useStore((x) => x.tick);
   const list = useBrowsers();
   const sec = useStore((x) => x.sec);
   const [copied, setCopied] = useState(false);
+  const [comp, setComp] = useState<{ ytdlp: boolean; ffmpeg: boolean } | null>(null);
+  const loadComp = () => void api.componentsState().then(setComp);
+  useEffect(loadComp, []);
   const lang = i18n.language;
   const secs: [string, string, string][] = [
     ["general", "gear-six", t("set.general")],
     ["downloads", "download-simple", t("set.downloads")],
-    ["connection", "plugs-connected", t("set.connection")],
-    ["queues", "queue", t("set.queues")],
-    ["proxy", "globe", t("set.proxy")],
-    ["logins", "hash", t("set.logins")],
-    ["sounds", "play", t("set.sounds")],
-    ["video", "file-video", t("set.videoSec")],
     ["browsers", "browser", t("set.browsers")],
-    ["update", "arrow-clockwise", t("set.update")],
-    ["privacy", "shield-check", t("set.privacy")],
+    ["network", "globe", t("set.network")],
     ["about", "info", t("set.about")],
   ];
   // one dialog over the app (IDM Options, Mazer Settings): sections left, one section's rows right
@@ -118,177 +143,225 @@ export function SettingsView() {
   const close = () => useStore.setState({ settingsOpen: false });
   // opening lands on the section shown (Tasks > Scheduler opens Queues), not always on the first item
   useEffect(() => document.querySelector<HTMLElement>(".setnav .is-selected")?.focus(), []);
-  const cur = secs.find((x) => x[0] === sec) ?? secs[0];
+  // Queues is a sub page of Downloads (Tasks > Scheduler and Downloads > Queues open it)
+  const page = sec === "queues" ? "queues" : (secs.find((x) => x[0] === sec) ?? secs[0])[0];
+  const navK = page === "queues" ? "downloads" : page;
+  const v2 = (p: Partial<V2>) => void save(p as Partial<Settings>);
+  const compOk = !!comp && comp.ytdlp && comp.ffmpeg;
+  const compRow = (name: string, ok: boolean | undefined) => (
+    <Opt title={name}>
+      {ok ? (
+        <span className="ok">
+          <Icon n="check-circle" fill />
+          {t("vid.ok")}
+        </span>
+      ) : (
+        <span className="meta">{t("vid.missing")}</span>
+      )}
+    </Opt>
+  );
   return (
     <Modal label={t("nav.settings")} onClose={close} cls="setdlg">
       <nav className="setnav" aria-label={t("nav.settings")}>
         <h2>{t("nav.settings")}</h2>
         {secs.map(([k, ic, label]) => (
-          <button key={k} type="button" className={"fx nav" + (cur[0] === k ? " is-selected" : "")} aria-current={cur[0] === k ? "true" : undefined} onClick={() => go(k)}>
-            <Icon n={ic} lg fill={cur[0] === k} />
+          <button key={k} type="button" className={"fx nav" + (navK === k ? " is-selected" : "")} aria-current={navK === k ? "true" : undefined} onClick={() => go(k)}>
+            <Icon n={ic} lg fill={navK === k} />
             <span className="lbl">{label}</span>
           </button>
         ))}
       </nav>
       <div className="sethead">
-        <h2>{cur[2]}</h2>
+        <h2>{page === "queues" ? t("set.queues") : secs.find((x) => x[0] === page)![2]}</h2>
         <button type="button" className="fx chip" aria-label={t("d.close")} data-tip={t("d.close")} onClick={close}>
           <Icon n="x" />
         </button>
       </div>
       <div className="sbody">
-          {cur[0] === "general" && <Sec id="general" title={t("set.look")}>
-            <Opt title={t("set.lang")} sub={t("set.langS")}>
-              <Tabs value={s.lang} label={t("set.lang")} items={[["km", "ខ្មែរ"], ["en", "English"]]} onChange={(v) => void save({ lang: v })} />
-            </Opt>
-            <Opt title={t("set.theme")} sub={t("set.themeS")}>
-              <Tabs value={s.theme} label={t("set.theme")} items={[["system", t("set.tSys")], ["light", t("set.tLight")], ["dark", t("set.tDark")]]} onChange={(v) => void save({ theme: v })} />
-            </Opt>
-            <Opt title={t("set.startup")} sub={t("set.startupS")}>
-              <Toggle on={s.autostart} label={t("set.startup")} onChange={(v) => void save({ autostart: v })} />
-            </Opt>
-            <Opt title={t("set.silent")} sub={t("set.silentS")}>
-              <Toggle on={s.silent} label={t("set.silent")} onChange={(v) => void save({ silent: v })} />
-            </Opt>
-          </Sec>}
-          {cur[0] === "downloads" && <Sec id="downloads" title={t("set.downloads")}>
-            <Opt title={t("set.folder")} sub={s.download_dir}>
-              <button
-                type="button"
-                className="fx btn btn-s"
-                onClick={async () => {
-                  const p = await api.pickDownloadDir();
-                  if (p) useStore.setState({ settings: { ...s, download_dir: p } });
-                }}
-              >
-                <Icon n="folder-open" />
-                {t("set.change")}
-              </button>
-            </Opt>
-            <Opt title={t("set.conns")} sub={t("set.connsS")}>
-              <span className="in short num-in">
-                <input type="number" min={1} max={32} aria-label={t("set.conns")} defaultValue={s.max_conns} onBlur={(e) => void save({ max_conns: num(e.target.value, 1, 32) })} />
-              </span>
-            </Opt>
-            <Opt title={t("set.info")} sub={t("set.infoS")}>
-              <Toggle on={s.show_info} label={t("set.info")} onChange={(v) => void save({ show_info: v })} />
-            </Opt>
-            <Opt title={t("set.sidecar")} sub={t("set.sidecarS")}>
-              <Toggle on={s.hash_sidecar} label={t("set.sidecar")} onChange={(v) => void save({ hash_sidecar: v })} />
-            </Opt>
-            <ScanRow />
-          </Sec>}
-          {cur[0] === "downloads" && <Sec id="cats" title={t("set.cats")} sub>
-            {/* one grid: the column names sit once on top, every category is one aligned row */}
-            <div className="cat-grid" role="table" aria-label={t("set.cats")}>
-              <div className="cat-h" role="row">
-                <span role="columnheader">{t("info.cat")}</span>
-                <span role="columnheader">{t("set.exts")}</span>
-                <span role="columnheader">{t("set.sites")}</span>
-                <span role="columnheader">{t("d.folder")}</span>
-              </div>
-              {s.categories.map((c, i) => {
-                const nm = lang === "en" ? c.name_en : c.name_km;
-                const put = (k: "exts" | "sites", v: string) => void save({ categories: s.categories.map((x, j) => (j === i ? { ...x, [k]: v.split(/\s+/).filter(Boolean) } : x)) });
-                return (
-                  <div className="cat-r" role="row" key={c.id}>
-                    <b role="cell" className="clip1">{nm}</b>
-                    <span role="cell" className="in">
-                      <input aria-label={nm + " · " + t("set.exts")} defaultValue={c.exts.join(" ")} onBlur={(e) => put("exts", e.target.value)} />
-                    </span>
-                    <span role="cell" className="in">
-                      <input aria-label={nm + " · " + t("set.sites")} defaultValue={(c.sites ?? []).join(" ")} onBlur={(e) => put("sites", e.target.value)} />
-                    </span>
-                    <span role="cell" className="cat-dir">
-                      <button type="button" className="fx btn btn-s" aria-label={(c.dir ? fileName(c.dir) : t("set.catDir")) + " · " + nm} data-tip={c.dir || t("set.catDir")} onClick={() => void rememberDir(c.id, false)}>
-                        <Icon n="folder-open" />
-                        <span className="clip1">{c.dir ? fileName(c.dir) : t("set.catDir")}</span>
-                      </button>
-                      {c.dir && (
-                        <button type="button" className="fx mini" aria-label={t("info.forget") + " · " + nm} data-tip={t("info.forget")} onClick={() => void rememberDir(c.id, true)}>
-                          <Icon n="x" />
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </Sec>}
-          {cur[0] === "connection" && <ConnectionSection />}
-          {cur[0] === "queues" && <QueuesSection />}
-          {cur[0] === "proxy" && <ProxySection />}
-          {cur[0] === "logins" && <LoginsSection />}
-          {cur[0] === "sounds" && <SoundsSection />}
-          {cur[0] === "video" && <VideoSection />}
-          {cur[0] === "browsers" && <Sec id="browsers" title={t("set.browsers")}>
-            <Opt title={t("set.catch")} sub={t("set.catchS")}>
-              <Toggle on={s.catch_enabled} label={t("set.catch")} onChange={(v) => void save({ catch_enabled: v })} />
-            </Opt>
-            <BrowserRows list={list} />
-            <Opt title={t("set.force")}>
-              <Tabs value={s.force_key} label={t("set.force")} items={KEYS} onChange={(v) => void save({ force_key: v })} />
-            </Opt>
-            <Opt title={t("set.bypass")}>
-              <Tabs value={s.bypass_key} label={t("set.bypass")} items={KEYS} onChange={(v) => void save({ bypass_key: v })} />
-            </Opt>
-            <Opt title={t("set.minSize")}>
-              <span className="in short num-in">
-                <input type="number" min={0} aria-label={t("set.minSize")} defaultValue={s.catch_min_kb} onBlur={(e) => void save({ catch_min_kb: num(e.target.value, 0, 10_000_000) })} />
-              </span>
-            </Opt>
-            <div className="opt col-opt">
-              <label className="fld wide-fld">
-                <span>{t("set.catchExts")}</span>
-                <span className="in">
-                  <input defaultValue={s.catch_exts.join(" ")} onBlur={(e) => void save({ catch_exts: e.target.value.split(/\s+/).filter(Boolean).map((x) => x.replace(/^\./, "").toLowerCase()) })} />
-                </span>
-              </label>
-              <label className="fld wide-fld">
-                <span>{t("set.skip")}</span>
-                <span className="in">
-                  <textarea rows={3} defaultValue={s.catch_skip.join("\n")} onBlur={(e) => void save({ catch_skip: e.target.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean) })} />
-                </span>
-              </label>
-            </div>
-          </Sec>}
-          {cur[0] === "update" && <Sec id="update" title={t("set.update")}>
-            {tick?.store_build ? (
-              <Opt title={t("set.store")}>
-                <span />
+        {page === "general" && (
+          <>
+            <Sec id="general" title={t("set.general")}>
+              <Opt title={t("set.lang")} sub={t("set.langS")}>
+                <Tabs value={s.lang} label={t("set.lang")} items={[["km", "ខ្មែរ"], ["en", "English"]]} onChange={(v) => void save({ lang: v })} />
               </Opt>
-            ) : (
-              <>
+              <Opt title={t("set.theme")} sub={t("set.themeS")}>
+                <Tabs value={s.theme} label={t("set.theme")} items={[["system", t("set.tSys")], ["light", t("set.tLight")], ["dark", t("set.tDark")]]} onChange={(v) => void save({ theme: v })} />
+              </Opt>
+              <Opt title={t("set.startup")} sub={t("set.startupS")}>
+                <Toggle on={s.autostart} label={t("set.startup")} onChange={(v) => void save({ autostart: v })} />
+              </Opt>
+              {tick?.store_build ? (
+                <Opt title={t("set.store")}>
+                  <span />
+                </Opt>
+              ) : (
                 <Opt title={t("set.updMode")} sub={t("set.updModeS")}>
                   <Tabs value={s.update_mode} label={t("set.updMode")} items={[["auto", t("set.updAuto")], ["notify", t("set.updNotify")], ["off", t("set.updOff")]]} onChange={(v) => void save({ update_mode: v })} />
                 </Opt>
-                <Opt title={t("set.channel")}>
-                  <Tabs value={s.update_channel} label={t("set.channel")} items={[["stable", t("set.stable")], ["beta", t("set.beta")]]} onChange={(v) => void save({ update_channel: v })} />
-                </Opt>
-                <Opt title={t("set.checkNow")} sub={tick?.update.error ? t("banner.updFailed") : t(`set.upd.${tick?.update.state ?? "idle"}`, { v: tick?.update.version ?? "", defaultValue: "" })}>
-                  <button type="button" className="fx btn btn-s" onClick={() => void api.updateCheck()}>
-                    <Icon n="arrow-clockwise" />
-                    {t("set.checkNow")}
-                  </button>
-                </Opt>
-              </>
-            )}
-          </Sec>}
-          {cur[0] === "privacy" && <Sec id="privacy" title={t("set.privacy")}>
-            <div className="opt">
-              <p className="t why">{t("set.privacyText")}</p>
-            </div>
-            <Opt title={t("set.clipboard")} sub={t("set.clipboardS")}>
-              <Toggle on={s.clipboard} label={t("set.clipboard")} onChange={(v) => void save({ clipboard: v })} />
-            </Opt>
-            <Opt title={t("set.privacyLink")}>
-              <button type="button" className="fx btn btn-s" onClick={() => void api.openLink("privacy")}>
-                <Icon n="link" />
-                {t("set.privacyLink")}
-              </button>
-            </Opt>
-          </Sec>}
-          {cur[0] === "about" && <Sec id="about" title={t("set.about")}>
+              )}
+              <Opt title={t("set.silent")} sub={t("set.silentS")}>
+                <Toggle on={s.silent} label={t("set.silent")} onChange={(v) => void save({ silent: v })} />
+              </Opt>
+            </Sec>
+            <Sec id="sounds" title={t("set.sounds")} sub>
+              <SoundRows />
+            </Sec>
+          </>
+        )}
+        {page === "downloads" && (
+          <>
+            <Sec id="downloads" title={t("set.downloads")}>
+              <Opt title={t("set.folder")} sub={s.download_dir}>
+                <button
+                  type="button"
+                  className="fx btn btn-s"
+                  onClick={async () => {
+                    const p = await api.pickDownloadDir();
+                    if (p) useStore.setState({ settings: { ...s, download_dir: p } });
+                  }}
+                >
+                  <Icon n="folder-open" />
+                  {t("set.change")}
+                </button>
+              </Opt>
+              <Opt title={t("set.conns")} sub={t("set.connsS")}>
+                <NumIn label={t("set.conns")} value={s.max_conns} lo={1} hi={32} onSave={(v) => void save({ max_conns: v })} />
+              </Opt>
+              <Opt title={t("set.limit")} sub={t("set.limitS")}>
+                <NumIn label={t("set.limit")} value={s.limit_kbps || 512} lo={1} hi={10_000_000} unit={t("set.kbps")} onSave={(v) => void save({ limit_kbps: v })} />
+                <Toggle on={s.limit_on} label={t("set.limit")} onChange={(v) => void save({ limit_on: v, limit_kbps: s.limit_kbps || 512 })} />
+              </Opt>
+              <Opt title={t("set.showProgress")} sub={t("set.showProgressS")}>
+                <Toggle on={s.show_progress ?? true} label={t("set.showProgress")} onChange={(v) => v2({ show_progress: v })} />
+              </Opt>
+              <Opt title={t("set.showDone")} sub={t("set.showDoneS")}>
+                <Toggle on={s.show_done ?? true} label={t("set.showDone")} onChange={(v) => v2({ show_done: v })} />
+              </Opt>
+              <Opt title={t("set.queues")} sub={t("set.queuesS")}>
+                <button type="button" className="fx btn btn-s" onClick={() => go("queues")}>
+                  <Icon n="queue" />
+                  {t("set.open")}
+                </button>
+              </Opt>
+            </Sec>
+            <Sec id="cats" title={t("set.cats")} sub>
+              {/* one grid: the column names sit once on top, every category is one aligned row */}
+              <div className="cat-grid" role="table" aria-label={t("set.cats")}>
+                <div className="cat-h" role="row">
+                  <span role="columnheader">{t("info.cat")}</span>
+                  <span role="columnheader">{t("set.exts")}</span>
+                  <span role="columnheader">{t("set.sites")}</span>
+                  <span role="columnheader">{t("d.folder")}</span>
+                </div>
+                {s.categories.map((c, i) => {
+                  const nm = lang === "en" ? c.name_en : c.name_km;
+                  const put = (k: "exts" | "sites", v: string) => void save({ categories: s.categories.map((x, j) => (j === i ? { ...x, [k]: v.split(/\s+/).filter(Boolean) } : x)) });
+                  return (
+                    <div className="cat-r" role="row" key={c.id}>
+                      <b role="cell" className="clip1">{nm}</b>
+                      <span role="cell" className="in">
+                        <input aria-label={nm + " · " + t("set.exts")} defaultValue={c.exts.join(" ")} onBlur={(e) => put("exts", e.target.value)} />
+                      </span>
+                      <span role="cell" className="in">
+                        <input aria-label={nm + " · " + t("set.sites")} defaultValue={(c.sites ?? []).join(" ")} onBlur={(e) => put("sites", e.target.value)} />
+                      </span>
+                      <span role="cell" className="cat-dir">
+                        <button type="button" className="fx btn btn-s" aria-label={(c.dir ? fileName(c.dir) : t("set.catDir")) + " · " + nm} data-tip={c.dir || t("set.catDir")} onClick={() => void rememberDir(c.id, false)}>
+                          <Icon n="folder-open" />
+                          <span className="clip1">{c.dir ? fileName(c.dir) : t("set.catDir")}</span>
+                        </button>
+                        {c.dir && (
+                          <button type="button" className="fx mini" aria-label={t("info.forget") + " · " + nm} data-tip={t("info.forget")} onClick={() => void rememberDir(c.id, true)}>
+                            <Icon n="x" />
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </Sec>
+            <Adv>
+              <Opt title={t("set.total")} sub={t("set.totalS")}>
+                <NumIn label={t("set.total")} value={s.total_conns} lo={1} hi={256} onSave={(v) => void save({ total_conns: v })} />
+              </Opt>
+              <Opt title={t("set.sidecar")} sub={t("set.sidecarS")}>
+                <Toggle on={s.hash_sidecar} label={t("set.sidecar")} onChange={(v) => void save({ hash_sidecar: v })} />
+              </Opt>
+              <ScanRow />
+            </Adv>
+          </>
+        )}
+        {page === "queues" && <QueuesSection />}
+        {page === "browsers" && (
+          <>
+            <Sec id="browsers" title={t("set.browsers")}>
+              <Opt title={t("set.catch")} sub={t("set.catchS")}>
+                <Toggle on={s.catch_enabled} label={t("set.catch")} onChange={(v) => void save({ catch_enabled: v })} />
+              </Opt>
+              <BrowserRows list={list} />
+              <Opt title={t("set.info")} sub={t("set.infoS")}>
+                <Toggle on={s.show_info} label={t("set.info")} onChange={(v) => void save({ show_info: v })} />
+              </Opt>
+              <Opt title={t("set.force")}>
+                <Tabs value={s.force_key} label={t("set.force")} items={KEYS} onChange={(v) => void save({ force_key: v })} />
+              </Opt>
+              <Opt title={t("set.video")} sub={t("set.videoS")}>
+                <Toggle on={s.video_button} label={t("set.video")} onChange={(v) => void save({ video_button: v })} />
+              </Opt>
+              {comp && !compOk && (
+                <div className="opt col-opt">
+                  <Components onDone={loadComp} />
+                </div>
+              )}
+              <Opt title={t("set.clipboard")} sub={t("set.clipboardS")}>
+                <Toggle on={s.clipboard} label={t("set.clipboard")} onChange={(v) => void save({ clipboard: v })} />
+              </Opt>
+            </Sec>
+            <Sec id="catch" title={t("set.catchWhat")} sub>
+              <Opt title={t("set.minSize")}>
+                <NumIn label={t("set.minSize")} value={s.catch_min_kb} lo={0} hi={10_000_000} onSave={(v) => void save({ catch_min_kb: v })} />
+              </Opt>
+              <div className="opt col-opt">
+                <label className="fld wide-fld">
+                  <span>{t("set.catchExts")}</span>
+                  <span className="in">
+                    <input defaultValue={s.catch_exts.join(" ")} onBlur={(e) => void save({ catch_exts: e.target.value.split(/\s+/).filter(Boolean).map((x) => x.replace(/^\./, "").toLowerCase()) })} />
+                  </span>
+                </label>
+                <label className="fld wide-fld">
+                  <span>{t("set.skip")}</span>
+                  <span className="in">
+                    <textarea rows={3} defaultValue={s.catch_skip.join("\n")} onBlur={(e) => void save({ catch_skip: e.target.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean) })} />
+                  </span>
+                </label>
+              </div>
+            </Sec>
+            <Adv>
+              <Opt title={t("set.bypass")}>
+                <Tabs value={s.bypass_key} label={t("set.bypass")} items={KEYS} onChange={(v) => void save({ bypass_key: v })} />
+              </Opt>
+              {compRow("yt-dlp", comp?.ytdlp)}
+              {compRow("FFmpeg", comp?.ffmpeg)}
+              {compOk && (
+                <div className="opt col-opt">
+                  <p className="meta flush">{t("vid.notice")}</p>
+                </div>
+              )}
+            </Adv>
+          </>
+        )}
+        {page === "network" && (
+          <>
+            <ProxySection />
+            <LoginsSection />
+            <Adv>
+              <NetAdvanced />
+            </Adv>
+          </>
+        )}
+        {page === "about" && (
+          <Sec id="about" title={t("set.about")}>
             <div className="opt">
               <img className="logo" src="/gdm-icon-256.png" alt="" width={44} height={44} />
               <div className="t">
@@ -297,10 +370,29 @@ export function SettingsView() {
                 <small>{t("set.attribution")}</small>
               </div>
             </div>
+            {!tick?.store_build && (
+              <>
+                <Opt title={t("set.checkNow")} sub={tick?.update.error ? t("banner.updFailed") : t(`set.upd.${tick?.update.state ?? "idle"}`, { v: tick?.update.version ?? "", defaultValue: "" })}>
+                  <button type="button" className="fx btn btn-s" onClick={() => void api.updateCheck()}>
+                    <Icon n="arrow-clockwise" />
+                    {t("set.checkNow")}
+                  </button>
+                </Opt>
+                <Opt title={t("set.channel")}>
+                  <Tabs value={s.update_channel} label={t("set.channel")} items={[["stable", t("set.stable")], ["beta", t("set.beta")]]} onChange={(v) => void save({ update_channel: v })} />
+                </Opt>
+              </>
+            )}
             <Opt title={t("set.license")}>
               <button type="button" className="fx btn btn-s" onClick={() => void api.openLink("license")}>
                 <Icon n="link" />
                 {t("set.readLicense")}
+              </button>
+            </Opt>
+            <Opt title={t("set.privacyLink")} sub={t("set.privacyText")}>
+              <button type="button" className="fx btn btn-s" onClick={() => void api.openLink("privacy")}>
+                <Icon n="link" />
+                {t("set.privacyLink")}
               </button>
             </Opt>
             <Opt title={t("set.github")}>
@@ -328,7 +420,8 @@ export function SettingsView() {
               </div>
               {KHQR && <img src={KHQR} alt="KHQR" width={240} height={339} />}
             </div>
-          </Sec>}
+          </Sec>
+        )}
       </div>
     </Modal>
   );
@@ -346,7 +439,7 @@ export function NumIn({ label, value, lo, hi, unit, onSave }: { label: string; v
   );
 }
 
-function ConnectionSection() {
+function NetAdvanced() {
   const { t } = useTranslation();
   const s = useStore((x) => x.settings)!;
   const save = useStore((x) => x.saveSettings);
@@ -369,14 +462,7 @@ function ConnectionSection() {
     setHost("");
   };
   return (
-    <Sec id="connection" title={t("set.connection")}>
-      <Opt title={t("set.limit")} sub={t("set.limitS")}>
-        <NumIn label={t("set.limit")} value={s.limit_kbps || 512} lo={1} hi={10_000_000} unit={t("set.kbps")} onSave={(v) => void save({ limit_kbps: v })} />
-        <Toggle on={s.limit_on} label={t("set.limit")} onChange={(v) => void save({ limit_on: v, limit_kbps: s.limit_kbps || 512 })} />
-      </Opt>
-      <Opt title={t("set.total")} sub={t("set.totalS")}>
-        <NumIn label={t("set.total")} value={s.total_conns} lo={1} hi={256} onSave={(v) => void save({ total_conns: v })} />
-      </Opt>
+    <>
       <div className="opt col-opt">
         <div className="t">
           <b>{t("set.hosts")}</b>
@@ -458,7 +544,7 @@ function ConnectionSection() {
         <NumIn label={t("set.quota") + " MB"} value={s.quota_mb} lo={0} hi={100_000_000} unit="MB" onSave={(v) => void save({ quota_mb: v })} />
         <NumIn label={t("set.hours")} value={s.quota_hours} lo={1} hi={720} unit={t("set.hours")} onSave={(v) => void save({ quota_hours: v })} />
       </Opt>
-    </Sec>
+    </>
   );
 }
 
@@ -618,7 +704,7 @@ function LoginsSection() {
     }
   };
   return (
-    <Sec id="logins" title={t("set.logins")}>
+    <Sec id="logins" title={t("set.logins")} sub>
       <div className="opt col-opt">
         {list.length === 0 && <p className="meta">{t("lg.empty")}</p>}
         {list.map((l) => (
@@ -674,14 +760,21 @@ function LoginsSection() {
 
 const SYS = ["SystemAsterisk", "SystemExclamation", "SystemNotification"];
 
-function SoundsSection() {
+const SND_ON: Record<SoundEvent, string> = { complete: "system:SystemAsterisk", failed: "system:SystemExclamation", queue: "system:SystemNotification" };
+
+/** one switch for all sounds; the per-event pick shows only while sounds are on */
+function SoundRows() {
   const { t } = useTranslation();
   const s = useStore((x) => x.settings)!;
   const save = useStore((x) => x.saveSettings);
   const events: SoundEvent[] = ["complete", "failed", "queue"];
+  const on = events.some((ev) => s.sounds[ev]);
   return (
-    <Sec id="sounds" title={t("set.sounds")}>
-      {events.map((ev) => {
+    <>
+      <Opt title={t("set.soundsOn")} sub={t("set.soundsOnS")}>
+        <Toggle on={on} label={t("set.soundsOn")} onChange={(v) => void save({ sounds: v ? SND_ON : { complete: "", failed: "", queue: "" } })} />
+      </Opt>
+      {on && events.map((ev) => {
         const v = s.sounds[ev] ?? "";
         const custom = v && !v.startsWith("system:");
         return (
@@ -704,38 +797,7 @@ function SoundsSection() {
           </Opt>
         );
       })}
-    </Sec>
-  );
-}
-
-function VideoSection() {
-  const { t } = useTranslation();
-  const s = useStore((x) => x.settings)!;
-  const save = useStore((x) => x.saveSettings);
-  const [st, setSt] = useState<{ ytdlp: boolean; ffmpeg: boolean } | null>(null);
-  const load = () => void api.componentsState().then(setSt);
-  useEffect(load, []);
-  const row = (name: string, ok: boolean | undefined) => (
-    <Opt title={name}>
-      {ok ? (
-        <span className="ok">
-          <Icon n="check-circle" fill />
-          {t("vid.ok")}
-        </span>
-      ) : (
-        <span className="meta">{t("vid.missing")}</span>
-      )}
-    </Opt>
-  );
-  return (
-    <Sec id="video" title={t("set.videoSec")}>
-      {row("yt-dlp", st?.ytdlp)}
-      {row("FFmpeg", st?.ffmpeg)}
-      <Opt title={t("set.video")} sub={t("set.videoS")}>
-        <Toggle on={s.video_button} label={t("set.video")} onChange={(v) => void save({ video_button: v })} />
-      </Opt>
-      <div className="opt col-opt">{st && st.ytdlp && st.ffmpeg ? <p className="meta flush">{t("vid.notice")}</p> : <Components onDone={load} />}</div>
-    </Sec>
+    </>
   );
 }
 
