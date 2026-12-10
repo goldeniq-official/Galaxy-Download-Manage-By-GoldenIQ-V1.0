@@ -190,6 +190,29 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     assert!(r.row.state == "complete" || r.row.state == "unprotected");
     eprintln!("HLS result: {name} ({} bytes)", r.row.size.unwrap_or(0));
 
+    // 1b. the saved address expired (403): yt-dlp reads the row's page again and the same format id gets its
+    //     new address; a format that is gone ends in "media-expired" (the parts stay until the row is removed)
+    let expire = |id: &str, format: Option<&str>| {
+        let parts = gdm_app::media::parts_of(&a.engine, id).unwrap();
+        let mut m: serde_json::Value = serde_json::from_slice(&std::fs::read(parts.join("job.json")).unwrap()).unwrap();
+        m["parts"][0]["src"] = serde_json::json!({"kind": "segs", "segs": [{"url": fx.url("/status?code=403"), "key": null}]});
+        if let Some(f) = format {
+            m["parts"][0]["format"] = f.into();
+        }
+        std::fs::write(parts.join("job.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        parts
+    };
+    let id = a.media_add(&pending, &c).unwrap();
+    let parts = expire(&id, None);
+    a.media_run(&id, &parts, None, Default::default()).await.unwrap();
+    let j = a.engine.job(&id).unwrap();
+    assert!(j.state == "complete" || j.state == "unprotected", "refreshed address: {j:?}");
+    let id = a.media_add(&pending, &c).unwrap();
+    let parts = expire(&id, Some("gone"));
+    assert_eq!(a.media_run(&id, &parts, None, Default::default()).await.unwrap_err(), gdm_core::Fail::Io("media-expired".into()));
+    assert!(parts.join("job.json").is_file());
+    a.remove(&id, false).await.unwrap();
+
     // 2. separate video + audio streams (M-06): engine downloads both, ffmpeg muxes, ffprobe checks
     let json = format!(
         r#"{{"title":"Pair test","formats":[

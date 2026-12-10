@@ -70,6 +70,19 @@ pub fn resume_at(saved: Option<(usize, u64)>, file_len: u64) -> (usize, u64) {
     }
 }
 
+/// A ranged part's record: the indexes of the finished ranges, space separated (anything else is ignored).
+pub fn parse_units(text: &str, units: usize) -> std::collections::BTreeSet<usize> {
+    text.split_whitespace().filter_map(|t| t.parse().ok()).filter(|&i| i < units).collect()
+}
+
+/// A signed address whose `expire=` / `Expires=` (unix seconds, YouTube / CloudFront style) is past or within a
+/// minute.
+pub fn url_expired(u: &str, now: i64) -> bool {
+    let Ok(u) = url::Url::parse(u) else { return false };
+    let t = u.query_pairs().find(|(k, _)| k.eq_ignore_ascii_case("expire") || k.eq_ignore_ascii_case("expires"));
+    t.and_then(|(_, v)| v.parse::<i64>().ok()).is_some_and(|t| t <= now + 60)
+}
+
 /// yt-dlp's own words for "my extractor no longer matches the site" (a newer yt-dlp usually fixes it).
 pub fn ytdlp_outdated(err: &str) -> bool {
     let e = err.to_ascii_lowercase();
@@ -92,6 +105,19 @@ mod tests {
         assert_eq!(resume_at(Some((3, 300)), 300), (3, 300));
         assert_eq!(resume_at(Some((3, 300)), 450), (3, 300), "half a unit past the record is cut off");
         assert_eq!(resume_at(Some((3, 300)), 200), (0, 0), "record ahead of the file: start over");
+        let s = parse_units("3 0 x 7 99 3", 10);
+        assert_eq!(s.into_iter().collect::<Vec<_>>(), [0, 3, 7], "unknown or out-of-range indexes are ignored");
+        assert!(parse_units("", 4).is_empty());
+    }
+
+    #[test]
+    fn signed_address_expiry() {
+        let now = 1_800_000_000;
+        assert!(url_expired("https://r1.googlevideo.com/videoplayback?expire=1799999000&ei=x", now));
+        assert!(url_expired("https://cdn/x.mp4?Expires=1800000030", now), "within a minute counts as expired");
+        assert!(!url_expired("https://r1.googlevideo.com/videoplayback?expire=1800021600", now));
+        assert!(!url_expired("https://cdn/x.mp4", now));
+        assert!(!url_expired("https://cdn/x.mp4?expire=soon", now));
     }
 
     #[test]
