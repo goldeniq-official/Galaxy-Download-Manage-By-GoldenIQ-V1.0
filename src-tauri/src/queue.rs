@@ -117,6 +117,7 @@ fn needs_user(code: Option<&str>) -> bool {
                 | "SizeChanged"
                 | "SizeExceeded"
                 | "DiskFull"
+                | "Fat32TooBig"
                 | "Auth"
                 | "Gone"
                 | "Blocked"

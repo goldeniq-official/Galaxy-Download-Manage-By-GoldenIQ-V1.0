@@ -53,7 +53,12 @@ pub enum Msg {
     /// popup: recent downloads
     Status {},
     /// popup "download a video from this page" (D5, opt-in per site): GDM asks in its own window (D10)
-    Video { page: String },
+    /// cookie: that page's own cookie, from the user's click on its video button (yt-dlp, that host only)
+    Video {
+        page: String,
+        #[serde(default)]
+        cookie: Option<String>,
+    },
     /// gdm.exe command line (I-02). Never accepted from a browser: `parse` (the bridge's decoder) refuses it,
     /// and the pipe server accepts it only from a client process whose image is gdm.exe itself.
     Cli {
@@ -109,7 +114,7 @@ impl Msg {
                     && ua.as_deref().is_none_or(|s| short(s, MAX_UA))
             }
             Msg::Status {} => true,
-            Msg::Video { page } => http_url(page),
+            Msg::Video { page, cookie } => http_url(page) && cookie.as_ref().is_none_or(|c| c.len() <= 16 * 1024),
             Msg::Cli { cmd, url, dir, name, .. } => {
                 matches!(cmd.as_str(), "d" | "s" | "list")
                     && (cmd != "d" || url.as_deref().is_some_and(http_url))

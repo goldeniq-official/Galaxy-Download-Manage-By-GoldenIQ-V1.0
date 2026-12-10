@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: RPL-1.5
 //! Video (F07, ADR-4/ADR-6, D10). Paste a page address => yt-dlp runs extract-only (`-J`) through GDM's policy
-//! relay with no cookie or credential (M-08) => the quality popup => GDM's own engine downloads the chosen
+//! relay with no credential (M-08); the only cookie it ever gets is the one the browser extension sent with the
+//! user's own click on that page's video button, for that page's host, in a temp file deleted after the run
+//! (v2: members-only and age-checked videos) => the quality popup => GDM's own engine downloads the chosen
 //! streams (http) or GDM's HLS reader fetches the segments => ffmpeg muxes the LOCAL files only
 //! (`-protocol_whitelist file,pipe`) => ffprobe confirms video + audio (M-06) => the final name goes through the
 //! media extension allowlist (M-02) and the sanitizer, then Mark-of-the-Web and the antivirus (N-05).
@@ -25,6 +27,26 @@ pub struct Probe {
     pub token: String,
     pub title: String,
     pub choices: Vec<ChoiceView>,
+}
+
+/// page -> the cookie the extension sent with the video button click there (memory only, last 20, 30 min)
+static PAGE_COOKIES: std::sync::Mutex<Vec<(String, String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+const PAGE_COOKIE_TTL: Duration = Duration::from_secs(30 * 60);
+
+pub fn remember_cookie(page: &str, cookie: Option<String>) {
+    let mut v = lock(&PAGE_COOKIES);
+    v.retain(|(p, _, at)| p != page && at.elapsed() < PAGE_COOKIE_TTL);
+    if let Some(c) = cookie.filter(|c| !c.is_empty()) {
+        v.push((page.to_string(), c, std::time::Instant::now()));
+        let n = v.len();
+        if n > 20 {
+            v.drain(..n - 20);
+        }
+    }
+}
+
+fn page_cookie(page: &str) -> Option<String> {
+    lock(&PAGE_COOKIES).iter().rev().find(|(p, _, at)| p == page && at.elapsed() < PAGE_COOKIE_TTL).map(|(_, c, _)| c.clone())
 }
 
 /// requests/tunnels the last yt-dlp run's relay passed on (E2E evidence for ADR-6)
@@ -125,9 +147,21 @@ impl App {
         }
         let host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from)).ok_or("bad-url")?;
         let (relay, _policy, proxy) = self.ytdlp_relay(&host).await?;
-        let args = gdm_media::ytdlp_args(page, &proxy)?;
         let work = work_dir(&self.data)?;
-        let out = run_component(&self.data, &crate::components::exe("yt-dlp"), &args, &work, gdm_media::MAX_JSON, Duration::from_secs(120)).await;
+        let cookies = match page_cookie(page).map(|c| gdm_media::CookieFile::create(&work, page, &c)).transpose() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&work);
+                return Err(e);
+            }
+        };
+        let out = match gdm_media::ytdlp_args_with(page, &proxy, cookies.as_ref()) {
+            Ok(args) => {
+                run_component(&self.data, &crate::components::exe("yt-dlp"), &args, &work, gdm_media::MAX_JSON, Duration::from_secs(120)).await
+            }
+            Err(e) => Err(e),
+        };
+        drop(cookies);
         let _ = std::fs::remove_dir_all(&work);
         LAST_RELAY_SERVED.store(relay.served.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
         drop(relay);
@@ -196,7 +230,7 @@ impl App {
                 } else if f.protocol == "http_dash_segments" {
                     // DASH: yt-dlp read the .mpd; GDM fetches init + segments itself, like HLS
                     let client = Self::media_client(&p.page)?;
-                    Self::fetch_segments(&client, f.fragments.iter().cloned(), &path).await?;
+                    Self::fetch_segments(&client, f.fragments.iter().cloned().map(|u| (u, None)), &path).await?;
                 } else {
                     self.stream_fetch(&f.url, &parts, &format!("{tag}.{ext}"), &p.page).await?;
                 }
@@ -242,8 +276,8 @@ impl App {
         }
     }
 
-    /// HLS (unencrypted) fetched by GDM itself: playlist + segments through the engine's network policy;
-    /// M-03 limits in the parser; encrypted => unsupported in v1.0; DRM => refused
+    /// HLS fetched by GDM itself: playlist + segments through the engine's network policy; M-03 limits in the
+    /// parser; clear-key AES-128 decrypted in memory (the key is never written or logged); DRM => refused
     /// the client for playlists and segments: GDM's network policy (W-02), the page's own host may be on the LAN
     fn media_client(page: &str) -> Result<gdm_core::reqwest::Client, String> {
         let host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
@@ -252,31 +286,84 @@ impl App {
 
     /// init + segments, in order, into one file (HLS and DASH); M-03/E-03 bounds per segment and in total, and
     /// never into the 1 GB free-space reserve
-    async fn fetch_segments(client: &gdm_core::reqwest::Client, urls: impl Iterator<Item = url::Url>, out: &Path) -> Result<(), String> {
+    async fn fetch_segments(
+        client: &gdm_core::reqwest::Client,
+        segs: impl Iterator<Item = (url::Url, Option<gdm_media::SegKey>)>,
+        out: &Path,
+    ) -> Result<(), String> {
         use tokio::io::AsyncWriteExt;
         const MAX_SEGMENT: u64 = 256 << 20;
         let dir = out.parent().unwrap_or(Path::new("."));
         let total_cap = (20u64 << 30).min(gdm_core::fsx::free_space(dir).saturating_sub(gdm_core::seg::RESERVE));
         let mut total = 0u64;
+        let mut keys: std::collections::HashMap<url::Url, Vec<u8>> = std::collections::HashMap::new();
         let mut f = tokio::fs::File::create(out).await.map_err(|e| e.to_string())?;
-        for s in urls {
+        let fail = |e: String| async move {
+            let _ = tokio::fs::remove_file(out).await;
+            Err::<(), String>(e)
+        };
+        for (s, key) in segs {
+            if let Some(k) = &key {
+                if !keys.contains_key(&k.uri) {
+                    match Self::fetch_key(client, &k.uri).await {
+                        Ok(v) => keys.insert(k.uri.clone(), v),
+                        Err(e) => {
+                            drop(f);
+                            return fail(e).await;
+                        }
+                    };
+                }
+            }
             let mut r = client.get(s).send().await.map_err(|e| e.to_string())?;
             if !r.status().is_success() {
                 return Err(format!("segment http {}", r.status()));
             }
             let mut seg = 0u64;
+            let mut held = Vec::new();
             while let Some(ch) = r.chunk().await.map_err(|e| e.to_string())? {
                 seg += ch.len() as u64;
                 total += ch.len() as u64;
                 if seg > MAX_SEGMENT || total > total_cap {
                     drop(f);
-                    let _ = tokio::fs::remove_file(out).await;
-                    return Err("too-large".into());
+                    return fail("too-large".into()).await;
                 }
-                f.write_all(&ch).await.map_err(|e| e.to_string())?;
+                if key.is_some() {
+                    held.extend_from_slice(&ch);
+                } else {
+                    f.write_all(&ch).await.map_err(|e| e.to_string())?;
+                }
+            }
+            if let Some(k) = &key {
+                let clear = match gdm_media::decrypt_segment(&keys[&k.uri], &k.iv, &held) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        drop(f);
+                        return fail(e).await;
+                    }
+                };
+                f.write_all(&clear).await.map_err(|e| e.to_string())?;
             }
         }
         f.sync_all().await.map_err(|e| e.to_string())
+    }
+
+    /// an AES-128 key: exactly 16 bytes, through the same client and policy as the playlist
+    async fn fetch_key(client: &gdm_core::reqwest::Client, uri: &url::Url) -> Result<Vec<u8>, String> {
+        let mut r = client.get(uri.clone()).send().await.map_err(|e| e.to_string())?;
+        if !r.status().is_success() {
+            return Err(format!("key http {}", r.status()));
+        }
+        let mut k = Vec::with_capacity(16);
+        while let Some(ch) = r.chunk().await.map_err(|e| e.to_string())? {
+            if k.len() + ch.len() > 16 {
+                return Err("bad-key".into());
+            }
+            k.extend_from_slice(&ch);
+        }
+        if k.len() != 16 {
+            return Err("bad-key".into());
+        }
+        Ok(k)
     }
 
     async fn hls_fetch(&self, url: &str, out: &Path, page: &str) -> Result<(), String> {
@@ -304,14 +391,12 @@ impl App {
                 gdm_media::Playlist::Master { variants } => {
                     u = variants.iter().max_by_key(|v| v.bandwidth.unwrap_or(0)).map(|v| v.uri.clone()).ok_or("no-variant")?;
                 }
-                gdm_media::Playlist::Media { segments, init, endlist, encrypted, .. } => {
-                    if encrypted.is_some() {
-                        return Err("encrypted-hls".into());
-                    }
+                gdm_media::Playlist::Media { segments, init, endlist, keys, init_key, .. } => {
                     if !endlist {
                         return Err("live".into());
                     }
-                    return Self::fetch_segments(&client, init.into_iter().chain(segments), out).await;
+                    let segs = segments.into_iter().zip(keys.into_iter().chain(std::iter::repeat(None)));
+                    return Self::fetch_segments(&client, init.map(|i| (i, init_key)).into_iter().chain(segs), out).await;
                 }
             }
         }

@@ -431,7 +431,14 @@ chrome.runtime.onMessage.addListener((m, sender) => {
     badge(sender.tab.id);
   }
   if (m?.t === "video" && typeof m.page === "string" && /^https?:/i.test(m.page) && m.page.length <= 8192 && !onYouTube(m.page)) {
-    void send({ t: "video", page: m.page }); // GDM opens its own quality flow (yt-dlp in the app, D10)
+    // GDM opens its own quality flow (yt-dlp in the app, D10); the page's own cookie lets members-only and
+    // age-checked videos work. A GDM older than v2 refuses the field, so it gets the message without it
+    const page = m.page as string;
+    void (async () => {
+      const cookie = await cookieFor(page, (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
+      const r = await send({ t: "video", page, ...(cookie ? { cookie } : {}) });
+      if (r?.error === "rejected" && cookie) await send({ t: "video", page });
+    })();
   }
 });
 
