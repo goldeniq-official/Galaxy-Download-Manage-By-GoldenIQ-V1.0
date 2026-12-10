@@ -350,6 +350,7 @@ pub struct LiveView {
     pub speed: f64,
     pub conns: usize,
     pub segs: Vec<[u64; 3]>,
+    pub resumable: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -635,6 +636,7 @@ impl App {
                     speed: c.speed,
                     conns: c.live.conns.load(Ordering::Relaxed),
                     segs: lock(&c.live.segs).clone(),
+                    resumable: c.live.ranged.load(Ordering::Relaxed),
                 }
             })
             .collect()
@@ -894,6 +896,10 @@ impl App {
         if let Some(c) = lock(&self.runs).get(id) {
             c.job_limit.set_rate(kbps * 1024);
         }
+    }
+
+    pub fn job_limit(&self, id: &str) -> u64 {
+        lock(&self.runs).get(id).map_or(0, |c| c.job_limit.rate() / 1024)
     }
 
     pub async fn remove(self: &Arc<Self>, id: &str, delete_file: bool) -> Result<(), String> {

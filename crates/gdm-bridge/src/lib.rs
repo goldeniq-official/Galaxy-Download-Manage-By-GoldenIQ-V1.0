@@ -20,6 +20,7 @@ pub const DEV_ID: &str = "khgpllebdmknoollimkfkggepiembabi"; // unpacked build (
 pub const CWS_ID: &str = ""; // Chrome Web Store (also Brave, Vivaldi, Opera with its Chrome add-on)
 pub const EDGE_ID: &str = ""; // Edge Add-ons
 pub const FIREFOX_IDS: &[&str] = &["gdm@goldeniq.dev"]; // fixed in the manifest, AMO keeps it
+pub const AMO_LISTED: bool = false; // true once the Firefox add-on is published on AMO
 
 pub mod browsers;
 

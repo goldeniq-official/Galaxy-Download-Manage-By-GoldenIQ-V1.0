@@ -2,9 +2,10 @@
 // The small download window (docs/v2/contract.md §1, design/mockups/v2 a/b/c): one window per download, three views.
 // A = a browser capture waits for Download / Later / Cancel; B = progress; C = complete. The window learns its job
 // from popup_job (the slot can be reused for another job, so it asks again whenever it is shown).
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { api, type Detail, type Row } from "./api";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { api, errText, inTauri, type Detail, type Row } from "./api";
 import { useStore } from "./store";
 import { bytes, dur, eta, host, isActive, isDone, speed, view } from "./status";
 import { ftClass, ftIcon, Icon, TitleBar } from "./ui";
@@ -12,6 +13,29 @@ import { catName, readable } from "./App";
 import { QueueSelect } from "./Dialogs";
 
 type Ask = { text: string; yes: string; go: () => void } | null;
+
+/** each view has its own width; the height follows the content (Khmer lines are taller, More opens) */
+const WIDTH: Record<string, number> = { a: 520, b: 460, c: 460, gone: 460 };
+
+/** the window fits its view: no empty band, no scroll bar (a window taller than the screen scrolls instead).
+ *  Measured after every render and after each resize: a new width wraps the text again. */
+function useFit(k: string) {
+  useLayoutEffect(() => {
+    const fit = () => {
+      const pad = document.querySelector<HTMLElement>(".ppad");
+      const last = pad?.lastElementChild;
+      if (!pad || !last || !k) return;
+      const bottom = last.getBoundingClientRect().bottom - pad.getBoundingClientRect().top + pad.scrollTop + parseFloat(getComputedStyle(pad).paddingBottom);
+      const w = WIDTH[k];
+      const h = Math.min(Math.ceil(pad.offsetTop + bottom), screen.availHeight);
+      document.documentElement.dataset.fit = `${w}x${h}`;
+      if (inTauri && (w !== window.innerWidth || Math.abs(h - window.innerHeight) > 1)) void getCurrentWindow().setSize(new LogicalSize(w, h));
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  });
+}
 
 export default function Popup() {
   const { t } = useTranslation();
@@ -34,8 +58,9 @@ export default function Popup() {
     const l = id ? s.live[id] : undefined;
     return l && l.total ? Math.floor((l.done / l.total) * 100) : null;
   });
-  if (id === undefined || !ticked) return <div id="pop" className="pop" />;
-  const k = !row ? "gone" : pending ? "a" : isDone(row) ? "c" : "b";
+  const k = id === undefined || !ticked ? "" : !row ? "gone" : pending ? "a" : isDone(row) ? "c" : "b";
+  useFit(k);
+  if (!k) return <div id="pop" className="pop" />;
   const close = () => void api.popupClose();
   const title = k === "a" ? t("pop.titleA") : k === "c" ? t("pop.titleC") : k === "b" ? (pct != null ? `${pct}% · ` : "") + row!.name : t("app");
   document.title = title;
@@ -130,6 +155,8 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
   const [dir, setDir] = useState<string | null>(null);
   const [queue, setQueue] = useState("main");
   const [desc, setDesc] = useState(r.description ?? "");
+  // a small file can finish before Download is pressed: its name and folder can no longer change
+  const done = isDone(r);
   // C-03: Download takes Enter only after 400 ms (typing in the browser must not confirm it)
   const [armed, setArmed] = useState(false);
   useEffect(() => {
@@ -176,20 +203,24 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
             {saveTo}
           </span>
           {c && <span className="meta">{catName(i18n.language, c)}</span>}
-          <button type="button" className="fx btn btn-s sm" onClick={() => void api.pickJobDir(r.id).then((d) => d && setDir(d))}>
-            {t("pop.change")}
-          </button>
+          {!done && (
+            <button type="button" className="fx btn btn-s sm" onClick={() => void api.pickJobDir(r.id).then((d) => d && setDir(d))}>
+              {t("pop.change")}
+            </button>
+          )}
         </div>
       </div>
       <More label={t("pop.moreA")}>
         <span className="plab">{t("d.url")}</span>
         <div className="url">{readable(r.url)}</div>
-        <label className="fld">
-          <span>{t("info.name")}</span>
-          <span className="in">
-            <input value={name} onChange={(e) => setName(e.target.value)} />
-          </span>
-        </label>
+        {!done && (
+          <label className="fld">
+            <span>{t("info.name")}</span>
+            <span className="in">
+              <input value={name} onChange={(e) => setName(e.target.value)} />
+            </span>
+          </label>
+        )}
         <QueueSelect value={queue} onChange={setQueue} label={t("pop.queue")} />
         {l && <Conns id={r.id} n={l.conns} />}
         <label className="fld">
@@ -251,7 +282,6 @@ function ViewB({ r }: { r: Row }) {
   const segs = l?.segs ?? d?.segments ?? [];
   const running = isActive(r);
   const c = settings.categories.find((x) => x.id === r.category);
-  const resumable = l?.resumable ?? segs.length > 1;
   const limit = d?.limit_kbps ?? 0;
   const showDone = settings.show_done !== false;
   const cancel = () => setAsk({ text: t("pop.cancelAsk"), yes: t("pop.cancelYes"), go: () => void api.remove(r.id, false).finally(() => void api.popupClose()) });
@@ -301,7 +331,7 @@ function ViewB({ r }: { r: Row }) {
           {t("d.conns")} <b>{l?.conns ?? "·"}</b>
         </div>
         <div>
-          {t("pop.resume")} <b className={resumable ? "ok-t" : ""}>{resumable ? t("pop.yes") : t("pop.no")}</b>
+          {t("pop.resume")} <b className={l?.resumable ? "ok-t" : ""}>{!l ? "·" : l.resumable ? t("pop.yes") : t("pop.no")}</b>
         </div>
         <div>
           {t("pop.limit")} <b>{limit ? `${limit} KB/s` : settings.limit_on ? `${settings.limit_kbps} KB/s` : t("pop.none")}</b>
@@ -353,8 +383,14 @@ function ViewC({ r }: { r: Row }) {
   const size = r.size ?? r.done;
   const secs = r.finished_at ? r.finished_at - r.created_at : 0;
   const meta = secs > 0 ? t("pop.in", { size: bytes(size), t: dur(t, secs), v: speed(size / secs) }) : bytes(size);
-  const open = () => (r.dangerous ? setAsk({ text: t("pop.danger", { ext: r.ext }), yes: t("pop.openAnyway"), go: () => void api.open(r.id).finally(() => void api.popupClose()) }) : void api.open(r.id).finally(() => void api.popupClose()));
-  const folder = () => void api.folder(r.id).finally(() => void api.popupClose());
+  const close = () => void api.popupClose();
+  // a file moved or deleted since: say so on the same line and offer Remove from list, instead of closing silently
+  const run = (p: Promise<void>) =>
+    void p.then(close, (e) =>
+      errText(e) === "missing" ? setAsk({ text: t("toast.missing"), yes: t("act.remove"), go: () => void api.remove(r.id, false).finally(close) }) : setAsk({ text: errText(e), yes: t("d.close"), go: close }),
+    );
+  const open = () => (r.dangerous ? setAsk({ text: t("pop.danger", { ext: r.ext }), yes: t("pop.openAnyway"), go: () => run(api.open(r.id)) }) : run(api.open(r.id)));
+  const folder = () => run(api.folder(r.id));
   useKeys(() => (r.dangerous ? folder() : open()), () => (ask ? setAsk(null) : void api.popupClose()));
   const sha = r.sha256;
   return (

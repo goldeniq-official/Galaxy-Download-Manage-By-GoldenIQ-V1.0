@@ -193,7 +193,10 @@ function ImportDialog({ pv }: { pv: ImportPreview }) {
   return (
     <Modal label={t("imp.title")} onClose={close} wide>
       <h2>{t("imp.title")}</h2>
-      <p className="why">{t("imp.count", { n: pv.count })}</p>
+      <p className="why">
+        {t("imp.count", { n: pv.count })}
+        {pv.skipped > 0 && " " + t("imp.skipped", { n: pv.skipped })}
+      </p>
       <span className="lab">{t("imp.first", { n: Math.min(8, pv.sample.length) })}</span>
       <div className="batch imp" role="list">
         {pv.sample.slice(0, 8).map((it, i) => (
@@ -430,6 +433,35 @@ export function Components({ onDone, auto }: { onDone?: () => void; auto?: boole
   );
 }
 
+/** "Update video helper": sites change and an old yt-dlp stops finding their videos; [] back = already up to date */
+export function HelperUpdate({ onDone }: { onDone?: () => void }) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const go = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const got = await api.componentsInstall();
+      useStore.getState().notify(got.length ? "helperUpdated" : "helperCurrent", got.join(", "));
+      onDone?.();
+    } catch (e) {
+      setErr(errText(e));
+    }
+    setBusy(false);
+  };
+  if (busy) return <Spinner text={t("vid.installing")} />;
+  return (
+    <>
+      <button type="button" className="fx btn btn-s" onClick={() => void go()}>
+        <Icon n="arrow-clockwise" />
+        {t("set.helperUpdate")}
+      </button>
+      {err && <ErrLine msg={t("vid.installErr", { e: err })} />}
+    </>
+  );
+}
+
 function VideoDialog({ initial }: { initial?: string }) {
   const { t } = useTranslation();
   const [url, setUrl] = useState(initial ?? "");
@@ -469,7 +501,7 @@ function VideoDialog({ initial }: { initial?: string }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const known = ["drm", "live", "no-formats", "need-component", "bad-url"];
+  const known = ["drm", "live", "no-formats", "need-component", "bad-url", "ytdlp-outdated"];
   return (
     <Modal label={t("vid.title")} onClose={close} wide>
       <h2>{t("vid.title")}</h2>
@@ -490,6 +522,11 @@ function VideoDialog({ initial }: { initial?: string }) {
         <ErrLine msg={err && (known.includes(err) ? t(`vid.e.${err}`) : t("vid.err", { e: err }))} />
       )}
       {err === "need-component" && <Components auto onDone={() => void find()} />}
+      {err === "ytdlp-outdated" && (
+        <div className="row-btns tight">
+          <HelperUpdate onDone={() => void find()} />
+        </div>
+      )}
       {!pr && err !== "need-component" && (
         <div className="url lines grow">
           <div className="meta">{t("vid.hint")}</div>

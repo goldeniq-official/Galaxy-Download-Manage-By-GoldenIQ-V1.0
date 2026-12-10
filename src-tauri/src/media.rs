@@ -566,6 +566,7 @@ impl App {
         };
         let total = m.parts.iter().map(size).sum::<Option<u64>>();
         live.total.store(total.unwrap_or(0), Relaxed);
+        live.ranged.store(true, Relaxed); // job.json keeps finished ranges and segments: a pause resumes
         let conns = lock(&self.settings).max_conns;
         let mut base = 0;
         let saved = std::sync::Mutex::new(std::time::Instant::now());
