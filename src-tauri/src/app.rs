@@ -198,6 +198,10 @@ pub struct Settings {
     pub site_logins: Vec<crate::creds::SiteLogin>,
     /// sound per event (complete | failed | queue): "" = off, "system:<alias>" = built-in, else a WAV path
     pub sounds: HashMap<String, String>,
+    /// v2 small windows: after [Download] the capture window becomes the progress view (off: it closes)
+    pub show_progress: bool,
+    /// v2 small windows: the "Download complete" view opens (off: the OS notification only)
+    pub show_done: bool,
 }
 
 impl Default for Settings {
@@ -222,7 +226,8 @@ impl Default for Settings {
             update_mode: "auto".into(),
             update_channel: "stable".into(),
             silent: false,
-            autostart: false,
+            // owner 2026-12-10: ready at once like IDM (a cold start measured ~4 s); in the tray, --background
+            autostart: true,
             columns: ["name", "size", "status", "speed", "eta", "added"].map(String::from).to_vec(),
             categories: default_categories(),
             highest_seen: env!("CARGO_PKG_VERSION").into(),
@@ -240,6 +245,8 @@ impl Default for Settings {
             user_agent: String::new(),
             site_agents: vec![],
             hash_sidecar: true,
+            show_progress: true,
+            show_done: true,
         }
     }
 }
@@ -892,6 +899,8 @@ impl App {
             "columns",
             "categories",
             "show_info",
+            "show_progress",
+            "show_done",
             "force_key",
             "bypass_key",
             "queues",
@@ -946,19 +955,28 @@ impl App {
     }
 
     /// Download Info [Start] with possibly a new name or category: unchanged => keep downloading;
-    /// changed => cancel the prepared job (its .part is deleted) and add it again under the new name/folder
-    pub async fn info_confirm(self: &Arc<Self>, id: &str, name: Option<String>, category: Option<String>, later: bool) -> Result<String, String> {
+    /// changed => cancel the prepared job (its .part is deleted) and add it again under the new name/folder.
+    /// `dir`: a folder for this job only (already checked by the caller), over the category's folder
+    pub async fn info_confirm(
+        self: &Arc<Self>,
+        id: &str,
+        name: Option<String>,
+        category: Option<String>,
+        later: bool,
+        dir: Option<PathBuf>,
+    ) -> Result<String, String> {
         lock(&self.pending).retain(|p| p != id);
         let j = self.engine.job(id).map_err(|e| e.code())?;
         let cur_cat = self.category_for(&j.name).id;
         let name_changed = name.as_deref().is_some_and(|n| gdm_core::name::sanitize(n) != j.name);
         let cat_changed = category.as_deref().is_some_and(|c| c != cur_cat);
+        let dir_changed = dir.as_ref().is_some_and(|d| std::fs::canonicalize(d).ok() != std::fs::canonicalize(&j.dir).ok());
         let mut id = id.to_string();
-        if name_changed || cat_changed {
+        if name_changed || cat_changed || dir_changed {
             let new_name = name.unwrap_or(j.name.clone());
             let cats = lock(&self.settings).categories.clone();
             let c = category.and_then(|c| cats.iter().find(|x| x.id == c).cloned()).unwrap_or_else(|| self.category_for(&new_name));
-            let dir = self.category_dir(&c);
+            let dir = dir.unwrap_or_else(|| self.category_dir(&c));
             std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
             // the browser's cookie follows the renamed job; a login is applied again by `start` (never copied)
             let creds: Vec<(String, String)> = self
@@ -1074,10 +1092,12 @@ mod tests {
         assert_eq!(app.category_for("setup.EXE").id, "programs");
         assert_eq!(app.category_for("a.tar.gz").id, "compressed");
         assert_eq!(app.category_for("noext").id, "general");
-        // defaults that touch privacy or interruption (J2.3, D5, §22): off / Khmer / automatic updates
+        // defaults that touch privacy or interruption (J2.3, D5, §22): off / Khmer / automatic updates. Autostart
+        // is on (owner 2026-12-10: IDM-like instant open; a cold start measured ~4 s), in the tray
         {
             let s = lock(&app.settings);
-            assert!(!s.video_button && !s.clipboard && !s.autostart && !s.silent && s.show_info && s.catch_enabled);
+            assert!(!s.video_button && !s.clipboard && s.autostart && !s.silent && s.show_info && s.catch_enabled);
+            assert!(s.show_progress && s.show_done, "v2 small windows on by default");
             assert_eq!(
                 (s.update_mode.as_str(), s.max_conns, s.catch_min_kb, s.force_key.as_str(), s.bypass_key.as_str()),
                 ("auto", 8, 1024, "ctrl", "alt")
@@ -1098,6 +1118,7 @@ mod tests {
             "queues": [{"id": "../x", "on_done": "format c:"}, {"id": "main", "on_done": "rm"}]});
         let m = again.merge_settings(p).unwrap();
         assert!(m.hooks.is_empty());
+        assert!(!again.merge_settings(serde_json::json!({"show_progress": false})).unwrap().show_progress);
         assert_ne!(m.download_dir, r"C:\Windows");
         assert_eq!(m.sounds.get("complete").map(String::as_str), Some(""), "a WAV path from the UI is dropped");
         assert_eq!(m.sounds.get("failed").map(String::as_str), Some(""), "only the 3 built-in sounds");
@@ -1105,11 +1126,11 @@ mod tests {
         assert_eq!(m.queues.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), vec!["main", "sync"]);
         assert_eq!(m.queues[0].on_done, "none");
         // a restored backup keeps only low-risk keys and disarms queue actions
-        let b = serde_json::json!({"lang": "en", "autostart": true, "clipboard": true, "update_mode": "off", "catch_skip": ["*"],
+        let b = serde_json::json!({"lang": "en", "autostart": false, "show_done": false, "clipboard": true, "update_mode": "off", "catch_skip": ["*"],
             "queues": [{"id": "main", "on_done": "shutdown", "force": true, "wake": true, "run_hook": true, "schedule": {"enabled": true, "start": "02:00", "days": 127}}]});
         let r = again.restore_settings(b).unwrap();
         assert_eq!(r.lang, "en");
-        assert!(!r.autostart && !r.clipboard && r.update_mode == "auto" && r.catch_skip.len() == 1);
+        assert!(r.autostart && !r.clipboard && r.update_mode == "auto" && r.catch_skip.len() == 1 && !r.show_done);
         let q = &r.queues[0];
         assert!(q.on_done == "none" && !q.force && !q.wake && !q.run_hook && !q.schedule.enabled && q.schedule.start.as_deref() == Some("02:00"));
         drop(again);
