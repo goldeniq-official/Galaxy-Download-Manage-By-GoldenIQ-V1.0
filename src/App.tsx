@@ -117,6 +117,7 @@ function Shell() {
                 <button
                   type="button"
                   className={"fx qgo" + (q.state.active ? " on" : "")}
+                  tabIndex={-1}
                   aria-label={(q.state.active ? t("q.stop") : t("q.start")) + ": " + qName(t, q.def)}
                   data-tip={q.state.active ? t("q.stop") : t("q.start")}
                   onClick={() => void (q.state.active ? api.queueStop(q.def.id) : api.queueStart(q.def.id)).then(after)}
@@ -414,9 +415,12 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
       v.scrollToIndex(k);
       requestAnimationFrame(() => document.getElementById("row-" + rows[k].id)?.focus());
     };
-    const r = curIdx >= 0 ? rows[curIdx] : null;
-    if (e.key === "ArrowDown") go(curIdx + 1);
-    else if (e.key === "ArrowUp") go(curIdx - 1);
+    // the row with keyboard focus leads (Tab lands on a row before anything is selected)
+    const at = rows.findIndex((x) => document.activeElement?.id === "row-" + x.id);
+    const base = at >= 0 ? at : curIdx;
+    const r = base >= 0 ? rows[base] : null;
+    if (e.key === "ArrowDown") go(base + 1);
+    else if (e.key === "ArrowUp") go(base - 1);
     else if (e.key === "Home") go(0);
     else if (e.key === "End") go(rows.length - 1);
     else if (e.key === "Delete" && picked.length) del(picked, e.shiftKey);
@@ -561,7 +565,8 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
             )}
           </span>
           <span className="clip1 cnt" data-tip-overflow data-tip={t("foot.hint")}>
-            {t("foot.items", { n: rows.length })} · {t("foot.hint")}
+            {t("foot.items", { n: rows.length })}
+            {!banner && !(upd && ["ready", "available", "failed"].includes(upd.state)) && " · " + t("foot.hint")}
           </span>
         </footer>
       </div>
@@ -667,7 +672,7 @@ function Banner({ text }: { text: string }) {
   return (
     <div className="banner" role="status">
       <Icon n="info" />
-      <span>{text}</span>
+      <span data-tip-overflow data-tip={text}>{text}</span>
     </div>
   );
 }
@@ -681,7 +686,7 @@ function UpdateBanner() {
     return (
       <div className="banner warn" role="status">
         <Icon n="warning" />
-        <span>{t("banner.updFailed")}</span>
+        <span data-tip-overflow data-tip={t("banner.updFailed")}>{t("banner.updFailed")}</span>
         <button type="button" className="fx act" onClick={() => void api.updateCheck()}>
           {t("banner.updRetry")}
         </button>
@@ -693,7 +698,7 @@ function UpdateBanner() {
   return (
     <div className={"banner" + (u.security ? " sec" : "")} role="status" data-tip={notes ?? ""}>
       <Icon n={u.security ? "shield-check" : "arrow-clockwise"} />
-      <span>
+      <span data-tip-overflow data-tip={(u.state === "ready" ? t("banner.updReady", { v: u.version }) : t("banner.updAvail", { v: u.version })) + (u.security ? " · " + t("banner.updSecurity") : "")}>
         {u.state === "ready" ? t("banner.updReady", { v: u.version }) : t("banner.updAvail", { v: u.version })}
         {u.security ? " · " + t("banner.updSecurity") : ""}
       </span>

@@ -44,6 +44,7 @@ for (const [name, s] of Object.entries(SCREENS))
   for (const lang of ["km", "en"])
     for (const theme of ["dark", "light"])
       test(`${name} ${lang} ${theme}`, async ({ page, context }) => {
+        test.slow(theme === "dark"); // the keyboard focus probe takes two screenshots per Tab stop
         await open(page, `${s.q}&lang=${lang}&theme=${theme}`, s.w, s.h);
         if (s.then) {
           await s.then(page);
@@ -320,6 +321,7 @@ for (const [name, s] of Object.entries(G7))
   for (const lang of ["km", "en"])
     for (const theme of ["dark", "light"])
       test(`g7 ${name} ${lang} ${theme}`, async ({ page, context }) => {
+        test.slow(theme === "dark"); // the keyboard focus probe takes two screenshots per Tab stop
         await open(page, `${s.q}&lang=${lang}&theme=${theme}`, s.w, s.h);
         if (s.then) await s.then(page);
         await page.waitForTimeout(400);

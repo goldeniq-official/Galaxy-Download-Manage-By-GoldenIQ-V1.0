@@ -251,6 +251,7 @@ span.bar { display: block; }
 .top .search { margin-inline-start: auto; flex: 0 1 240px; width: auto; min-width: 120px; font-size: 12px; }
 .top .btn .ico, .foot .ico { width: 16px; height: 16px; }
 .tb.icon { width: 34px; padding: 0; }
+.top > .btn { flex: none; }
 .tsep { flex: none; width: 1px; height: 22px; background: var(--chip); margin: 0 4px; }
 .qnav { position: relative; display: flex; flex-direction: column; }
 .qgo { position: absolute; inset-inline-end: 4px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; display: none; place-items: center; border-radius: var(--r-ctl); background: transparent; color: var(--tx-3); cursor: pointer; opacity: 0; }
@@ -266,7 +267,9 @@ span.bar { display: block; }
 .pct.done { color: var(--done); } .pct.err { color: var(--err); } .pct.warn { color: var(--tx-2); } .pct.info { color: var(--accent); }
 html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), var(--f-latin); }
 .row .st { display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 12.5px; }
-.row .st .tx { flex: 0 1 auto; min-width: 0; color: var(--tx-muted); }
+.row .st .tx { flex: 0 1 auto; min-width: 0; }
+.row .st:not(.warn, .err, .done, .info) .tx { color: var(--tx-muted); }
+.row.is-selected .st:not(.warn, .err, .done, .info) .tx { color: var(--tx-3); }
 .row .st .act { flex: none; margin: 0; padding: 0 6px; }
 .row .ext { margin: 0; }
 .foot .spd b { color: var(--tx-1); font-weight: 500; font-size: 12px; min-width: 9ch; display: inline-block; }
@@ -276,7 +279,7 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .mi > .ico:last-child { margin-inline-start: auto; width: 14px; height: 14px; color: var(--tx-muted); }
 .mi > span { flex: 1; }
 .btn kbd, .btn-p kbd { font-family: var(--f-mono), monospace; font-size: 10px; font-weight: 500; padding: 1px 5px; margin-inline-start: 4px; border-radius: var(--r-xs); background: var(--chip); color: var(--tx-muted); }
-.btn-p kbd { background: rgba(255,255,255,.18); color: #fff; }
+.btn-p kbd { background: rgba(0,0,0,.28); color: #fff; }
 
 /* ---------- v2 download window (Popup.tsx; design/mockups/v2 a, b, c) ---------- */
 #root:has(> .pop) { display: block; }
@@ -334,3 +337,4 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .psafe .warn-l .ico { color: var(--warn); }
 .bar.pbar.done { margin-top: 14px; }
 .row.is-selected .ext.danger { color: var(--tx-1); }
+@media (max-width: 759px) { .foot .cnt { display: none; } }
