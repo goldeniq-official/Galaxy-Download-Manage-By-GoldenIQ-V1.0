@@ -107,7 +107,7 @@ fn real(p: &Path) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn known(id: &windows::core::GUID) -> Option<PathBuf> {
+pub(crate) fn known(id: &windows::core::GUID) -> Option<PathBuf> {
     use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
     unsafe {
         let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;

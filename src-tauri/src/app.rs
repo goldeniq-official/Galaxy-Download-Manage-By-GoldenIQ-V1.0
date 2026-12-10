@@ -251,8 +251,35 @@ impl Default for Settings {
     }
 }
 
+/// the user's Downloads folder: Windows' Known Folder (it may have been moved to another drive), on Linux the
+/// XDG download folder (user-dirs.dirs), else ~/Downloads
 pub fn downloads_dir() -> PathBuf {
-    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\")).join("Downloads")
+    #[cfg(windows)]
+    if let Some(p) = crate::cli::known(&windows::Win32::UI::Shell::FOLDERID_Downloads) {
+        return p;
+    }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).filter(|p| p.is_absolute());
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    if let Some(p) = home.as_deref().and_then(xdg_download_dir) {
+        return p;
+    }
+    home.or_else(|| std::env::current_dir().ok()).unwrap_or_default().join("Downloads")
+}
+
+/// XDG_DOWNLOAD_DIR from the environment or ~/.config/user-dirs.dirs (`XDG_DOWNLOAD_DIR="$HOME/Downloads"`)
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn xdg_download_dir(home: &Path) -> Option<PathBuf> {
+    let from_file = || {
+        let cfg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
+        let text = std::fs::read_to_string(cfg.join("user-dirs.dirs")).ok()?;
+        text.lines().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR=")).map(|v| v.trim().trim_matches('"').to_string())
+    };
+    let v = std::env::var("XDG_DOWNLOAD_DIR").ok().or_else(from_file)?;
+    let p = match v.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(v),
+    };
+    (p.is_absolute() && p != home).then_some(p)
 }
 
 /// the type a name sorts by (split volumes take their archive's type); danger uses name::dangerous
@@ -1159,6 +1186,7 @@ mod tests {
         assert_eq!(app.category_for("setup.EXE").id, "programs");
         assert_eq!(app.category_for("a.tar.gz").id, "compressed");
         assert_eq!(app.category_for("noext").id, "general");
+        assert!(downloads_dir().is_absolute(), "never a relative Downloads folder");
         // defaults that touch privacy or interruption (J2.3, D5, §22): off / Khmer / automatic updates. Autostart
         // is on (owner 2026-12-10: IDM-like instant open; a cold start measured ~4 s), in the tray
         {
