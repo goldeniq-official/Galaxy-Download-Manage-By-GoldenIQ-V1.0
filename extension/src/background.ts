@@ -322,8 +322,13 @@ function menus() {
     chrome.contextMenus.create({ id: "gdm-all", title: chrome.i18n.getMessage("menuAll"), contexts: ["page", "selection"] });
   });
 }
-chrome.runtime.onInstalled.addListener(menus);
-chrome.runtime.onStartup.addListener(menus);
+// hello at once: GDM's Settings › Browsers says "Connected" right after install and after each browser start
+const ready = () => {
+  menus();
+  void hello(true);
+};
+chrome.runtime.onInstalled.addListener(ready);
+chrome.runtime.onStartup.addListener(ready);
 const onYouTube = (u?: string) => BUILD === "chrome" && !!u && /^https?:\/\/([^/]+\.)?youtube\.com\//i.test(u); // M-07
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {

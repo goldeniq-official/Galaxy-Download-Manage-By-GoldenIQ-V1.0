@@ -39,9 +39,10 @@ fn push(out: &mut Vec<Item>, it: Item) -> Result<(), String> {
 }
 
 /// IDM .ef2: blocks `<` URL, then `key: value` lines (referer, User-Agent, filename, cookie, postdata,
-/// username, password ...), then `>`. Only the URL, referer and file name are taken.
-pub fn parse_ef2(text: &str) -> Result<Vec<Item>, String> {
+/// username, password ...), then `>`. Only the URL, referer and file name are taken. Also returns the blocks skipped (no http(s) URL).
+pub fn parse_ef2(text: &str) -> Result<(Vec<Item>, usize), String> {
     let mut out = vec![];
+    let mut skipped = 0;
     let mut cur: Option<Item> = None;
     for line in text.lines().map(str::trim) {
         if line == "<" {
@@ -50,6 +51,8 @@ pub fn parse_ef2(text: &str) -> Result<Vec<Item>, String> {
             if let Some(it) = cur.take() {
                 if http(&it.url) {
                     push(&mut out, it)?;
+                } else {
+                    skipped += 1;
                 }
             }
         } else if let Some(it) = cur.as_mut() {
@@ -64,16 +67,21 @@ pub fn parse_ef2(text: &str) -> Result<Vec<Item>, String> {
             }
         }
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
-/// one URL per line; anything else is skipped
-pub fn parse_txt(text: &str) -> Result<Vec<Item>, String> {
+/// one URL per line; any other non-empty line is skipped (and counted)
+pub fn parse_txt(text: &str) -> Result<(Vec<Item>, usize), String> {
     let mut out = vec![];
-    for l in text.lines().map(str::trim).filter(|l| http(l)) {
-        push(&mut out, Item { url: l.to_string(), ..Default::default() })?;
+    let mut skipped = 0;
+    for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if http(l) {
+            push(&mut out, Item { url: l.to_string(), ..Default::default() })?;
+        } else {
+            skipped += 1;
+        }
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -86,7 +94,8 @@ pub struct Export {
     pub settings: Option<serde_json::Value>,
 }
 
-pub fn parse_json(text: &str) -> Result<(Vec<Item>, Option<serde_json::Value>), String> {
+/// the jobs, the settings backup and the number of jobs skipped (no http(s) URL)
+pub fn parse_json(text: &str) -> Result<(Vec<Item>, Option<serde_json::Value>, usize), String> {
     let e: Export = serde_json::from_str(text).map_err(|_| "bad-json")?;
     if e.gdm_export != 1 {
         return Err("bad-json".into());
@@ -94,7 +103,8 @@ pub fn parse_json(text: &str) -> Result<(Vec<Item>, Option<serde_json::Value>), 
     if e.jobs.len() > MAX_ITEMS {
         return Err("too-many".into());
     }
-    let jobs = e
+    let total = e.jobs.len();
+    let jobs: Vec<Item> = e
         .jobs
         .into_iter()
         .filter(|j| http(&j.url))
@@ -105,28 +115,32 @@ pub fn parse_json(text: &str) -> Result<(Vec<Item>, Option<serde_json::Value>), 
             description: j.description.as_deref().and_then(|d| short(d, 2000)),
         })
         .collect();
-    Ok((jobs, e.settings))
+    let skipped = total - jobs.len();
+    Ok((jobs, e.settings, skipped))
 }
 
-/// by extension: .ef2, .json, anything else = text
-pub fn parse_file(name: &str, bytes: &[u8]) -> Result<(Vec<Item>, Option<serde_json::Value>), String> {
+/// by extension: .ef2, .json, anything else = text. Returns the items, a settings backup and the number of
+/// entries skipped (the preview says how many lines were not a download)
+pub fn parse_file(name: &str, bytes: &[u8]) -> Result<(Vec<Item>, Option<serde_json::Value>, usize), String> {
     if bytes.len() as u64 > MAX_FILE {
         return Err("too-large".into());
     }
-    // .ef2 from IDM is often UTF-16 LE with a BOM
-    let text = if bytes.starts_with(&[0xFF, 0xFE]) {
-        let u: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        String::from_utf16_lossy(&u)
+    // .ef2 from IDM is often UTF-16 LE with a BOM; BE with a BOM is read too
+    let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<u16>>());
+    let text = if let Some(b) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        utf16(b, u16::from_le_bytes)
+    } else if let Some(b) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        utf16(b, u16::from_be_bytes)
     } else {
         String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)).into_owned()
     };
     let l = name.to_ascii_lowercase();
     if l.ends_with(".ef2") {
-        Ok((parse_ef2(&text)?, None))
+        parse_ef2(&text).map(|(v, s)| (v, None, s))
     } else if l.ends_with(".json") {
         parse_json(&text)
     } else {
-        Ok((parse_txt(&text)?, None))
+        parse_txt(&text).map(|(v, s)| (v, None, s))
     }
 }
 
@@ -186,8 +200,8 @@ mod tests {
     #[test]
     fn i03_ef2_takes_url_referer_name_only() {
         let ef2 = "<\r\nhttps://a.example/x.zip\r\nreferer: https://a.example/page\r\nUser-Agent: Mozilla\r\ncookie: SID=secret\r\npassword: hunter2\r\nfilename: My File.zip\r\n>\r\n<\r\nfile:///C:/Windows/win.ini\r\n>\r\n<\r\nhttps://user:pw@b.example/y\r\n>\r\n";
-        let v = parse_ef2(ef2).unwrap();
-        assert_eq!(v.len(), 1, "file: and userinfo URLs are dropped");
+        let (v, skipped) = parse_ef2(ef2).unwrap();
+        assert_eq!((v.len(), skipped), (1, 2), "file: and userinfo URLs are dropped and counted");
         assert_eq!(v[0].url, "https://a.example/x.zip");
         assert_eq!(v[0].referrer.as_deref(), Some("https://a.example/page"));
         assert_eq!(v[0].name.as_deref(), Some("My File.zip"));
@@ -197,15 +211,20 @@ mod tests {
         let mut b = vec![0xFF, 0xFE];
         b.extend("<\nhttp://c.example/z.iso\n>\n".encode_utf16().flat_map(|u| u.to_le_bytes()));
         assert_eq!(parse_file("list.EF2", &b).unwrap().0[0].url, "http://c.example/z.iso");
+        // UTF-16 BE with BOM
+        let mut b = vec![0xFE, 0xFF];
+        b.extend("<\nhttp://c.example/be.iso\n>\n".encode_utf16().flat_map(|u| u.to_be_bytes()));
+        assert_eq!(parse_file("list.ef2", &b).unwrap().0[0].url, "http://c.example/be.iso");
     }
 
     #[test]
     fn i03_txt_json_and_limits() {
-        let v = parse_txt("https://a/1\n  not a url\nftp://x/y\nhttp://b/2 \njavascript:alert(1)\n").unwrap();
+        let (v, skipped) = parse_txt("https://a/1\n  not a url\nftp://x/y\n\nhttp://b/2 \njavascript:alert(1)\n").unwrap();
         assert_eq!(v.iter().map(|i| i.url.as_str()).collect::<Vec<_>>(), vec!["https://a/1", "http://b/2"]);
+        assert_eq!(skipped, 3, "empty lines are not counted");
         let j = r#"{"gdm_export":1,"jobs":[{"url":"https://a/x","name":"n","dir":"C:\\Windows","hook":{"program":"calc"}},{"url":"file:///etc"}],"settings":{"lang":"en"}}"#;
-        let (jobs, set) = parse_json(j).unwrap();
-        assert_eq!(jobs.len(), 1);
+        let (jobs, set, skipped) = parse_json(j).unwrap();
+        assert_eq!((jobs.len(), skipped), (1, 1));
         assert_eq!(set.unwrap()["lang"], "en");
         assert!(parse_json(r#"{"gdm_export":2,"jobs":[]}"#).is_err());
         assert_eq!(parse_file("x.txt", &vec![b'a'; (MAX_FILE + 1) as usize]).unwrap_err(), "too-large");
@@ -237,7 +256,7 @@ mod tests {
                 }
             }
             for name in ["a.ef2", "a.json", "a.txt"] {
-                if let Ok((v, _)) = parse_file(name, &b) {
+                if let Ok((v, _, _)) = parse_file(name, &b) {
                     assert!(
                         v.len() <= MAX_ITEMS && v.iter().all(|it| http(&it.url) && it.name.as_ref().is_none_or(|n| n.len() <= gdm_bridge::MAX_NAME))
                     );

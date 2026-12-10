@@ -102,17 +102,42 @@ async fn q02_manual_stop_and_cancel_and_new_work_never_shut_down() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// lead decision 2026-12-11: a queue whose every file failed does not hibernate/shut down the PC over files nobody
+/// looked at (it used to run the action anyway); it says "N files need you" instead. Retries wait (30 s, 2 min,
+/// 10 min; shortened here) before the queue tries a failed file again.
 #[tokio::test(flavor = "multi_thread")]
-async fn failed_file_retries_then_stops_and_queue_finishes() {
+async fn failed_file_retries_then_stops_and_no_power_action() {
     let (a, rec, d) = app("retry", Queue { id: "main".into(), retries: 1, on_done: "hibernate".into(), ..Default::default() });
+    a.retry_ms.store(1500, Ordering::Relaxed);
     // 418: a plain HTTP error the engine does not retry by itself (not a decision, login or 404 case)
     let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
     let bad = add(&a, &fx.url("/status?code=418"));
     a.queue_start("main", None).unwrap();
-    assert!(ticks(&a, 120, |_| !rec.lock().unwrap().is_empty()).await, "the queue must finish after the retries");
+    let t0 = std::time::Instant::now();
+    let needs = |a: &Arc<App>| a.toasts_after(0).iter().any(|t| t.kind == "queue-needs-you" && t.name == "1");
+    assert!(ticks(&a, 120, needs).await, "the queue must finish after the retries");
+    assert!(t0.elapsed() >= Duration::from_millis(1500), "the retry waited");
     let row = a.rows(None).unwrap().into_iter().find(|r| r.row.id == bad).unwrap();
     assert_eq!(row.row.state, "failed");
-    assert!(row.row.retries >= 2, "retried once, then given up: {}", row.row.retries);
+    assert_eq!(row.row.retries, 2, "tried once, retried once, then given up");
+    ticks(&a, 2, |_| false).await;
+    assert!(rec.lock().unwrap().is_empty(), "every file failed => no power action");
+    assert!(a.queue_states().get("main").is_some_and(|s| s.countdown.is_none()));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// a file the user paused inside a running queue stays paused (it used to restart within a second)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_pause_inside_a_running_queue_stays_paused() {
+    let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+    let (a, _rec, d) = app("upause", Queue { id: "main".into(), ..Default::default() });
+    let slow = add(&a, &fx.url("/p/5000000/9/100000/slow.bin"));
+    a.queue_start("main", None).unwrap();
+    assert!(ticks(&a, 5, |a| a.is_running(&slow)).await);
+    a.pause_user(&slow).await;
+    assert!(!ticks(&a, 3, |a| a.is_running(&slow)).await, "restarted by the queue");
+    assert_eq!(a.engine.job(&slow).unwrap().error_code.as_deref(), Some("User"));
+    a.queue_stop("main").await;
     let _ = std::fs::remove_dir_all(d);
 }
 

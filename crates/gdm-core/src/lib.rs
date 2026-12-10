@@ -62,6 +62,23 @@ pub enum Fail {
     /// junction / symlink / path swap (N-03)
     Reparse(String),
     Io(String),
+    /// the user's proxy: "proxy-unavailable" (GDM's relay is not running), "proxy-unreachable", "proxy-auth".
+    /// Never retried by going direct.
+    Proxy(String),
+}
+
+/// a download through the user's proxy that failed because of the proxy says so, instead of a generic error
+fn proxy_fail(f: Fail) -> Fail {
+    match &f {
+        Fail::Io(m) if m == relay::UNAVAILABLE => Fail::Proxy(m.clone()),
+        Fail::Io(_) | Fail::Timeout | Fail::TooManyRetries(_) | Fail::Http(403 | 407 | 502) => {
+            match relay::global().and_then(|r| r.recent_refusal(std::time::Duration::from_secs(60))) {
+                Some(code) => Fail::Proxy(code.into()),
+                None => f,
+            }
+        }
+        _ => f,
+    }
 }
 
 impl Fail {
@@ -275,7 +292,7 @@ impl Engine {
             conns: Default::default(),
         };
         if e.report.restored_from.is_some() || e.report.quarantined.is_some() {
-            e.recover_sidecars()?;
+            e.recover_sidecars(&[])?;
         }
         Ok(e)
     }
@@ -284,12 +301,19 @@ impl Engine {
         self.store.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// scan every known download folder for `*.part.gdm` and re-create jobs the database lost
-    pub fn recover_sidecars(&self) -> Result<Vec<String>, Fail> {
-        let dirs = self.st().dirs().map_err(Fail::Io)?;
+    /// scan every known download folder for `*.part.gdm` and re-create jobs the database lost. `extra`: folders
+    /// the app knows of (download folder, category folders) that a restored backup may not list yet
+    pub fn recover_sidecars(&self, extra: &[PathBuf]) -> Result<Vec<String>, Fail> {
+        let mut dirs = self.st().dirs().map_err(Fail::Io)?;
+        dirs.extend(extra.iter().cloned());
+        let mut seen = std::collections::HashSet::new();
         let mut got = vec![];
         for d in dirs {
             let Ok(dh) = fsx::Dir::open(&d) else { continue };
+            let d = dh.path.clone();
+            if !seen.insert(d.clone()) {
+                continue;
+            }
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
             for ent in rd.flatten() {
                 let leaf = ent.file_name().to_string_lossy().to_string();
@@ -446,7 +470,7 @@ impl Engine {
             return Err(Fail::Io("this job is already running".into()));
         }
         let _guard = RunGuard(self, id.to_string());
-        let r = self.run_inner(id, unverified, limit, live).await;
+        let r = self.run_inner(id, unverified, limit, live).await.map_err(proxy_fail);
         if let Err(f) = &r {
             let state = match f {
                 Fail::Blocked(_) => "blocked",

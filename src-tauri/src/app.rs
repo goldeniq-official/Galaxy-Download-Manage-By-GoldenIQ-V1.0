@@ -251,8 +251,35 @@ impl Default for Settings {
     }
 }
 
+/// the user's Downloads folder: Windows' Known Folder (it may have been moved to another drive), on Linux the
+/// XDG download folder (user-dirs.dirs), else ~/Downloads
 pub fn downloads_dir() -> PathBuf {
-    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\")).join("Downloads")
+    #[cfg(windows)]
+    if let Some(p) = crate::cli::known(&windows::Win32::UI::Shell::FOLDERID_Downloads) {
+        return p;
+    }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).filter(|p| p.is_absolute());
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    if let Some(p) = home.as_deref().and_then(xdg_download_dir) {
+        return p;
+    }
+    home.or_else(|| std::env::current_dir().ok()).unwrap_or_default().join("Downloads")
+}
+
+/// XDG_DOWNLOAD_DIR from the environment or ~/.config/user-dirs.dirs (`XDG_DOWNLOAD_DIR="$HOME/Downloads"`)
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn xdg_download_dir(home: &Path) -> Option<PathBuf> {
+    let from_file = || {
+        let cfg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
+        let text = std::fs::read_to_string(cfg.join("user-dirs.dirs")).ok()?;
+        text.lines().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR=")).map(|v| v.trim().trim_matches('"').to_string())
+    };
+    let v = std::env::var("XDG_DOWNLOAD_DIR").ok().or_else(from_file)?;
+    let p = match v.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(v),
+    };
+    (p.is_absolute() && p != home).then_some(p)
 }
 
 /// the type a name sorts by (split volumes take their archive's type); danger uses name::dangerous
@@ -355,6 +382,8 @@ pub struct App {
     pub power: Mutex<crate::queue::Power>,
     /// Q-02 countdown before a power action (60 s; tests shorten it)
     pub countdown_ms: AtomicU64,
+    /// first wait before a queue retries a failed file (30 s, then x4, x20; tests shorten it)
+    pub retry_ms: AtomicU64,
     /// queue speed buckets (queue id -> bucket)
     pub qbuckets: Mutex<HashMap<String, Arc<limiter::Bucket>>>,
     /// jobs whose 401 already led to one Digest attempt
@@ -406,7 +435,9 @@ impl App {
             pending: Default::default(),
             toasts: Default::default(),
             toast_n: AtomicU64::new(0),
-            browsers_seen: Default::default(),
+            browsers_seen: Mutex::new(
+                std::fs::read(data.join("browsers.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
+            ),
             handoffs: Default::default(),
             handoff_jobs: Default::default(),
             banner: Mutex::new(banner),
@@ -415,6 +446,7 @@ impl App {
             finishing: Default::default(),
             power: Mutex::new(crate::queue::real_power()),
             countdown_ms: AtomicU64::new(crate::queue::COUNTDOWN.as_millis() as u64),
+            retry_ms: AtomicU64::new(30_000),
             qbuckets: Default::default(),
             digest_tried: Default::default(),
             import_pending: Default::default(),
@@ -424,6 +456,14 @@ impl App {
             media: Default::default(),
         });
         app.apply_limit();
+        if app.engine.report.restored_from.is_some() || app.engine.report.quarantined.is_some() {
+            // a backup older than the newest folders lists only some of them: the .part files in the download and
+            // category folders come back too
+            let cats = lock(&app.settings).categories.clone();
+            let mut dirs = vec![PathBuf::from(&lock(&app.settings).download_dir)];
+            dirs.extend(cats.iter().map(|c| app.category_dir(c)));
+            let _ = app.engine.recover_sidecars(&dirs);
+        }
         Ok(app)
     }
 
@@ -525,6 +565,15 @@ impl App {
         }
     }
 
+    /// a browser's extension said hello; a new one is written to browsers.json so Settings › Browsers is right
+    /// after a restart (at most 16 names: the name comes from the extension)
+    pub fn browser_seen(&self, browser: String) {
+        let mut m = lock(&self.browsers_seen);
+        if m.insert(browser, gdm_core::store::now()).is_none() && m.len() <= 16 {
+            let _ = std::fs::write(self.data.join("browsers.json"), serde_json::to_vec(&*m).unwrap_or_default());
+        }
+    }
+
     pub fn bump(&self) {
         self.rev.fetch_add(1, Ordering::Relaxed);
     }
@@ -614,6 +663,9 @@ impl App {
         if self.finishing.load(Ordering::SeqCst) {
             return;
         }
+        if let Ok(j) = self.engine.job(id) {
+            let _ = std::fs::create_dir_all(&j.dir); // a category folder is made when its first download starts
+        }
         let queue = lock(&self.engine.store).queue_of(id);
         let qb = queue.and_then(|q| lock(&self.qbuckets).get(&q).cloned());
         let mut runs = lock(&self.runs);
@@ -659,7 +711,11 @@ impl App {
             let sync = self.queue_defs().iter().any(|d| d.id == q && d.sync);
             match &r {
                 Ok(o) => {
-                    lock(&self.qstate).entry(q.clone()).or_default().last_file = Some(o.path.clone());
+                    let mut qs = lock(&self.qstate);
+                    let s = qs.entry(q.clone()).or_default();
+                    s.last_file = Some(o.path.clone());
+                    s.completed += 1;
+                    drop(qs);
                     if !sync {
                         let _ = lock(&self.engine.store).set_queue(&[id.to_string()], None);
                         // main queue: done files leave
@@ -668,7 +724,9 @@ impl App {
                 Err(_) => {
                     let failed = self.engine.job(id).map(|j| j.state == "failed").unwrap_or(false);
                     if failed {
-                        let _ = lock(&self.engine.store).requeue_failed(id);
+                        let n = lock(&self.engine.store).requeue_failed(id).unwrap_or(1);
+                        let wait = crate::queue::retry_wait(n, self.retry_ms.load(Ordering::Relaxed));
+                        lock(&self.qstate).entry(q.clone()).or_default().retry_at.insert(id.to_string(), Instant::now() + wait);
                     }
                 }
             }
@@ -803,10 +861,23 @@ impl App {
         self.bump();
     }
 
-    pub async fn pause_all(self: &Arc<Self>) {
+    /// a pause the user asked for (button, Pause all, tray, quit): marked "User" so a running queue does not start
+    /// it again by itself; any start clears the mark. Queue stop, quota and update pauses stay plain.
+    pub async fn pause_user(self: &Arc<Self>, id: &str) {
+        self.pause(id).await;
+        if self.engine.job(id).is_ok_and(|j| j.state == "paused" && j.error_code.is_none()) {
+            let _ = lock(&self.engine.store).set_state(id, "paused", Some("User"));
+        }
+    }
+
+    pub async fn pause_all(self: &Arc<Self>, user: bool) {
         let ids: Vec<String> = lock(&self.runs).keys().cloned().collect();
         for id in ids {
-            self.pause(&id).await;
+            if user {
+                self.pause_user(&id).await;
+            } else {
+                self.pause(&id).await;
+            }
         }
     }
 
@@ -830,7 +901,22 @@ impl App {
         r
     }
 
-    /// add + start (the Download Info flow starts downloading while the dialog is open, like IDM; C-03)
+    /// the newest job for this address that has not finished: a second click or copy of the same link must not
+    /// make a second job (a finished one may be downloaded again)
+    pub fn unfinished_job(&self, url: &str) -> Option<String> {
+        let u = url::Url::parse(url).ok()?.to_string();
+        lock(&self.engine.store)
+            .conn
+            .query_row(
+                "SELECT id FROM jobs WHERE url = ?1 AND state NOT IN ('complete', 'unprotected', 'blocked') ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [&u],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    /// add + start (the Download Info flow starts downloading while the dialog is open, like IDM; C-03). An
+    /// unfinished job for the same address is returned instead of a second one.
     pub fn add_and_start(
         self: &Arc<Self>,
         nj_url: &str,
@@ -841,11 +927,21 @@ impl App {
         start: bool,
     ) -> Result<String, String> {
         let u = url::Url::parse(nj_url).map_err(|_| "bad-url".to_string())?;
+        if let Some(id) = self.unfinished_job(nj_url) {
+            return Ok(id);
+        }
         let guess = name.clone().unwrap_or_else(|| gdm_core::name::file_name(None, &u));
         let c = self.category_for_url(&guess, nj_url);
         let dir = self.category_dir(&c);
+        // the engine checks the folder (no junction) and the free name now; a folder made only for this check goes
+        // again until the download starts (a copied link must not leave empty category folders behind)
+        let made = !dir.exists();
         std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
-        let id = self.engine.add(NewJob { url: nj_url.into(), dir, name, referrer, creds, sha256: None, typed }).map_err(|e| e.code())?;
+        let id = self.engine.add(NewJob { url: nj_url.into(), dir: dir.clone(), name, referrer, creds, sha256: None, typed });
+        if made && (!start || id.is_err()) {
+            let _ = std::fs::remove_dir(&dir);
+        }
+        let id = id.map_err(|e| e.code())?;
         if start {
             self.start(&id, Unverified::Ask);
         } else {
@@ -956,6 +1052,7 @@ impl App {
 
     /// Download Info [Start] with possibly a new name or category: unchanged => keep downloading;
     /// changed => cancel the prepared job (its .part is deleted) and add it again under the new name/folder.
+    /// A job that already finished keeps its file: a change is ignored (re-adding downloaded a second copy).
     /// `dir`: a folder for this job only (already checked by the caller), over the category's folder
     pub async fn info_confirm(
         self: &Arc<Self>,
@@ -971,8 +1068,9 @@ impl App {
         let name_changed = name.as_deref().is_some_and(|n| gdm_core::name::sanitize(n) != j.name);
         let cat_changed = category.as_deref().is_some_and(|c| c != cur_cat);
         let dir_changed = dir.as_ref().is_some_and(|d| std::fs::canonicalize(d).ok() != std::fs::canonicalize(&j.dir).ok());
+        let finished = matches!(j.state.as_str(), "complete" | "unprotected");
         let mut id = id.to_string();
-        if name_changed || cat_changed || dir_changed {
+        if (name_changed || cat_changed || dir_changed) && !finished {
             let new_name = name.unwrap_or(j.name.clone());
             let cats = lock(&self.settings).categories.clone();
             let c = category.and_then(|c| cats.iter().find(|x| x.id == c).cloned()).unwrap_or_else(|| self.category_for(&new_name));
@@ -985,19 +1083,26 @@ impl App {
                 .into_iter()
                 .filter(|(k, _)| k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("user-agent"))
                 .collect();
-            self.remove(&id, false).await?;
-            id = self
-                .engine
-                .add(NewJob {
-                    url: j.url.clone(),
-                    dir,
-                    name: Some(new_name),
-                    referrer: j.referrer.clone(),
-                    creds,
-                    sha256: None,
-                    typed: j.allow_private.is_some(),
-                })
-                .map_err(|e| e.code())?;
+            // its small window follows the new id; until then the tick's gc must not free it (the old row is gone)
+            crate::popup::hold(&id);
+            let old = id.clone();
+            let added = match self.remove(&id, false).await {
+                Ok(()) => self
+                    .engine
+                    .add(NewJob {
+                        url: j.url.clone(),
+                        dir,
+                        name: Some(new_name),
+                        referrer: j.referrer.clone(),
+                        creds,
+                        sha256: None,
+                        typed: j.allow_private.is_some(),
+                    })
+                    .map_err(|e| e.code()),
+                Err(e) => Err(e),
+            };
+            crate::popup::rebind(&old, added.as_deref().unwrap_or(&old));
+            id = added?;
             if !later {
                 self.start(&id, Unverified::Ask);
             }
@@ -1092,6 +1197,7 @@ mod tests {
         assert_eq!(app.category_for("setup.EXE").id, "programs");
         assert_eq!(app.category_for("a.tar.gz").id, "compressed");
         assert_eq!(app.category_for("noext").id, "general");
+        assert!(downloads_dir().is_absolute(), "never a relative Downloads folder");
         // defaults that touch privacy or interruption (J2.3, D5, §22): off / Khmer / automatic updates. Autostart
         // is on (owner 2026-12-10: IDM-like instant open; a cold start measured ~4 s), in the tray
         {
@@ -1108,8 +1214,10 @@ mod tests {
         lock(&app.settings).lang = "en".into();
         lock(&app.settings).limit_kbps = 321;
         app.save_settings().unwrap();
+        app.browser_seen("edge".into());
         drop(app);
         let again = App::open(&d).unwrap();
+        assert!(lock(&again.browsers_seen).contains_key("edge"), "a browser that said hello is remembered");
         let s2 = lock(&again.settings).clone();
         assert_eq!((s2.lang.as_str(), s2.limit_kbps), ("en", 321));
         // Q-01: settings_set never sets a hook, a download path or a sound path

@@ -365,6 +365,8 @@ struct ImportPreview {
     count: usize,
     sample: Vec<import::Item>,
     has_settings: bool,
+    /// lines / entries that were not an http(s) download
+    skipped: usize,
 }
 
 /// Tasks > Import: the file comes from the native dialog; nothing is added before [Add] (I-03 preview)
@@ -377,8 +379,8 @@ fn import_pick(app: A) -> R<Option<ImportPreview>> {
         return Err("too-large".into());
     }
     let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
-    let (items, set) = import::parse_file(&p.display().to_string(), &bytes)?;
-    let pv = ImportPreview { count: items.len(), sample: items.iter().take(50).cloned().collect(), has_settings: set.is_some() };
+    let (items, set, skipped) = import::parse_file(&p.display().to_string(), &bytes)?;
+    let pv = ImportPreview { count: items.len(), sample: items.iter().take(50).cloned().collect(), has_settings: set.is_some(), skipped };
     *lock(&app.import_pending) = Some((items, set));
     Ok(Some(pv))
 }
@@ -739,6 +741,11 @@ fn add_url(app: A, url: String) -> R<String> {
     if url.len() > gdm_bridge::MAX_URL {
         return Err("bad-url".into());
     }
+    // the same link is already in the list, not finished: its window, never a second job
+    if let Some(id) = app.unfinished_job(&url) {
+        capture(app.inner(), &id);
+        return Ok(id);
+    }
     let id = app.add_and_start(&url, None, None, vec![], true, true)?;
     lock(&app.pending).push(id.clone());
     Ok(id)
@@ -748,9 +755,7 @@ fn add_url(app: A, url: String) -> R<String> {
 async fn info_confirm(app: A<'_>, id: String, name: Option<String>, category: Option<String>, later: bool, dir: Option<String>) -> R<String> {
     // a folder for this job only; the same checks as the CLI's /p (exists, no Startup/Windows/Program Files)
     let dir = dir.filter(|d| !d.is_empty()).map(|d| cli::safe_dir(&d)).transpose()?;
-    let new = app.inner().clone().info_confirm(&id, name, category, later, dir).await?;
-    popup::rebind(&id, &new);
-    Ok(new)
+    app.inner().clone().info_confirm(&id, name, category, later, dir).await
 }
 
 #[tauri::command]
@@ -776,7 +781,7 @@ fn job_start(app: A, id: String, decision: Option<String>) -> R<()> {
 
 #[tauri::command]
 async fn job_pause(app: A<'_>, id: String) -> R<()> {
-    app.inner().clone().pause(&id).await;
+    app.inner().clone().pause_user(&id).await;
     Ok(())
 }
 
@@ -884,7 +889,7 @@ fn job_detail(app: A, id: String) -> R<Detail> {
 
 #[tauri::command]
 async fn pause_all(app: A<'_>) -> R<()> {
-    app.inner().clone().pause_all().await;
+    app.inner().clone().pause_all(true).await;
     Ok(())
 }
 
@@ -896,7 +901,7 @@ fn resume_all(app: A) -> R<()> {
 /// toolbar and tray "Resume all": every download the user paused (one that stopped on an error keeps its reason)
 fn resume_paused(app: &Arc<App>) -> R<()> {
     for r in app.rows(None)? {
-        if r.row.state == "paused" && r.row.error_code.is_none() {
+        if r.row.state == "paused" && r.row.error_code.as_deref().is_none_or(|c| c == "User") {
             app.start(&r.row.id, Unverified::Ask);
         }
     }
@@ -1063,7 +1068,7 @@ async fn check_update_inner(h: &AppHandle, app: &Arc<App>, manual: bool) {
 async fn install_update(app: &Arc<App>) {
     let Some((up, bytes)) = lock(&STAGED).take() else { return };
     set_update(|u| u.state = update::State::Installing);
-    app.pause_all().await;
+    app.pause_all(false).await;
     #[cfg(windows)]
     let res: Result<(), String> = {
         let _ = up; // Tauri verified the minisign signature of `bytes`; GDM runs them itself (U-06)
@@ -1300,7 +1305,7 @@ fn quit(h: &AppHandle, app: Arc<App>) {
         if lock(&STAGED).is_some() {
             install_update(&app).await; // §07: "on quit" installs a staged update
         }
-        app.pause_all().await;
+        app.pause_all(true).await;
         h.exit(0);
     });
 }
@@ -1322,6 +1327,8 @@ fn notifier(h: AppHandle, app: &Arc<App>) {
             return;
         }
         let km = a2.upgrade().map(|a| lock(&a.settings).lang != "en").unwrap_or(true);
+        let needs =
+            if km { format!("ឯកសារ {} ត្រូវការអ្នក", t.name) } else { format!("{} files need you", t.name) };
         // the same words as the in-app toast (locales toast.*); kinds that need the window to act on are not sent
         let (title, body) = match (t.kind.as_str(), km) {
             ("complete" | "unprotected", true) => ("បានទាញ", t.name.as_str()),
@@ -1334,6 +1341,7 @@ fn notifier(h: AppHandle, app: &Arc<App>) {
             ("error", false) => ("Could not finish", t.name.as_str()),
             ("queue-done", true) => ("ជួរបានបញ្ចប់", ""),
             ("queue-done", false) => ("Queue finished", ""),
+            ("queue-needs-you", _) => ("Galaxy Download Manager", needs.as_str()),
             ("info", km) => {
                 let msg = match (t.name.as_str(), km) {
                     ("quota-reached", true) => "អស់កូតាទាញយកហើយ៖ ការទាញយកត្រូវផ្អាករហូតដល់ចប់រយៈពេល",
@@ -1362,13 +1370,32 @@ pub fn run() {
     #[cfg(unix)]
     if let Err(e) = app::private_dir(&data) {
         eprintln!("GDM cannot use its data folder: {e}");
+        os::alert(
+            "Galaxy Download Manager",
+            &format!(
+                "GDM មិនអាចប្រើថតទិន្នន័យរបស់វាបានទេ។
+GDM cannot use its data folder.
+
+{e}"
+            ),
+        );
         std::process::exit(1);
     }
     let fresh = !data.join("settings.json").exists();
     let app = match App::open(&data) {
         Ok(a) => a,
         Err(e) => {
+            // a windowed build has no console: eprintln alone made GDM vanish without a word
             eprintln!("GDM cannot open its data folder: {e}");
+            let text = format!(
+                "GDM មិនអាចបើកទិន្នន័យរបស់វាបានទេ ហើយនឹងបិទ។
+GDM cannot open its data and will close.
+
+{}
+{e}",
+                data.display()
+            );
+            os::alert("Galaxy Download Manager", &text);
             std::process::exit(1);
         }
     };
@@ -1511,7 +1538,7 @@ pub fn run() {
                     "settings" => show_main_nav(&a2, "settings".into()),
                     "pause" => {
                         let a = a2.clone();
-                        tauri::async_runtime::spawn(async move { a.pause_all().await });
+                        tauri::async_runtime::spawn(async move { a.pause_all(true).await });
                     }
                     "limit" => {
                         {
@@ -1568,7 +1595,9 @@ pub fn run() {
                             a.push_toast("video-link", "", &u);
                             return;
                         }
-                        if let Ok(id) = a.add_and_start(&u, None, None, vec![], false, false) {
+                        if let Some(id) = a.unfinished_job(&u) {
+                            capture(&a, &id);
+                        } else if let Ok(id) = a.add_and_start(&u, None, None, vec![], false, false) {
                             lock(&a.pending).push(id.clone());
                             capture(&a, &id);
                         }

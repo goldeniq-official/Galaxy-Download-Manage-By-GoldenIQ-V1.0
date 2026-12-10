@@ -565,12 +565,13 @@ impl Store {
     }
 
     /// sync queue: the finished job downloads again; the new file may replace only the published file object
-    /// recorded here (its file id), never another file that took the name meanwhile
+    /// recorded here (its file id), never another file that took the name meanwhile. The expected hash came from
+    /// the old file's `.sha256` sidecar: it is dropped and read again for the new file
     pub fn prepare_resync(&mut self, id: &str) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(err)?;
         tx.execute(
             "UPDATE jobs SET replaces = file_id, state = 'queued', target = NULL, sha256 = NULL, file_id = NULL, done = 0, epoch = epoch + 1,
-                    protection = NULL, error_code = NULL, finished_at = NULL WHERE id = ?1 AND state IN ('complete', 'unprotected')",
+                    protection = NULL, error_code = NULL, finished_at = NULL, sha256_expected = NULL WHERE id = ?1 AND state IN ('complete', 'unprotected')",
             params![id],
         )
         .map_err(err)?;

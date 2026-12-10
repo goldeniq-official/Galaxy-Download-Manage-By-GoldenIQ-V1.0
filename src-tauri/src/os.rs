@@ -238,6 +238,24 @@ pub fn confirm(title: &str, text: &str) -> bool {
     unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES }
 }
 
+/// a native error box with one OK button (used before any window exists)
+#[cfg(unix)]
+pub fn alert(title: &str, text: &str) {
+    let (title, text) = (title.to_string(), text.to_string());
+    let _ = std::thread::spawn(move || {
+        tauri::async_runtime::block_on(
+            rfd::AsyncMessageDialog::new().set_title(title.as_str()).set_description(text.as_str()).set_level(rfd::MessageLevel::Error).show(),
+        )
+    })
+    .join();
+}
+
+#[cfg(windows)]
+pub fn alert(title: &str, text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OK | MB_ICONERROR | MB_SETFOREGROUND) };
+}
+
 /// queue finish actions (Q-02) on macOS / Linux: logind (`systemctl`, allowed for the active session) or the
 /// macOS ways that need no root (System Events asks apps to quit; `pmset sleepnow`)
 #[cfg(unix)]

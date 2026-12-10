@@ -45,7 +45,8 @@ pub fn pick(text: &str, exts: &[String]) -> Option<String> {
     (!ext.is_empty() && exts.iter().any(|e| e.eq_ignore_ascii_case(&ext))).then(|| u.to_string())
 }
 
-/// §04 YouTube row: a copied video page (youtube.com / youtu.be, exact host or subdomain by parsed host)
+/// §04 YouTube row: a copied video (youtube.com/watch?v=, /shorts/<id>, youtu.be/<id>; exact host or subdomain by
+/// parsed host). A channel, search or home page is no video.
 pub fn pick_video(text: &str) -> Option<String> {
     let t = text.trim();
     if t.len() > gdm_bridge::MAX_URL || t.contains(char::is_whitespace) {
@@ -53,8 +54,14 @@ pub fn pick_video(text: &str) -> Option<String> {
     }
     let u = url::Url::parse(t).ok()?;
     let h = u.host_str()?.to_ascii_lowercase();
-    let video = ["youtube.com", "youtu.be"].iter().any(|d| h == *d || h.ends_with(&format!(".{d}")));
-    (matches!(u.scheme(), "http" | "https") && u.username().is_empty() && video && u.path().len() > 1).then(|| u.to_string())
+    let on = |d: &str| h == d || h.ends_with(&format!(".{d}"));
+    let p = u.path();
+    let video = if on("youtube.com") {
+        (p == "/watch" && u.query_pairs().any(|(k, v)| k == "v" && !v.is_empty())) || p.strip_prefix("/shorts/").is_some_and(|id| !id.is_empty())
+    } else {
+        on("youtu.be") && p.len() > 1
+    };
+    (matches!(u.scheme(), "http" | "https") && u.username().is_empty() && video).then(|| u.to_string())
 }
 
 /// what the clipboard holds right now, if the monitor may read it (None = excluded, empty, or not text)
@@ -188,8 +195,20 @@ mod tests {
         ] {
             assert!(pick(no, &exts()).is_none(), "{no}");
         }
-        assert!(pick_video("https://www.youtube.com/watch?v=abc").is_some() && pick_video("https://youtu.be/abc").is_some());
-        for no in ["https://youtube.com.evil.net/watch", "https://notyoutube.com/x", "https://youtu.be/", "hunter2"] {
+        for yes in ["https://www.youtube.com/watch?v=abc", "https://youtu.be/abc", "https://m.youtube.com/shorts/xyz"] {
+            assert!(pick_video(yes).is_some(), "{yes}");
+        }
+        for no in [
+            "https://youtube.com.evil.net/watch",
+            "https://notyoutube.com/x",
+            "https://youtu.be/",
+            "hunter2",
+            "https://www.youtube.com/",
+            "https://www.youtube.com/@channel",
+            "https://www.youtube.com/results?search_query=x",
+            "https://www.youtube.com/watch",
+            "https://www.youtube.com/shorts/",
+        ] {
             assert!(pick_video(no).is_none(), "{no}");
         }
     }

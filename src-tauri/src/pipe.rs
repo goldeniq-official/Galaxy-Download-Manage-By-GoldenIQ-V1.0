@@ -210,7 +210,7 @@ fn link_creds(urls: Vec<String>, cookie: Option<String>, ua: Option<String>) -> 
 pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
     match m {
         Msg::Hello { browser, .. } => {
-            lock(&app.browsers_seen).insert(browser.chars().take(32).collect(), gdm_core::store::now());
+            app.browser_seen(browser.chars().take(32).collect());
             let s = lock(&app.settings).clone();
             json!({"ok": true, "ver": env!("CARGO_PKG_VERSION"), "catch": {
                 "enabled": s.catch_enabled, "exts": s.catch_exts, "min_kb": s.catch_min_kb, "skip": s.catch_skip,
@@ -246,6 +246,12 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
                 if m.contains_key(&hid) || m.len() >= 1000 || lock(&app.pending).len() >= 200 {
                     return json!({"ok": false, "error": "busy"}); // reused id or too many open proposals
                 }
+            }
+            // a second click on a link GDM already has unfinished: the browser drops its copy (ok + id) and the
+            // existing job's window shows; no handoff mapping, so a later Dup never removes the user's job
+            if let Some(id) = app.unfinished_job(&url) {
+                crate::capture(app, &id);
+                return json!({"ok": true, "id": id, "started": app.is_running(&id)});
             }
             let start = app.handoff_allowed();
             // a click on a LAN-form host (private IP, NAS, router, .local) on a LAN page: allowed like a typed
@@ -289,6 +295,9 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             }
             let mut ids = vec![];
             for (u, creds) in link_creds(urls, cookie, ua) {
+                if app.unfinished_job(&u).is_some() {
+                    continue; // already in the list: never put an existing job in Download Info (Cancel would remove it)
+                }
                 if let Ok(id) = app.add_and_start(&u, None, referrer.clone(), creds, false, false) {
                     ids.push(id);
                 }
