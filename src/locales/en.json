@@ -1,38 +1,31 @@
 {
   "app": "Galaxy Download Manager",
   "nav": {
-    "all": "All",
-    "active": "Downloading",
+    "all": "All downloads",
     "unfinished": "Unfinished",
-    "done": "Complete",
+    "done": "Finished",
     "cats": "Categories",
     "settings": "Settings",
     "queues": "Queues"
   },
   "title": {
     "all": "All downloads",
-    "active": "Downloading",
     "unfinished": "Unfinished",
-    "done": "Complete"
+    "done": "Finished"
   },
   "search": "Search name or link",
-  "add": "Add",
   "resumeAll": "Resume all",
   "pauseAll": "Pause all",
   "cols": {
     "name": "Name",
     "size": "Size",
-    "status": "Status",
     "speed": "Speed",
     "eta": "Time left",
     "added": "Added",
-    "type": "Type",
-    "menu": "Columns",
-    "left": "Move “{{c}}” left",
-    "right": "Move “{{c}}” right",
-    "hint": "Click to sort · right-click for columns"
+    "hint": "Click to sort",
+    "progress": "Progress"
   },
-  "empty": "Drop a link here or press “Add”",
+  "empty": "No downloads yet. Press Ctrl+V to paste a link, drop one here, or click Add link.",
   "noMatch": "Nothing found",
   "st": {
     "downloading": "Downloading {{p}}%",
@@ -79,7 +72,6 @@
     "remove": "Remove from list",
     "removeFile": "Delete file to Recycle Bin",
     "newName": "Download under a new name",
-    "info": "Details",
     "findVideo": "Find video on this page",
     "removeDone": "Remove all completed from the list"
   },
@@ -91,7 +83,6 @@
   },
   "d": {
     "title": "Details",
-    "speed": "Speed",
     "left": "Time left",
     "conns": "Connections",
     "folder": "Folder",
@@ -100,9 +91,7 @@
     "shaWait": "Computed when complete",
     "desc": "Note",
     "limit": "Speed limit for this file (KB/s, 0 = none)",
-    "none": "Select a download",
     "close": "Close",
-    "queue": "Queue",
     "connsLess": "Fewer connections",
     "connsMore": "More connections"
   },
@@ -167,10 +156,11 @@
     "updGithub": "Get it from GitHub"
   },
   "foot": {
-    "speed": "Total speed",
     "limitOn": "Speed limit: {{v}}",
     "limitOff": "Speed limit: off",
-    "items": "{{n}} items"
+    "items": "{{n}} items",
+    "total": "Total",
+    "hint": "double-click: open a finished file, or show progress"
   },
   "set": {
     "general": "General",
@@ -304,7 +294,6 @@
     "stop": "Stop queue",
     "running": "Running",
     "stopped": "Stopped",
-    "addTo": "Add to queue",
     "removeFrom": "Remove from queue",
     "refresh": "Refresh download address",
     "menu": "Download actions"
@@ -315,8 +304,7 @@
     "video": "Add video",
     "import": "Import",
     "export": "Export",
-    "scheduler": "Scheduler",
-    "grab": "Run site grabber"
+    "scheduler": "Scheduler"
   },
   "batch": {
     "title": "Add batch download",
@@ -592,5 +580,61 @@
   "win": {
     "min": "Minimise",
     "max": "Maximise / restore"
+  },
+  "tb": {
+    "add": "Add link",
+    "resume": "Resume",
+    "pause": "Pause",
+    "delete": "Delete",
+    "grab": "Grabber"
+  },
+  "list": {
+    "done": "Done",
+    "error": "Error",
+    "today": "Today {{t}}",
+    "yesterday": "Yesterday"
+  },
+  "rm": {
+    "copy": "Copy link",
+    "delete": "Delete",
+    "deleteFile": "Delete with file",
+    "more": "More",
+    "addTo": "Add to {{q}}"
+  },
+  "u": {
+    "s": "{{n}} s",
+    "min": "{{n}} min",
+    "h": "{{h}} h {{m}} min"
+  },
+  "pop": {
+    "titleA": "Download file",
+    "titleC": "Download complete",
+    "live": "Already downloading while you choose",
+    "saveTo": "Save to",
+    "change": "Change",
+    "moreA": "More: link, rename, queue, connections, note",
+    "moreB": "More: connections, speed limit, note, SHA-256, link",
+    "queue": "Queue for Later",
+    "later": "Later",
+    "download": "Download",
+    "of": "{{a}} of {{b}}",
+    "left": "{{t}} left",
+    "resume": "Resume",
+    "yes": "Yes",
+    "no": "No",
+    "limit": "Speed limit",
+    "none": "None",
+    "showDone": "Show when done",
+    "hide": "Hide",
+    "back": "Back",
+    "cancelAsk": "This download stops and leaves the list.",
+    "cancelYes": "Cancel download",
+    "in": "{{size}} in {{t}} · average {{v}}",
+    "checked": "Complete and checked: SHA-256 {{h}}",
+    "scanned": "Checked by your antivirus: no threat found",
+    "danger": "This is a program (.{{ext}}). Open it only if you trust where it came from.",
+    "openAnyway": "Open anyway",
+    "showMain": "Show in GDM",
+    "gone": "This download is no longer in the list."
   }
 }

@@ -17,7 +17,10 @@ fs.mkdirSync(SHOTS, { recursive: true });
 
 const SCREENS: Record<string, { q: string; w: number; h: number; then?: (p: Page) => Promise<void> }> = {
   list: { q: "scene=states", w: 1100, h: 700 },
-  details: { q: "scene=states", w: 1280, h: 760, then: async (p) => p.locator(".row").first().click() },
+  v2: { q: "scene=v2", w: 1120, h: 640, then: async (p) => p.locator(".row").first().click() },
+  "pop-a": { q: "w=dl&mockState=a", w: 520, h: 360 },
+  "pop-b": { q: "w=dl&mockState=b", w: 460, h: 310 },
+  "pop-c": { q: "w=dl&mockState=c", w: 460, h: 290 },
   info: { q: "scene=info", w: 1100, h: 700 },
   batch: { q: "scene=batch", w: 1100, h: 700 },
   settings: { q: "scene=states", w: 1100, h: 700, then: async (p) => p.locator(".rail .nav").last().click() },
@@ -32,7 +35,7 @@ const SCREENS: Record<string, { q: string; w: number; h: number; then?: (p: Page
 async function open(page: Page, q: string, w: number, h: number) {
   await page.setViewportSize({ width: w, height: h });
   await page.goto(`/?${q}`);
-  await page.waitForSelector("#shell");
+  await page.waitForSelector("#shell, #pop .ppad");
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(700); // first tick + 400 ms Info arming
 }
@@ -108,10 +111,9 @@ test("a download can be removed from its right-click menu, and all completed one
   await open(page, "scene=states&lang=en", 1100, 700);
   const done = await page.evaluate(() => document.querySelectorAll(".row .st.done").length);
   await page.locator(".row").nth(3).click({ button: "right" });
-  await page.locator(".menu .mi", { hasText: /^Remove from list$/ }).click();
+  await page.locator(".menu .mi", { hasText: /^Delete$/ }).click();
   await expect.poll(async () => (await calls(page, "job_remove")).length).toBe(1);
-  await page.locator(".row").nth(3).click({ button: "right" });
-  await page.locator(".menu .mi", { hasText: "Remove all completed" }).click();
+  await tasks(page, 5);
   await expect.poll(async () => (await calls(page, "job_remove")).length).toBeGreaterThan(1);
   expect(done).toBeGreaterThan(0);
 });
@@ -193,7 +195,7 @@ for (const name of ["list", "info", "settings", "onboarding1"])
     for (const lang of ["km", "en"])
       test(`dpi ${dpr * 100}% ${name} ${lang}`, async ({ browser }) => {
         const s = SCREENS[name];
-        const ctx = await browser.newContext({ viewport: { width: s.w, height: s.h }, deviceScaleFactor: dpr, reducedMotion: "reduce", baseURL: "http://127.0.0.1:1431" });
+        const ctx = await browser.newContext({ viewport: { width: s.w, height: s.h }, deviceScaleFactor: dpr, reducedMotion: "reduce", baseURL: test.info().project.use.baseURL });
         const page = await ctx.newPage();
         await open(page, `${s.q}&lang=${lang}&theme=dark`, s.w, s.h);
         if (s.then) {
@@ -232,6 +234,13 @@ for (const name of ["list", "info", "settings"])
 const G7SHOTS = path.join("docs", "evidence", "g7-shots");
 fs.mkdirSync(G7SHOTS, { recursive: true });
 const mainNav = (p: Page) => p.locator(".body > nav.rail > .nav");
+const queueNav = (p: Page) => p.locator(".rail .qnav .nav").first();
+/** right-click a row and choose an item from its More submenu */
+const moreItem = async (p: Page, row: number, item: RegExp | string) => {
+  await p.locator(".row").nth(row).click({ button: "right" });
+  await p.locator(".menu .mi[aria-haspopup]").click();
+  await p.locator(".menu .mi", { hasText: item }).click();
+};
 const tasks = async (p: Page, i: number) => {
   await p.locator(".top .tb[aria-haspopup]").last().click();
   await p.locator(".menu .mi").nth(i).click();
@@ -245,10 +254,10 @@ const calls = (p: Page, cmd: string) =>
   p.evaluate((c) => ((window as unknown as { __calls?: [string, Record<string, unknown>][] }).__calls ?? []).filter((x) => x[0] === c).map((x) => x[1]), cmd);
 
 const G7: Record<string, { q: string; w: number; h: number; then?: (p: Page) => Promise<void> }> = {
-  queues: { q: "scene=states", w: 1280, h: 760, then: async (p) => mainNav(p).nth(10).click() },
+  queues: { q: "scene=states", w: 1280, h: 760, then: async (p) => queueNav(p).click() },
   rowmenu: { q: "scene=states", w: 1100, h: 700, then: async (p) => p.locator(".row").nth(6).click({ button: "right" }) },
   tasks: { q: "scene=states", w: 1100, h: 700, then: async (p) => p.locator(".top .tb[aria-haspopup]").last().click() },
-  qmenu: { q: "scene=states", w: 1100, h: 700, then: async (p) => p.locator(".top .tb[aria-haspopup]").first().click() },
+  rowmore: { q: "scene=states", w: 1100, h: 700, then: async (p) => { await p.locator(".row").nth(10).click({ button: "right" }); await p.locator(".menu .mi[aria-haspopup]").click(); } },
   batch: {
     q: "scene=states", w: 1100, h: 700,
     then: async (p) => {
@@ -263,8 +272,7 @@ const G7: Record<string, { q: string; w: number; h: number; then?: (p: Page) => 
   refresh: {
     q: "scene=states", w: 1100, h: 700,
     then: async (p) => {
-      await p.locator(".row").nth(10).click({ button: "right" });
-      await p.locator(".menu .mi", { hasText: /Refresh download address|យកអាសយដ្ឋានទាញយកថ្មី/ }).click();
+      await moreItem(p, 10, /Refresh download address|យកអាសយដ្ឋានទាញយកថ្មី/);
       await p.waitForSelector(".modal .btn-p", { timeout: 5000 });
     },
   },
@@ -297,7 +305,8 @@ const G7: Record<string, { q: string; w: number; h: number; then?: (p: Page) => 
 
 test("G8 §21 M1: About shows the voluntary support block and loads nothing from the network", async ({ page }) => {
   const outside: string[] = [];
-  page.on("request", (r) => { if (!r.url().startsWith("http://127.0.0.1:1431/") && !r.url().startsWith("data:")) outside.push(r.url()); });
+  const origin = test.info().project.use.baseURL + "/";
+  page.on("request", (r) => { if (!r.url().startsWith(origin) && !r.url().startsWith("data:")) outside.push(r.url()); });
   await open(page, "scene=states&lang=en&theme=dark", 1100, 700);
   await mainNav(page).last().click();
   await page.locator(".setnav .nav").last().click();
@@ -361,8 +370,7 @@ test("G7 batch: a pattern without * is refused with a message", async ({ page })
 
 test("G7 refresh address: Start over is the default button, Resume disabled when not strong", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1100, 700);
-  await page.locator(".row").nth(10).click({ button: "right" });
-  await page.locator(".menu .mi", { hasText: "Refresh download address" }).click();
+  await moreItem(page, 10, "Refresh download address");
   expect(await calls(page, "refresh_start")).not.toHaveLength(0);
   await expect(page.locator(".modal .btn-p")).toHaveText("Start over", { timeout: 5000 });
   await expect(page.locator(".modal .btn-p")).toBeFocused();
@@ -376,8 +384,7 @@ test("G7 refresh address: Start over is the default button, Resume disabled when
 
 test("G7 refresh address: a web page instead of the file says login needed", async ({ page }) => {
   await open(page, "scene=states&lang=en&refresh=html", 1100, 700);
-  await page.locator(".row").nth(10).click({ button: "right" });
-  await page.locator(".menu .mi", { hasText: "Refresh download address" }).click();
+  await moreItem(page, 10, "Refresh download address");
   await expect(page.locator(".modal .err-t")).toContainText("login needed", { timeout: 5000 });
   await expect(page.locator(".modal button", { hasText: "Start over" })).toHaveCount(0);
 });
@@ -453,11 +460,10 @@ test("G7 Download later puts the file in the chosen queue", async ({ page }) => 
 
 test("G7 queue: the queue node lists files in order, the context menu removes, reorder re-puts", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1280, 760);
-  await mainNav(page).nth(10).click();
+  await queueNav(page).click();
   await expect(page.locator(".row")).toHaveCount(3);
   await expect(page.locator(".row").first()).toContainText("dataset-2026-q3.zip");
-  await page.locator(".row").first().click({ button: "right" });
-  await page.locator(".menu .mi", { hasText: "Remove from queue" }).click();
+  await moreItem(page, 0, "Remove from queue");
   await expect(page.locator(".row")).toHaveCount(2);
   await setSec(3, async (p) => p.locator(".sbody .tabs .tab").nth(1).click())(page);
   await expect(page.locator(".sbody .hl-row")).toHaveCount(2);
@@ -506,18 +512,14 @@ test("G7 P1 #21: several links dropped on the main window each go to add_url", a
   await expect.poll(async () => (await calls(page, "add_url")).map((c) => c.url)).toEqual(["https://a.example.org/1.zip", "https://a.example.org/2.zip"]);
 });
 
-test("G7 P1 #27: a column header sorts, its menu hides a column; both are saved in settings.columns", async ({ page }) => {
+test("G7 P1 #27: a column header sorts, and the sort is saved in settings.columns (v2: the six columns are always shown)", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1100, 700);
+  await expect(page.locator(".cols .colh")).toHaveText(["Name", "Size", "Progress", "Speed", "Time left", "Added"]);
   await page.locator(".cols .colh", { hasText: "Size" }).click();
   await expect(page.locator(".cols [aria-sort=ascending]")).toHaveCount(1);
-  let set = await calls(page, "settings_set");
-  expect((set[set.length - 1].patch as { columns: string[] }).columns).toEqual(["name", "size", "status", "speed", "eta", "sort:size:asc"]);
+  const set = await calls(page, "settings_set");
+  expect((set[set.length - 1].patch as { columns: string[] }).columns).toEqual(["sort:size:asc"]);
   await expect(page.locator(".row").first()).toContainText("backup-nas.7z"); // unknown size first
-  await page.locator(".cols .colh", { hasText: "Speed" }).click({ button: "right" });
-  await page.locator(".menu .mi", { hasText: /^Speed$/ }).click();
-  await expect(page.locator(".cols .colh", { hasText: "Speed" })).toHaveCount(0);
-  set = await calls(page, "settings_set");
-  expect((set[set.length - 1].patch as { columns: string[] }).columns).toEqual(["name", "size", "status", "eta", "sort:size:asc"]);
 });
 
 test("G7 P1 #19/#26: remember a folder for the category; change the address of a stopped download", async ({ page }) => {
@@ -526,8 +528,7 @@ test("G7 P1 #19/#26: remember a folder for the category; change the address of a
   await expect(page.locator(".modal .url").first()).toHaveText("D:\\Lectures");
   expect(await calls(page, "category_pick_dir")).toEqual([{ id: expect.any(String), clear: false }]);
   await page.locator(".modal .btn-g", { hasText: "Cancel" }).click();
-  await page.locator(".row").nth(10).click({ button: "right" });
-  await page.locator(".menu .mi", { hasText: "Change address" }).click();
+  await moreItem(page, 10, "Change address");
   await page.locator(".modal input").fill("https://dl.example.org/new/report-q3.pdf");
   await page.locator(".modal .btn-p").click();
   await expect(page.locator(".modal")).toHaveCount(0);
@@ -542,4 +543,86 @@ test("G7 copied video link: a toast asks first, Choose quality opens the quality
   await expect(page.locator(".modal [role=radio]")).toHaveCount(4);
   expect(await calls(page, "media_probe")).toEqual([{ url: "https://video.example.org/watch?v=abc" }]);
   expect(await calls(page, "media_start")).toHaveLength(0);
+});
+
+// ---------- v2: the download window (?w=dl, Popup.tsx) and the dense main list ----------
+test("v2 window A: Change picks a folder for this job, Download confirms with it and the window becomes B", async ({ page }) => {
+  await open(page, "w=dl&mockState=a&lang=en", 520, 360);
+  await expect(page.locator(".hdr b")).toHaveText("Download file");
+  await expect(page.locator(".plive")).toContainText("Already downloading while you choose");
+  await page.locator(".pfield button", { hasText: "Change" }).click();
+  await expect(page.locator(".pfield .grow")).toHaveText("D:\\Setup");
+  await page.locator(".pacts .btn-p").click();
+  await expect.poll(async () => calls(page, "info_confirm")).toEqual([{ id: expect.any(String), name: "vscode-setup-x64-1.96.2.exe", category: "programs", later: false, dir: "D:\\Setup" }]);
+  await expect(page.locator(".pbig")).toBeVisible();
+  expect(await calls(page, "popup_close")).toHaveLength(0);
+});
+
+test("v2 window A: Esc cancels the capture and closes; Later queues it", async ({ page }) => {
+  await open(page, "w=dl&mockState=a&lang=en", 520, 360);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await calls(page, "popup_close")).length).toBe(1);
+  expect(await calls(page, "info_cancel")).toHaveLength(1);
+  await open(page, "w=dl&mockState=a&lang=en", 520, 360);
+  await page.locator(".pacts button", { hasText: "Later" }).click();
+  await expect.poll(async () => (await calls(page, "popup_close")).length).toBe(1);
+  expect((await calls(page, "info_confirm"))[0]).toMatchObject({ later: true });
+  expect(await calls(page, "queue_put")).toEqual([{ ids: [expect.any(String)], queue: "main" }]);
+});
+
+test("v2 window B: connection bars, Show when done is a setting, Cancel asks first, Hide only closes", async ({ page }) => {
+  await open(page, "w=dl&mockState=b&lang=en", 460, 310);
+  await expect(page.locator(".pbig")).toHaveText("47%");
+  await expect(page.locator(".psegs > i")).toHaveCount(8);
+  await page.locator(".pchk").click();
+  await expect.poll(async () => (await calls(page, "settings_set")).map((c) => c.patch)).toEqual([{ show_done: false }]);
+  await page.locator(".pacts .btn-g", { hasText: "Cancel" }).click();
+  expect(await calls(page, "job_remove")).toHaveLength(0);
+  await page.locator(".pacts .btn-p", { hasText: "Cancel download" }).click();
+  await expect.poll(async () => (await calls(page, "job_remove")).length).toBe(1);
+  await open(page, "w=dl&mockState=b&lang=en", 460, 310);
+  await page.locator(".pacts button", { hasText: "Hide" }).click();
+  await expect.poll(async () => (await calls(page, "popup_close")).length).toBe(1);
+  expect(await calls(page, "job_remove")).toHaveLength(0);
+});
+
+test("v2 window C: a program opens its folder on Enter; Open asks before running it", async ({ page }) => {
+  await open(page, "w=dl&mockState=c&lang=en", 460, 290);
+  await expect(page.locator(".psafe")).toContainText("SHA-256 a3f1…9c02");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await calls(page, "job_folder")).length).toBe(1);
+  await open(page, "w=dl&mockState=c&lang=en", 460, 290);
+  await page.locator(".pacts button", { hasText: /^Open$/ }).click();
+  await expect(page.locator(".pacts[role=alert]")).toContainText(".exe");
+  expect(await calls(page, "job_open")).toHaveLength(0);
+  await page.locator(".pacts button", { hasText: "Open anyway" }).click();
+  await expect.poll(async () => (await calls(page, "job_open")).length).toBe(1);
+});
+
+test("v2 list: Ctrl+click, Shift+click and Ctrl+A select; Delete and the toolbar act on every selected row", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  const rows = page.locator(".row");
+  await rows.nth(0).click();
+  await rows.nth(2).click({ modifiers: ["Control"] });
+  await expect(page.locator(".row.is-selected")).toHaveCount(2);
+  await rows.nth(5).click({ modifiers: ["Shift"] });
+  await expect(page.locator(".row.is-selected")).toHaveCount(4);
+  await page.locator(".top .tb", { hasText: "Delete" }).click();
+  await expect.poll(async () => (await calls(page, "job_remove")).length).toBe(4);
+  await rows.nth(0).click();
+  await page.keyboard.press("Control+a");
+  const n = await rows.count();
+  await expect(page.locator(".row.is-selected")).toHaveCount(n);
+  await page.keyboard.press("Delete");
+  await expect.poll(async () => (await calls(page, "job_remove")).length).toBe(4 + n);
+});
+
+test("v2 list: double-click opens a finished file, any other download opens its window", async ({ page }) => {
+  await open(page, "scene=v2&lang=en", 1120, 640);
+  await page.locator(".row").nth(0).dblclick();
+  await expect.poll(async () => (await calls(page, "popup_open")).length).toBe(1);
+  await page.locator(".row", { hasText: "podcast-episode-112.mp3" }).dblclick();
+  await expect.poll(async () => (await calls(page, "job_open")).length).toBe(1);
+  await expect(page.locator(".rail .nav", { hasText: "Downloading" })).toHaveCount(0);
+  await expect(page.locator(".rail .nav", { hasText: "General" })).toHaveCount(0); // a category with no downloads is hidden
 });

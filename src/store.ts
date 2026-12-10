@@ -5,7 +5,7 @@ import { create } from "zustand";
 import { api, type ImportPreview, type Live, type QueueView, type Row, type Settings, type Tick, type Toast } from "./api";
 import i18n from "./i18n";
 
-export type Nav = "all" | "active" | "unfinished" | "done" | `cat:${string}` | `q:${string}`;
+export type Nav = "all" | "unfinished" | "done" | `cat:${string}` | `q:${string}`;
 /** the one G7 dialog open at a time */
 export type Dlg = { k: "batch" } | { k: "video"; url?: string } | { k: "import"; pv: ImportPreview } | { k: "refresh"; id: string } | { k: "url"; id: string } | { k: "grab" };
 
@@ -16,7 +16,9 @@ interface S {
   rev: number;
   q: string;
   nav: Nav;
-  sel: string | null;
+  /** selected rows (Ctrl/Shift+click, Ctrl+A); cur = the row with keyboard focus and the Shift+click anchor */
+  sel: Set<string>;
+  cur: string | null;
   toasts: Toast[];
   tick: Tick | null;
   adding: boolean;
@@ -30,7 +32,7 @@ interface S {
   sec: string;
   setQ: (q: string) => void;
   setNav: (n: Nav) => void;
-  setSel: (id: string | null) => void;
+  setSel: (ids: string[], cur?: string | null) => void;
   setAdding: (b: boolean) => void;
   dismiss: (n: number) => void;
   saveSettings: (p: Partial<Settings>) => Promise<void>;
@@ -51,7 +53,8 @@ export const useStore = create<S>((set, get) => ({
   rev: -1,
   q: "",
   nav: "all",
-  sel: null,
+  sel: new Set(),
+  cur: null,
   toasts: [],
   tick: null,
   adding: false,
@@ -66,7 +69,7 @@ export const useStore = create<S>((set, get) => ({
     void get().refresh();
   },
   setNav: (nav) => set({ nav }),
-  setSel: (sel) => set({ sel }),
+  setSel: (ids, cur) => set({ sel: new Set(ids), cur: cur === undefined ? (ids[ids.length - 1] ?? null) : cur }),
   setAdding: (adding) => set({ adding }),
   dismiss: (n) => set({ toasts: get().toasts.filter((t) => t.n !== n) }),
   saveSettings: async (p) => {

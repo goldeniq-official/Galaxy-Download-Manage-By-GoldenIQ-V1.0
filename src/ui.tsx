@@ -59,23 +59,28 @@ function win() {
   }
 }
 
-/** GDM's own title bar (Mazer AppHeader): drag anywhere on it, double-click maximises; the window buttons sit in one
- *  glass pill and stay usable above every dialog. Not Tab stops, like a Windows title bar's (Win+arrows, Alt+F4). */
-export function TitleBar() {
+/** GDM's own title bar: drag anywhere on it, double-click maximises (main window). The window buttons stay usable above
+ *  every dialog and are not Tab stops, like a Windows title bar's (Win+arrows, Alt+F4). The download windows pass their
+ *  own title and close action (close there means Cancel, Hide or Dismiss, never a plain window close). */
+export function TitleBar({ title = "Galaxy Download Manager", min = true, max = true, onClose }: { title?: string; min?: boolean; max?: boolean; onClose?: () => void }) {
   const { t } = useTranslation();
   return (
     <header className="hdr" data-tauri-drag-region>
-      <img src="/gdm-icon-256.png" alt="" width={22} height={22} />
-      <b>Galaxy Download Manager</b>
+      <img src="/gdm-icon-256.png" alt="" width={16} height={16} />
+      <b data-tip-overflow data-tip={title}>{title}</b>
       <span className="sp" data-tauri-drag-region />
       <div className="wctl">
-        <button type="button" tabIndex={-1} aria-label={t("win.min")} data-tip={t("win.min")} data-tip-side="bottom" onClick={() => void win()?.minimize()}>
-          <Icon n="minus" />
-        </button>
-        <button type="button" tabIndex={-1} aria-label={t("win.max")} data-tip={t("win.max")} data-tip-side="bottom" onClick={() => void win()?.toggleMaximize()}>
-          <Icon n="square" />
-        </button>
-        <button type="button" tabIndex={-1} className="close" aria-label={t("d.close")} data-tip={t("d.close")} data-tip-side="bottom" onClick={() => void win()?.close()}>
+        {min && (
+          <button type="button" tabIndex={-1} aria-label={t("win.min")} data-tip={t("win.min")} data-tip-side="bottom" onClick={() => void win()?.minimize()}>
+            <Icon n="minus" />
+          </button>
+        )}
+        {max && (
+          <button type="button" tabIndex={-1} aria-label={t("win.max")} data-tip={t("win.max")} data-tip-side="bottom" onClick={() => void win()?.toggleMaximize()}>
+            <Icon n="square" />
+          </button>
+        )}
+        <button type="button" tabIndex={-1} className="close" aria-label={t("d.close")} data-tip={t("d.close")} data-tip-side="bottom" onClick={() => (onClose ? onClose() : void win()?.close())}>
           <Icon n="x" />
         </button>
       </div>
@@ -130,13 +135,16 @@ export const ftClass = (cat: string) => ({ compressed: "zip", video: "vid", musi
 export const ftIcon = (cat: string) =>
   ({ compressed: "file-zip", video: "file-video", music: "file-audio", documents: "file-doc", programs: "app-window" })[cat] ?? "file-doc";
 
-export interface MenuItem { label: string; onClick: () => void; checked?: boolean; disabled?: boolean }
+export interface MenuItem { label: string; onClick?: () => void; checked?: boolean; disabled?: boolean; sub?: MenuGroup[] }
 export interface MenuGroup { label?: string; items: MenuItem[] }
 
 /** popup menu (toolbar, Tasks, row context menu): fixed at x,y inside the window, arrows move, Esc/Tab/outside click close */
 export function Menu({ label, x, y, groups, onClose }: { label: string; x: number; y: number; groups: MenuGroup[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
+  // a "More" item swaps the menu's items for its own in place (one level, like a submenu that never leaves the window)
+  const [sub, setSub] = useState<MenuGroup[] | null>(null);
+  const shown = sub ?? groups;
   // the opener, kept once (StrictMode runs effects twice): Esc, Tab and a chosen item give focus back to it
   const back = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -145,7 +153,7 @@ export function Menu({ label, x, y, groups, onClose }: { label: string; x: numbe
     setPos({ left: Math.max(8, Math.min(x, innerWidth - r.width - 8)), top: Math.max(8, Math.min(y, innerHeight - r.height - 8)) });
     if (!el.contains(document.activeElement)) back.current = document.activeElement as HTMLElement | null;
     el.querySelector<HTMLElement>("[role^=menuitem]:not([disabled])")?.focus();
-  }, [x, y]);
+  }, [x, y, sub]);
   const close = (refocus: boolean) => {
     if (refocus) back.current?.focus?.();
     onClose();
@@ -157,6 +165,7 @@ export function Menu({ label, x, y, groups, onClose }: { label: string; x: numbe
     else if (e.key === "ArrowUp") items[(i - 1 + items.length) % items.length]?.focus();
     else if (e.key === "Home") items[0]?.focus();
     else if (e.key === "End") items[items.length - 1]?.focus();
+    else if (e.key === "ArrowRight" && (document.activeElement as HTMLElement | null)?.dataset.sub) (document.activeElement as HTMLElement).click();
     else if (e.key === "Escape" || e.key === "Tab") close(true);
     else return;
     e.preventDefault();
@@ -169,18 +178,21 @@ export function Menu({ label, x, y, groups, onClose }: { label: string; x: numbe
       className="fx mi"
       role={it.checked == null ? "menuitem" : "menuitemcheckbox"}
       aria-checked={it.checked}
+      aria-haspopup={it.sub ? "menu" : undefined}
+      data-sub={it.sub ? "1" : undefined}
       disabled={it.disabled}
-      onClick={() => (close(true), it.onClick())}
+      onClick={() => (it.sub ? setSub(it.sub) : (close(true), it.onClick?.()))}
     >
       <i aria-hidden="true">{it.checked && <Icon n="check" />}</i>
       <span>{it.label}</span>
+      {it.sub && <Icon n="caret-right" />}
     </button>
   );
   return createPortal(
     <>
       <div className="mscrim" onPointerDown={() => close(false)} onContextMenu={(e) => (e.preventDefault(), close(false))} />
       <div ref={ref} className="menu" role="menu" aria-label={label} style={pos} onKeyDown={onKey} onBlur={(e) => !ref.current?.contains(e.relatedTarget) && close(false)}>
-        {groups.map((g, gi) =>
+        {shown.map((g, gi) =>
           g.label ? (
             <div key={gi} role="group" aria-label={g.label}>
               <div className="mhead" aria-hidden="true">
