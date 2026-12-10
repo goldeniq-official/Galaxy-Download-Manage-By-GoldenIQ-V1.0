@@ -435,7 +435,9 @@ impl App {
             pending: Default::default(),
             toasts: Default::default(),
             toast_n: AtomicU64::new(0),
-            browsers_seen: Default::default(),
+            browsers_seen: Mutex::new(
+                std::fs::read(data.join("browsers.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
+            ),
             handoffs: Default::default(),
             handoff_jobs: Default::default(),
             banner: Mutex::new(banner),
@@ -560,6 +562,15 @@ impl App {
         let mut b = lock(&self.qbuckets);
         for q in &s.queues {
             b.entry(q.id.clone()).or_insert_with(|| limiter::Bucket::new(0)).set_rate(q.speed_kbps * 1024);
+        }
+    }
+
+    /// a browser's extension said hello; a new one is written to browsers.json so Settings › Browsers is right
+    /// after a restart (at most 16 names: the name comes from the extension)
+    pub fn browser_seen(&self, browser: String) {
+        let mut m = lock(&self.browsers_seen);
+        if m.insert(browser, gdm_core::store::now()).is_none() && m.len() <= 16 {
+            let _ = std::fs::write(self.data.join("browsers.json"), serde_json::to_vec(&*m).unwrap_or_default());
         }
     }
 
@@ -1203,8 +1214,10 @@ mod tests {
         lock(&app.settings).lang = "en".into();
         lock(&app.settings).limit_kbps = 321;
         app.save_settings().unwrap();
+        app.browser_seen("edge".into());
         drop(app);
         let again = App::open(&d).unwrap();
+        assert!(lock(&again.browsers_seen).contains_key("edge"), "a browser that said hello is remembered");
         let s2 = lock(&again.settings).clone();
         assert_eq!((s2.lang.as_str(), s2.limit_kbps), ("en", 321));
         // Q-01: settings_set never sets a hook, a download path or a sound path

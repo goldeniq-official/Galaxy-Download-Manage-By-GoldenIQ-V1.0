@@ -210,7 +210,7 @@ fn link_creds(urls: Vec<String>, cookie: Option<String>, ua: Option<String>) -> 
 pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
     match m {
         Msg::Hello { browser, .. } => {
-            lock(&app.browsers_seen).insert(browser.chars().take(32).collect(), gdm_core::store::now());
+            app.browser_seen(browser.chars().take(32).collect());
             let s = lock(&app.settings).clone();
             json!({"ok": true, "ver": env!("CARGO_PKG_VERSION"), "catch": {
                 "enabled": s.catch_enabled, "exts": s.catch_exts, "min_kb": s.catch_min_kb, "skip": s.catch_skip,
