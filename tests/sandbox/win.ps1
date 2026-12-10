@@ -6,7 +6,9 @@
 #   fg                    -> "<process>|<title>" of the foreground window
 #   win <process>         -> "x y w h" of that process's visible main window, client origin "cx cy", or "none"
 #   front <process>       -> brings that process's main window to the front
+#   wins <process>        -> every visible, not minimized window of the process: "x y w h cx cy; ..."
 #   list <process>        -> every visible top-level window of the process (class|title|rect)
+#   tray <item> [<item2>] -> right-clicks GDM's tray icon (UI Automation) and clicks the menu item: "ok" | what failed
 #   screen                -> primary monitor size "w h"
 #   area                  -> work area of the primary monitor "x y w h"
 param([string]$cmd, [string]$a1, [string]$a2)
@@ -34,20 +36,25 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   // the process's real top-level window: visible, titled, the biggest one (Process.MainWindowHandle is unreliable
   // for multi-process apps like Chromium and for GDM's hidden tray window)
-  public static IntPtr Top(string name, bool iconicToo) {
-    IntPtr best = IntPtr.Zero; long area = -1;
+  public static System.Collections.Generic.List<IntPtr> All(string name, bool iconicToo) {
+    var o = new System.Collections.Generic.List<IntPtr>();
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h) || (!iconicToo && IsIconic(h))) return true;
       var t = new StringBuilder(256); if (GetWindowText(h, t, 256) == 0) return true;
       int pid; GetWindowThreadProcessId(h, out pid);
       string pn; try { pn = System.Diagnostics.Process.GetProcessById(pid).ProcessName; } catch { return true; }
       if (!string.Equals(pn, name, StringComparison.OrdinalIgnoreCase)) return true;
-      R r; GetWindowRect(h, out r); long a = (long)(r.r - r.l) * (r.b - r.t);
+      R r; GetWindowRect(h, out r);
       // helper windows (single-instance "-siw", tao's event target) are 18x18 and draw nothing: not a window
       if ((r.r - r.l) < 100 || (r.b - r.t) < 100) return true;
-      if (a > area) { area = a; best = h; }
+      o.Add(h);
       return true;
     }, IntPtr.Zero);
+    return o;
+  }
+  public static IntPtr Top(string name, bool iconicToo) {
+    IntPtr best = IntPtr.Zero; long area = -1;
+    foreach (var h in All(name, iconicToo)) { R r; GetWindowRect(h, out r); long a = (long)(r.r - r.l) * (r.b - r.t); if (a > area) { area = a; best = h; } }
     return best;
   }
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
@@ -69,6 +76,20 @@ public static class W {
 }
 "@
 [W]::SetProcessDPIAware() | Out-Null
+# the visible frame (DWM extended frame bounds: GetWindowRect also counts the invisible resize borders), then the
+# client origin
+function Rect($h) {
+  $r = New-Object W+R
+  if ([W]::DwmGetWindowAttribute($h, 9, [ref]$r, 16) -ne 0) { [W]::GetWindowRect($h, [ref]$r) | Out-Null }
+  $c = New-Object W+P; [W]::ClientToScreen($h, [ref]$c) | Out-Null
+  "$($r.l) $($r.t) $($r.r - $r.l) $($r.b - $r.t) $($c.x) $($c.y)"
+}
+function Press($e, [bool]$right) {
+  $r = $e.Current.BoundingRectangle
+  [W]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)) | Out-Null; Start-Sleep -Milliseconds 150
+  $d, $u = if ($right) { 8, 16 } else { 2, 4 }
+  [W]::mouse_event($d, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60; [W]::mouse_event($u, 0, 0, 0, [IntPtr]::Zero)
+}
 switch ($cmd) {
   "shot" {
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -93,12 +114,9 @@ switch ($cmd) {
   "win" {
     $h = [W]::Top($a1, $false)
     if ($h -eq [IntPtr]::Zero) { "none"; break }
-    # the visible frame (DWM extended frame bounds): GetWindowRect also counts the invisible resize borders
-    $r = New-Object W+R
-    if ([W]::DwmGetWindowAttribute($h, 9, [ref]$r, 16) -ne 0) { [W]::GetWindowRect($h, [ref]$r) | Out-Null }
-    $c = New-Object W+P; [W]::ClientToScreen($h, [ref]$c) | Out-Null
-    "$($r.l) $($r.t) $($r.r - $r.l) $($r.b - $r.t) $($c.x) $($c.y)"
+    Rect $h
   }
+  "wins" { ([W]::All($a1, $false) | ForEach-Object { Rect $_ }) -join "; " }
   "front" {
     # what a user does before clicking in the browser while GDM's window is over it: GDM goes down (minimized:
     # a capture must bring it back by itself), the browser comes up maximized. Moving the foreground from another
@@ -114,6 +132,28 @@ switch ($cmd) {
     "ok"
   }
   "list" { [W]::List($a1) }
+  "tray" {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $AE = [System.Windows.Automation.AutomationElement]
+    $kids = [System.Windows.Automation.TreeScope]::Children
+    $byClass = { param($c) New-Object System.Windows.Automation.PropertyCondition($AE::ClassNameProperty, $c) }
+    $hit = { param($root, $pat) if ($root) { $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -like $pat } | Select-Object -First 1 } }
+    $bar = $AE::RootElement.FindFirst($kids, (& $byClass "Shell_TrayWnd"))
+    $icon = & $hit $bar "*Galaxy Download Manager*"
+    if (-not $icon) {
+      # hidden icons: open the overflow first (Windows 11 XAML flyout, Windows 10 classic window)
+      $more = & $hit $bar "Show hidden icons*"
+      if ($more) { Press $more $false; Start-Sleep -Milliseconds 900 }
+      foreach ($c in "TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow") { if (-not $icon) { $icon = & $hit $AE::RootElement.FindFirst($kids, (& $byClass $c)) "*Galaxy Download Manager*" } }
+    }
+    if (-not $icon) { "no tray icon"; break }
+    Press $icon $true; Start-Sleep -Milliseconds 700
+    $item = $null
+    foreach ($m in $AE::RootElement.FindAll($kids, (& $byClass "#32768"))) { foreach ($n in $a1, $a2) { if (-not $item -and $n) { $item = & $hit $m $n } } }
+    if (-not $item) { "no menu item"; break }
+    Press $item $false
+    "ok"
+  }
   "screen" {
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     "$($b.Width) $($b.Height)"
