@@ -250,6 +250,14 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             // a second click on a link GDM already has unfinished: the browser drops its copy (ok + id) and the
             // existing job's window shows; no handoff mapping, so a later Dup never removes the user's job
             if let Some(id) = app.unfinished_job(&url) {
+                // clicking it again is how people retry: a stopped or failed copy gets the browser's fresh cookie
+                // and starts again (one waiting in its Download window is left to the user)
+                if !app.is_running(&id) && !lock(&app.pending).contains(&id) {
+                    if !creds.is_empty() {
+                        let _ = app.engine.refresh_apply(&id, &url, creds);
+                    }
+                    app.start(&id, gdm_core::Unverified::Ask);
+                }
                 crate::capture(app, &id);
                 return json!({"ok": true, "id": id, "started": app.is_running(&id)});
             }
