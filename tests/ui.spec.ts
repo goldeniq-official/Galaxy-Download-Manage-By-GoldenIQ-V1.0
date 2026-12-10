@@ -41,6 +41,7 @@ for (const [name, s] of Object.entries(SCREENS))
   for (const lang of ["km", "en"])
     for (const theme of ["dark", "light"])
       test(`${name} ${lang} ${theme}`, async ({ page, context }) => {
+        if (name.startsWith("set")) test.slow(); // the dark focus probe screenshots every field: a settings page has many
         await open(page, `${s.q}&lang=${lang}&theme=${theme}`, s.w, s.h);
         if (s.then) {
           await s.then(page);
@@ -241,6 +242,12 @@ const setSec = (i: number, more?: (p: Page) => Promise<void>) => async (p: Page)
   await p.locator(".setnav .nav").nth(i).click();
   if (more) await more(p);
 };
+// Settings pages: 0 General, 1 Downloads, 2 Browsers, 3 Network, 4 About; Queues opens from Downloads
+const adv = async (p: Page) => p.locator(".sbody button[aria-expanded]", { hasText: /Advanced|កម្រិតខ្ពស់/ }).last().click();
+const setQueues = (more?: (p: Page) => Promise<void>) => setSec(1, async (p) => {
+  await p.locator("#set-downloads .opt").last().locator("button").click();
+  if (more) await more(p);
+});
 const calls = (p: Page, cmd: string) =>
   p.evaluate((c) => ((window as unknown as { __calls?: [string, Record<string, unknown>][] }).__calls ?? []).filter((x) => x[0] === c).map((x) => x[1]), cmd);
 
@@ -278,20 +285,22 @@ const G7: Record<string, { q: string; w: number; h: number; then?: (p: Page) => 
     },
   },
   countdown: { q: "scene=states&countdown=1", w: 1100, h: 700, then: async (p) => void (await p.waitForSelector(".cd")) },
-  "set-connection": { q: "scene=states", w: 1100, h: 700, then: setSec(2) },
+  "set-network-adv": { q: "scene=states", w: 1100, h: 700, then: setSec(3, adv) },
+  "set-downloads-adv": { q: "scene=states", w: 1100, h: 700, then: setSec(1, adv) },
+  "set-browsers-adv": { q: "scene=states", w: 1100, h: 700, then: setSec(2, adv) },
   "set-downloads": { q: "scene=states", w: 1100, h: 700, then: setSec(1) },
-  "set-queues": { q: "scene=states", w: 1100, h: 700, then: setSec(3) },
-  "set-queue-files": { q: "scene=states", w: 1100, h: 700, then: setSec(3, async (p) => p.locator(".sbody .tabs .tab").nth(1).click()) },
+  "set-queues": { q: "scene=states", w: 1100, h: 700, then: setQueues() },
+  "set-queues-adv": { q: "scene=states", w: 1100, h: 700, then: setQueues(adv) },
+  "set-queue-files": { q: "scene=states", w: 1100, h: 700, then: setQueues(async (p) => p.locator(".sbody .tabs .tab").nth(1).click()) },
   "set-proxy": {
     q: "scene=states", w: 1100, h: 700,
-    then: setSec(4, async (p) => {
+    then: setSec(3, async (p) => {
       await p.locator(".sbody .tabs").first().locator(".tab").nth(2).click();
       await p.locator(".sbody .tabs").nth(1).locator(".tab").nth(1).click();
     }),
   },
-  "set-logins": { q: "scene=states", w: 1100, h: 700, then: setSec(5) },
-  "set-sounds": { q: "scene=states", w: 1100, h: 700, then: setSec(6) },
-  "set-video": { q: "scene=states&comp=0", w: 1100, h: 700, then: setSec(7) },
+  "set-sounds": { q: "scene=states", w: 1100, h: 700, then: setSec(0) },
+  "set-video": { q: "scene=states&comp=0", w: 1100, h: 700, then: setSec(2) },
   "set-about": { q: "scene=states", w: 1100, h: 700, then: async (p) => { await mainNav(p).last().click(); await p.locator(".setnav .nav").last().click(); } },
 };
 
@@ -311,6 +320,7 @@ for (const [name, s] of Object.entries(G7))
   for (const lang of ["km", "en"])
     for (const theme of ["dark", "light"])
       test(`g7 ${name} ${lang} ${theme}`, async ({ page, context }) => {
+        if (name.startsWith("set")) test.slow(); // the dark focus probe screenshots every field: a settings page has many
         await open(page, `${s.q}&lang=${lang}&theme=${theme}`, s.w, s.h);
         if (s.then) await s.then(page);
         await page.waitForTimeout(400);
@@ -459,7 +469,7 @@ test("G7 queue: the queue node lists files in order, the context menu removes, r
   await page.locator(".row").first().click({ button: "right" });
   await page.locator(".menu .mi", { hasText: "Remove from queue" }).click();
   await expect(page.locator(".row")).toHaveCount(2);
-  await setSec(3, async (p) => p.locator(".sbody .tabs .tab").nth(1).click())(page);
+  await setQueues(async (p) => p.locator(".sbody .tabs .tab").nth(1).click())(page);
   await expect(page.locator(".sbody .hl-row")).toHaveCount(2);
   await page.locator(".sbody .hl-row").first().locator("button").nth(1).click();
   await expect(page.locator(".sbody .hl-row").first()).toContainText("report-q3.pdf");
@@ -471,6 +481,7 @@ test("G7 scheduler: Tasks > Scheduler opens queue settings; new queue; program o
   await open(page, "scene=states&lang=en", 1100, 700);
   await tasks(page, 4);
   await expect(page.locator(".sethead h2")).toHaveText("Queues and scheduler");
+  await adv(page);
   await page.locator(".sbody button", { hasText: "Choose program" }).click();
   await expect.poll(async () => (await calls(page, "hook_set")).length).toBe(1);
   expect((await calls(page, "hook_set"))[0]).toMatchObject({ queue: "main", pick: true, clear: false });
@@ -486,7 +497,7 @@ test("G7 scheduler: Tasks > Scheduler opens queue settings; new queue; program o
 
 test("G7 site login: the password is sent once and never kept in the form", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1100, 700);
-  await setSec(5)(page);
+  await setSec(3)(page);
   await page.locator(".sbody input").nth(0).fill("https://dl.example.com/members/");
   await page.locator(".sbody input").nth(1).fill("me");
   await page.locator(".sbody input[type=password]").fill("s3cret");
