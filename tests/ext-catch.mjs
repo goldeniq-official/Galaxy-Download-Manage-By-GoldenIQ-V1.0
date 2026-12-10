@@ -136,10 +136,12 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   const w = world();
   await w.ctx.hello(); // a fresh policy is known
   await w.create(dl({ id: 2, totalBytes: 10 }));
-  await w.create(dl({ id: 3, url: "https://h.test/f/doc.pdf", filename: "", mime: "application/pdf" }));
+  await w.create(dl({ id: 3, url: "https://h.test/f/doc.pdf", filename: "/dl/doc.pdf", mime: "application/pdf" }));
   await w.create(dl({ id: 4, url: "https://h.test/get.php?f=1", filename: "", mime: "" }));
+  await w.create(dl({ id: 5, url: "https://h.test/view.html?f=x.zip", filename: "", mime: "" }));
   check(!w.log.includes("pause:2") && !w.log.includes("pause:3") && !w.session.went?.length, `fresh policy: small or unlisted type left to the browser without a pause, silently (${w.log.join(" ")})`);
   check(w.log.includes("pause:4"), "a script name may still be a file: paused and GDM asked");
+  check(w.log.includes("pause:5"), "no browser name yet: a URL ending in .html may be a zip, so it is paused, not judged by the URL");
 }
 {
   const w = world({ resumeFails: true, answer: (m) => (m.t === "handoff" ? { ok: false } : { ok: true }) });

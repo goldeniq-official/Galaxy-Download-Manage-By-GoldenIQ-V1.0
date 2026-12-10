@@ -139,12 +139,14 @@ async function early(item: chrome.downloads.DownloadItem, bypass = policy?.bypas
   return methodOf(item) === "GET" ? "" : "post"; // POST/PUT: never replayed by GDM
 }
 /** the policy rules that need no GDM round trip and no file name from the browser. "" = may be caught */
-function cheap(item: chrome.downloads.DownloadItem, p: Catch): string {
+function cheap(item: chrome.downloads.DownloadItem, p: Catch, early = false): string {
   if (p.skip.some((s) => glob(s, (item.finalUrl || item.url).replace(/^https?:\/\//i, "")))) return "skip";
   const key = keyOf(item);
   if (key && key === p.force) return "";
   const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
   if (size > 0 && size < p.min_kb * 1024) return "small";
+  // before the pause only the browser's own name counts: a URL ending in .html may still be served as a zip
+  if (early && !item.filename) return "";
   const ext = extOf(nameOf(item));
   return ext && !SCRIPT.test(ext) && !p.exts.includes(ext) ? "type" : "";
 }
@@ -266,7 +268,7 @@ chrome.downloads.onCreated.addListener(async (created) => {
   // pausing a download GDM will not take is a risk for nothing (a server without Range support may not resume
   // it), so a fresh policy's cheap rules run first; with no fresh policy it is paused and GDM is asked
   const p = policy && Date.now() - lastHello < 60_000 ? policy : null;
-  const pre = (await early(created)) || (p ? (p.enabled ? cheap(created, p) : "disabled") : "");
+  const pre = (await early(created)) || (p ? (p.enabled ? cheap(created, p, true) : "disabled") : "");
   if (pre) return leave(created, pre, false);
   // pause BEFORE anything waits on GDM: a small file must not finish in the browser meanwhile
   try {
