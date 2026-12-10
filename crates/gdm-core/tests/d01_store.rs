@@ -16,15 +16,18 @@ async fn d01_truncated_database_restored_and_jobs_recovered() {
     let a = Fixture::start("127.0.0.1:0").await;
     let root = tmpdir("d01");
     let (db, dl) = (root.join("data").join("gdm.db"), root.join("Downloads"));
-    std::fs::create_dir_all(&dl).unwrap();
+    // job 2 sits in a folder the backup never saw (a category folder first used after the backup)
+    let video = dl.join("Video");
+    std::fs::create_dir_all(&video).unwrap();
     let (done_id, part_id);
     {
         let e = Engine::open(&db, quick()).unwrap();
         done_id = e.add(NewJob { url: a.url("/p/300000/50/0/a.bin"), dir: dl.clone(), typed: true, ..Default::default() }).unwrap();
         e.run(&done_id, Unverified::Ask, None).await.unwrap();
         e.store.lock().unwrap().backup().unwrap(); // the daily backup ran after job 1
-        part_id =
-            e.add(NewJob { url: a.url(&format!("/p/{}/51/1500000/b.bin", 48 * MIB)), dir: dl.clone(), typed: true, ..Default::default() }).unwrap();
+        part_id = e
+            .add(NewJob { url: a.url(&format!("/p/{}/51/1500000/b.bin", 48 * MIB)), dir: video.clone(), typed: true, ..Default::default() })
+            .unwrap();
         run_until_checkpoint(&e, &part_id, Unverified::Ask, Duration::from_secs(20)).await;
         assert!(e.job(&part_id).unwrap().done > 0, "job 2 checkpointed some bytes");
     } // engine closed: WAL checkpointed into the main file
@@ -34,6 +37,8 @@ async fn d01_truncated_database_restored_and_jobs_recovered() {
     let e = Engine::open(&db, quick()).unwrap();
     assert!(e.report.quarantined.is_some() && e.report.restored_from.is_some(), "{:?}", e.report);
     assert_eq!(e.job(&done_id).unwrap().state, "complete", "job from the backup is back");
+    assert!(e.job(&part_id).is_err(), "its folder is not in the backup");
+    assert_eq!(e.recover_sidecars(&[dl.clone(), video.clone()]).unwrap(), vec![part_id.clone()], "the app's folders are scanned too");
     let j2 = e.job(&part_id).expect("job 2 recovered from its sidecar");
     assert_eq!(j2.state, "paused");
     // W-02: the sidecar carries no "user typed this private address" intent: refused until confirmed again

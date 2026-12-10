@@ -424,6 +424,14 @@ impl App {
             media: Default::default(),
         });
         app.apply_limit();
+        if app.engine.report.restored_from.is_some() || app.engine.report.quarantined.is_some() {
+            // a backup older than the newest folders lists only some of them: the .part files in the download and
+            // category folders come back too
+            let cats = lock(&app.settings).categories.clone();
+            let mut dirs = vec![PathBuf::from(&lock(&app.settings).download_dir)];
+            dirs.extend(cats.iter().map(|c| app.category_dir(c)));
+            let _ = app.engine.recover_sidecars(&dirs);
+        }
         Ok(app)
     }
 
