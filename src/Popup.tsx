@@ -171,8 +171,8 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
     if (desc !== (r.description ?? "")) await api.desc(r.id, desc).catch(() => {});
     const nid = await api.infoConfirm(r.id, name, r.category, later, dir);
     if (later) {
-      await api.queuePut([nid], queue);
-      return void api.popupClose();
+      await api.queuePut([nid], queue).finally(() => void api.popupClose());
+      return;
     }
     if (settings.show_progress === false) return void api.popupClose();
     onId(nid);

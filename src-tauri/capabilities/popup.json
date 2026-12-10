@@ -28,6 +28,7 @@
     "allow-job-folder",
     "allow-job-detail",
     "allow-queue-list",
+    "allow-queue-put",
     "allow-job-conns",
     "allow-job-limit",
     "allow-job-desc",

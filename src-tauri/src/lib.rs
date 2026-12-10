@@ -286,9 +286,12 @@ fn queue_list(app: A) -> Vec<QueueView> {
 }
 
 #[tauri::command]
-fn queue_put(app: A, ids: Vec<String>, queue: Option<String>) -> R<()> {
+fn queue_put(app: A, w: tauri::WebviewWindow, ids: Vec<String>, queue: Option<String>) -> R<()> {
     if ids.len() > 100_000 {
         return Err("too-many".into());
+    }
+    for id in &ids {
+        own(&w, id)?;
     }
     app.queue_put(&ids, queue.as_deref())
 }
