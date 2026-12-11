@@ -288,7 +288,9 @@
     "open": "Open",
     "catchWhat": "What to catch",
     "soon": "Coming soon",
-    "helperUpdate": "Update video helper"
+    "helperUpdate": "Update video helper",
+    "sf": "Smart folders",
+    "sfS": "Which file types and websites go to which folder"
   },
   "ob": {
     "step": "Step {{n}} of 3",
@@ -660,6 +662,49 @@
     "danger": "This is a program (.{{ext}}). Open it only if you trust where it came from.",
     "openAnyway": "Open anyway",
     "showMain": "Show in GDM",
-    "gone": "This download is no longer in the list."
+    "gone": "This download is no longer in the list.",
+    "smart": "Smart folder",
+    "choose": "Choose folder",
+    "whyExt": "GDM picked \"{{auto}}\" by itself because .{{ext}} files go there. You changed it to \"{{to}}\".",
+    "whySite": "GDM picked \"{{auto}}\" by itself because of the website {{host}}. You changed it to \"{{to}}\".",
+    "whyNone": "No smart folder takes .{{ext}}, so GDM picked \"{{auto}}\". You changed it to \"{{to}}\".",
+    "learn": "Always put .{{ext}} files in \"{{to}}\""
+  },
+  "sf": {
+    "title": "Smart folders",
+    "manage": "Manage smart folders",
+    "new": "New smart folder",
+    "sub": "Each file goes to its own folder by itself, by file type or by website.",
+    "other": "Other",
+    "otherS": "Files no smart folder takes",
+    "change": "Change folder",
+    "reset": "Default folder",
+    "resetS": "Back to the folder inside Downloads",
+    "menu": "Folder options",
+    "rename": "Rename",
+    "delete": "Delete",
+    "addType": "Add type",
+    "addTypeSite": "Add type or site",
+    "enterAdd": "Enter to add",
+    "moreN": "+ {{n}} more",
+    "remove": "Remove {{x}}",
+    "moved": "{{x}} moved here from \"{{from}}\".",
+    "deleted": "\"{{name}}\" deleted. Its types now go to Other.",
+    "undo": "Undo",
+    "bad": "\"{{x}}\" is not a file type or a website.",
+    "name": "Name",
+    "icon": "Icon",
+    "folder": "Folder",
+    "inDownloads": "In Downloads",
+    "pick": "Choose folder",
+    "pickAfter": "You choose the folder after Create.",
+    "types": "File types and websites",
+    "typesHint": "srt, ass or youtube.com",
+    "create": "Create",
+    "e": {
+      "bad-name": "A name needs 1 to 40 characters.",
+      "too-many": "You can have at most 64 smart folders.",
+      "bad-id": "This change could not be saved."
+    }
   }
 }

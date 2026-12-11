@@ -156,13 +156,6 @@ span.bar { display: block; }
 .setdlg .sbody { padding: 0 20px 20px 24px; scrollbar-gutter: stable; }
 .setdlg .sec:first-child h3 { margin-top: 0; }
 
-/* Settings > Downloads: categories as one aligned grid, column names once on top */
-.cat-grid { display: grid; grid-template-columns: minmax(80px, .6fr) minmax(0, 1fr) minmax(0, 1fr) minmax(150px, .8fr); gap: 8px 10px; align-items: center; padding: 12px 16px 14px; }
-.cat-h, .cat-r { display: contents; }
-.cat-h > span { font-size: 12px; font-weight: 600; color: var(--tx-3); }
-.cat-r > b { font-weight: 600; color: var(--tx-1); }
-.cat-dir { display: flex; gap: 6px; min-width: 0; }
-.cat-dir .btn { flex: 1; min-width: 0; justify-content: flex-start; }
 .opt > .ico.lg { color: var(--tx-3); }
 .win:has(> .ob) { padding-top: 0; }
 .top .search { width: auto; flex: 1 1 260px; min-width: 140px; }
@@ -338,3 +331,76 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .bar.pbar.done { margin-top: 14px; }
 .row.is-selected .ext.danger { color: var(--tx-1); }
 @media (max-width: 759px) { .foot .cnt { display: none; } }
+
+/* ---------- Smart Folders (design/mockups/v2/smart-folders*.png): cards, chips, fill only.
+   One centre line per row: fixed heights, inline-flex + align-items:center, the same line-height for Khmer and Latin. ---------- */
+.rail .grp.sfgrp { display: none; align-items: center; gap: 2px; padding-inline-end: 4px; }
+@media (min-width: 760px) { .rail .grp.sfgrp { display: flex; } }
+.sfgrp > span { flex: 1; min-width: 0; }
+.sfg { width: 24px; height: 24px; display: grid; place-items: center; border-radius: var(--r-ctl); background: transparent; color: var(--tx-muted); cursor: pointer; }
+.sfg:hover { background: var(--chip-hover); color: var(--tx-1); }
+.sfg .ico { width: 14px; height: 14px; }
+.main.sfm { display: block; overflow: hidden; }
+.sfscroll { height: 100%; overflow: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; scrollbar-gutter: stable; }
+.sfscroll > * { flex: none; }
+.sfscroll > .err-line { margin: 0; min-height: 0; height: auto; }
+.sfscroll > .err-line:empty { display: none; }
+.sfhead { display: flex; align-items: center; gap: 12px; }
+.sfhead h1 { margin: 0; font-size: 18px; font-weight: 700; color: var(--tx-1); line-height: 1.5; }
+.sfhead p { margin: 0; }
+.sfcard { background: var(--row); border-radius: var(--r-box); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.sfcard .prow { align-items: center; }
+.sftile.ft { width: 36px; height: 36px; border-radius: var(--r-box); }
+.sftile.ft .ico { width: 20px; height: 20px; }
+.ft.gen { background: var(--chip); color: var(--tx-2); }
+.sfname { margin: 0; font-size: 15px; font-weight: 600; color: var(--tx-1); line-height: 1.5; }
+.sfcard .btn.sm { flex: none; }
+.btn.sm { line-height: 1.2; }
+.btn.sm .ico { width: 14px; height: 14px; }
+.sfdots { width: 32px; padding: 0; }
+.sfchips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sfchip { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 4px 0 10px; border-radius: var(--r-ctl); background: var(--chip); font-family: var(--f-mono), var(--f-khmer), monospace; font-size: 12px; line-height: 1.2; color: var(--tx-1); white-space: nowrap; }
+.sfchip.site { background: var(--accent-wash); }
+.sfchip > button { width: 20px; height: 20px; display: grid; place-items: center; border-radius: var(--r-xs); background: transparent; color: var(--tx-muted); cursor: pointer; }
+.sfchip > button:hover { background: var(--chip-hover); color: var(--tx-1); }
+.sfchip > button .ico { width: 11px; height: 11px; }
+button.sfchip.more { padding: 0 10px; color: var(--tx-3); font-family: var(--f-latin), var(--f-khmer), sans-serif; cursor: pointer; }
+button.sfchip.more:hover { background: var(--chip-hover); }
+.sfadd { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: var(--r-ctl); background: transparent; color: var(--accent); font-size: 12px; font-weight: 600; line-height: 1.2; cursor: pointer; white-space: nowrap; }
+.sfadd:hover { background: var(--accent-wash); }
+.sfadd .ico { width: 14px; height: 14px; }
+.sfaddin { display: inline-flex; align-items: center; gap: 10px; height: 26px; padding: 0 10px; border-radius: var(--r-ctl); background: var(--field-focus); line-height: 1.2; }
+.sfaddin input { width: 120px; background: transparent; color: var(--tx-1); caret-color: var(--accent); font-size: 12px; line-height: 1.2; padding: 0; }
+.sfaddin .meta { white-space: nowrap; line-height: 1.2; }
+.sfbad { font-size: 12px; line-height: 1.2; }
+.sfnote { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--tx-3); line-height: 1.5; }
+.sfnote .ico { width: 16px; height: 16px; color: var(--accent); }
+.sfnote .act { margin: 0; }
+.sfrename { min-height: 30px; max-width: 320px; }
+.sfrename input { padding: 3px 0; font-size: 15px; font-weight: 600; }
+.sfform { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 16px; }
+.sfform .fld { margin-top: 8px; }
+.sfform .fld > div > span, .sfform .fld > span:not(.in) { display: block; }
+.sficons { display: flex; flex-wrap: wrap; gap: 6px; }
+.sficon.ft { width: 32px; height: 32px; border-radius: var(--r-ctl); cursor: pointer; opacity: .55; }
+.sficon.ft .ico { width: 18px; height: 18px; }
+.sficon.ft[aria-checked="true"] { opacity: 1; filter: brightness(1.25); }
+.sfnew .mfoot { margin-top: 0; }
+.sfnew .err-line { margin: 0; }
+.sfform .prow .tabs { flex: none; }
+@media (max-width: 759px) { .sfform { grid-template-columns: minmax(0, 1fr); } }
+
+/* capture window A: "Smart folder | Choose folder" (smart-folders-capture.png) */
+.pfhead { margin-bottom: 6px; min-height: 30px; }
+.pfhead .plab { margin: 0; }
+.pfhead .tabs { padding: 2px; }
+.pfhead .tab { font-size: 12px; padding: 2px 10px; line-height: 1.6; }
+.pfield .in { gap: 8px; }
+.pfi.ft { width: 22px; height: 22px; }
+.pfpath { display: flex; align-items: center; gap: 6px; line-height: 1.5; }
+.pfpath > b { flex: none; font-weight: 600; color: var(--tx-1); }
+.pfpath > .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--tx-3); font-size: 12px; }
+.pfpath > .mono { white-space: nowrap; }
+.pwhy { margin: 6px 0 0; line-height: 1.6; }
+.pfield .check.pchk { margin-top: 6px; }
+.sficon.ft.fx:focus-visible { background: var(--focus-strong); color: var(--on-focus-strong); opacity: 1; filter: none; }

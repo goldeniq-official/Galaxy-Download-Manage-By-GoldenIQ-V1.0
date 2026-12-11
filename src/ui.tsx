@@ -134,6 +134,11 @@ export function Modal({ label, onClose, children, wide, tall, cls }: { label: st
 export const ftClass = (cat: string) => ({ compressed: "zip", video: "vid", music: "aud", documents: "doc", programs: "app" })[cat] ?? "app";
 export const ftIcon = (cat: string) =>
   ({ compressed: "file-zip", video: "file-video", music: "file-audio", documents: "file-doc", programs: "app-window" })[cat] ?? "file-doc";
+/** a smart folder's own icon (older settings have none: the one for its id) */
+export const catIcon = (c: { id: string; icon?: string }) => c.icon || (c.id === "general" ? "folder" : ftIcon(c.id));
+/** the tile colour follows the icon; the plain folder and Other are neutral */
+export const catTone = (c: { id: string; icon?: string }) =>
+  ({ "file-zip": "zip", "file-video": "vid", "file-audio": "aud", "file-doc": "doc", hash: "doc", globe: "doc", link: "doc", "app-window": "app", "download-simple": "app" })[catIcon(c)] ?? "gen";
 
 export interface MenuItem { label: string; onClick?: () => void; checked?: boolean; disabled?: boolean; sub?: MenuGroup[] }
 export interface MenuGroup { label?: string; items: MenuItem[] }

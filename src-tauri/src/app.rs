@@ -27,6 +27,110 @@ pub struct Category {
     /// "remember this folder for the category": an absolute folder chosen in the native picker only
     #[serde(default)]
     pub dir: String,
+    /// one of ICONS ("" = the default for the id)
+    #[serde(default)]
+    pub icon: String,
+}
+
+/// the icons the UI draws for a smart folder (design/mockups/icons.js names)
+pub const ICONS: &[&str] = &["folder", "file-zip", "file-doc", "file-audio", "app-window", "file-video", "hash", "globe", "link", "download-simple"];
+pub const MAX_CATEGORIES: usize = 64;
+
+fn default_icon(id: &str) -> &'static str {
+    match id {
+        "compressed" => "file-zip",
+        "documents" => "file-doc",
+        "music" => "file-audio",
+        "programs" => "app-window",
+        "video" => "file-video",
+        _ => "folder",
+    }
+}
+
+fn valid_cat_id(id: &str) -> bool {
+    (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn tidy_name(n: &str) -> Result<String, String> {
+    let n = n.trim();
+    if n.is_empty() || n.chars().count() > 40 || n.chars().any(char::is_control) {
+        return Err("bad-name".into());
+    }
+    Ok(n.to_string())
+}
+
+/// a sub-folder name of the download folder; "" stays "" (sanitize alone would make it "download")
+fn tidy_sub(sub: &str) -> String {
+    if sub.trim().is_empty() {
+        return String::new();
+    }
+    let s = gdm_core::name::sanitize(sub).replace(['\\', '/'], "");
+    if s == "_" {
+        String::new()
+    } else {
+        s
+    }
+}
+
+/// Smart Folders (docs/v2/contract.md §5): ids unique [a-z0-9-]{1,32}, `general` present and first, at most 64,
+/// names 1..40, a type in one folder only (first wins), none in `general`; a folder path is never taken from the
+/// patch (only the native picker sets it), and a new folder's sub-folder is its sanitized name
+pub fn check_categories(cats: Vec<Category>, old: &[Category]) -> Result<Vec<Category>, String> {
+    if cats.len() > MAX_CATEGORIES {
+        return Err("too-many".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut seen_ext = std::collections::HashSet::new();
+    let mut out: Vec<Category> = Vec::with_capacity(cats.len() + 1);
+    for mut c in cats {
+        if !valid_cat_id(&c.id) || !ids.insert(c.id.clone()) {
+            return Err("bad-id".into());
+        }
+        c.name_km = tidy_name(&c.name_km)?;
+        c.name_en = tidy_name(&c.name_en)?;
+        let prev = old.iter().find(|o| o.id == c.id);
+        c.sub = match prev {
+            None if c.id != "general" => tidy_sub(&c.name_en.replace(['/', '\\', ':'], " ")),
+            _ => tidy_sub(&c.sub),
+        };
+        c.dir = prev.map(|o| o.dir.clone()).unwrap_or_default();
+        if !ICONS.contains(&c.icon.as_str()) {
+            c.icon = default_icon(&c.id).into();
+        }
+        let exts = std::mem::take(&mut c.exts);
+        if c.id != "general" {
+            c.exts = exts
+                .iter()
+                .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|e| !e.is_empty() && e.len() <= 16 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+                .filter(|e| seen_ext.insert(e.clone()))
+                .collect();
+        }
+        c.sites = c
+            .sites
+            .iter()
+            .map(|p| p.trim().to_ascii_lowercase())
+            .filter(|p| !p.is_empty() && p.len() <= 253 && !p.contains(['/', ' ']))
+            .take(64)
+            .collect();
+        out.push(c);
+    }
+    match out.iter().position(|c| c.id == "general") {
+        Some(0) => {}
+        Some(i) => {
+            let g = out.remove(i);
+            out.insert(0, g);
+        }
+        None => {
+            if out.len() >= MAX_CATEGORIES {
+                return Err("too-many".into());
+            }
+            let mut g = default_categories().swap_remove(0);
+            g.dir = old.iter().find(|o| o.id == "general").map(|o| o.dir.clone()).unwrap_or_default();
+            out.insert(0, g);
+        }
+    }
+    Ok(out)
 }
 
 fn cat(id: &str, km: &str, en: &str, sub: &str, exts: &str) -> Category {
@@ -38,6 +142,7 @@ fn cat(id: &str, km: &str, en: &str, sub: &str, exts: &str) -> Category {
         exts: exts.split(' ').filter(|s| !s.is_empty()).map(String::from).collect(),
         sites: vec![],
         dir: String::new(),
+        icon: default_icon(id).into(),
     }
 }
 
@@ -48,7 +153,7 @@ fn cat(id: &str, km: &str, en: &str, sub: &str, exts: &str) -> Category {
 /// camera video. Split volumes sort with their archive (name::type_extension: .7z.001, .r00, .z01).
 pub fn default_categories() -> Vec<Category> {
     vec![
-        cat("general", "ទូទៅ", "General", "", ""),
+        cat("general", "ផ្សេងៗ", "Other", "", ""),
         cat("compressed", "ឯកសារបង្ហាប់", "Compressed", "Compressed", CAT_COMPRESSED),
         cat("documents", "ឯកសារ", "Documents", "Documents", CAT_DOCUMENTS),
         cat("music", "តន្ត្រី", "Music", "Music", CAT_MUSIC),
@@ -93,6 +198,13 @@ pub fn upgrade_defaults(s: &mut Settings) {
             }
         }
     }
+    // settings saved before 2026-12-11 turned general's "" sub into "download" (sanitize("")): files went to Downloads\download
+    for c in s.categories.iter_mut().filter(|c| c.id == "general" && c.sub == "download") {
+        c.sub.clear();
+    }
+    // a hand-edited or older settings file is repaired the same way a save is (general first, icons, one folder per type)
+    let old = s.categories.clone();
+    s.categories = check_categories(old.clone(), &old).unwrap_or_else(|_| default_categories());
 }
 
 /// what the browser hands to GDM (catch rules, §22): IDM's default "File Types" list (its R0* R1* RAR volumes
@@ -280,6 +392,21 @@ fn xdg_download_dir(home: &Path) -> Option<PathBuf> {
         None => PathBuf::from(v),
     };
     (p.is_absolute() && p != home).then_some(p)
+}
+
+/// the folder a file goes to: a site pattern first (when the address is known), then its type, else `general`
+pub fn pick_category<'a>(cats: &'a [Category], name: &str, url: Option<&str>) -> &'a Category {
+    let host = url.and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(String::from));
+    let by_site = host.and_then(|h| cats.iter().find(|c| c.sites.iter().any(|p| gdm_core::host_match(p, &h))));
+    let e = ext_of(name);
+    by_site.or_else(|| cats.iter().find(|c| !e.is_empty() && c.exts.contains(&e))).unwrap_or(&cats[0])
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
 }
 
 /// the type a name sorts by (split volumes take their archive's type); danger uses name::dangerous
@@ -488,28 +615,11 @@ impl App {
             cur[k] = v;
         }
         let mut s: Settings = serde_json::from_value(cur).map_err(|e| e.to_string())?;
-        for c in &mut s.categories {
-            c.sub = gdm_core::name::sanitize(&c.sub).replace(['\\', '/'], "");
-            if c.sub == "_" {
-                c.sub.clear();
-            }
-            c.exts =
-                c.exts.iter().map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase()).filter(|e| !e.is_empty() && e.len() <= 16).collect();
-        }
         s.max_conns = s.max_conns.clamp(1, 32);
         {
             let old = lock(&self.settings);
             s.hooks = old.hooks.clone();
-            for c in &mut s.categories {
-                c.dir = old.categories.iter().find(|o| o.id == c.id).map(|o| o.dir.clone()).unwrap_or_default();
-                c.sites = c
-                    .sites
-                    .iter()
-                    .map(|p| p.trim().to_ascii_lowercase())
-                    .filter(|p| !p.is_empty() && p.len() <= 253 && !p.contains(['/', ' ']))
-                    .take(64)
-                    .collect();
-            }
+            s.categories = check_categories(std::mem::take(&mut s.categories), &old.categories)?;
             s.user_agent = s.user_agent.chars().filter(|c| !c.is_control()).take(512).collect();
             s.site_agents.retain(|a| !a.host.trim().is_empty() && !a.ua.chars().any(|c| c.is_control()) && a.ua.len() <= 512);
             s.site_logins = old.site_logins.clone();
@@ -580,16 +690,12 @@ impl App {
     }
 
     pub fn category_for(&self, name: &str) -> Category {
-        let e = ext_of(name);
-        let cats = lock(&self.settings).categories.clone();
-        cats.iter().find(|c| !e.is_empty() && c.exts.iter().any(|x| x == &e)).cloned().unwrap_or_else(|| cats[0].clone())
+        pick_category(&lock(&self.settings).categories, name, None).clone()
     }
 
-    /// a site pattern decides first (P1 #19), then the file type
+    /// the smart folder a download goes to by itself: a site pattern decides first (P1 #19), then the file type
     pub fn category_for_url(&self, name: &str, url: &str) -> Category {
-        let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
-        let cats = lock(&self.settings).categories.clone();
-        cats.into_iter().find(|c| c.sites.iter().any(|p| gdm_core::host_match(p, &host))).unwrap_or_else(|| self.category_for(name))
+        pick_category(&lock(&self.settings).categories, name, Some(url)).clone()
     }
 
     pub fn category_dir(&self, c: &Category) -> PathBuf {
@@ -606,11 +712,12 @@ impl App {
 
     pub fn rows(&self, q: Option<&str>) -> Result<Vec<RowView>, String> {
         let rows = lock(&self.engine.store).list(q, 20_000)?;
+        let cats = lock(&self.settings).categories.clone();
         Ok(rows
             .into_iter()
             .map(|row| {
-                let c = self.category_for(&row.name);
-                RowView { category: c.id, dangerous: gdm_core::name::dangerous(&row.name), ext: ext_of(&row.name), row }
+                let category = pick_category(&cats, &row.name, Some(&row.url)).id.clone();
+                RowView { category, dangerous: gdm_core::name::dangerous(&row.name), ext: ext_of(&row.name), row }
             })
             .collect())
     }
@@ -1074,16 +1181,17 @@ impl App {
     ) -> Result<String, String> {
         lock(&self.pending).retain(|p| p != id);
         let j = self.engine.job(id).map_err(|e| e.code())?;
-        let cur_cat = self.category_for(&j.name).id;
+        let cats = lock(&self.settings).categories.clone();
         let name_changed = name.as_deref().is_some_and(|n| gdm_core::name::sanitize(n) != j.name);
-        let cat_changed = category.as_deref().is_some_and(|c| c != cur_cat);
-        let dir_changed = dir.as_ref().is_some_and(|d| std::fs::canonicalize(d).ok() != std::fs::canonicalize(&j.dir).ok());
+        // the folder decides, not the id: a type just moved to the chosen folder ("Always put .x in ...") still moves the job
+        let cat_changed = dir.is_none()
+            && category.as_deref().and_then(|c| cats.iter().find(|x| x.id == c)).is_some_and(|c| !same_dir(&self.category_dir(c), &j.dir));
+        let dir_changed = dir.as_ref().is_some_and(|d| !same_dir(d, &j.dir));
         let finished = matches!(j.state.as_str(), "complete" | "unprotected");
         let mut id = id.to_string();
         if (name_changed || cat_changed || dir_changed) && !finished {
             let new_name = name.unwrap_or(j.name.clone());
-            let cats = lock(&self.settings).categories.clone();
-            let c = category.and_then(|c| cats.iter().find(|x| x.id == c).cloned()).unwrap_or_else(|| self.category_for(&new_name));
+            let c = category.and_then(|c| cats.iter().find(|x| x.id == c).cloned()).unwrap_or_else(|| self.category_for_url(&new_name, &j.url));
             let dir = dir.unwrap_or_else(|| self.category_dir(&c));
             std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
             // the browser's cookie follows the renamed job; a login is applied again by `start` (never copied)
@@ -1189,6 +1297,84 @@ mod tests {
             );
         }
     }
+    /// Smart Folders (contract §5): the save rules
+    #[test]
+    fn smart_folders_validation() {
+        let old = default_categories();
+        let ok = |c: Vec<Category>| check_categories(c, &old);
+        let ids = |c: &[Category]| c.iter().map(|x| x.id.clone()).collect::<Vec<_>>();
+        // the defaults pass unchanged: no type in two folders, every icon known
+        assert_eq!(ok(old.clone()).unwrap(), old);
+        // duplicate or malformed ids are refused
+        let mut dup = old.clone();
+        dup.push(dup[1].clone());
+        assert_eq!(ok(dup), Err("bad-id".into()));
+        for bad in ["", "Video", "a b", "../x", &"x".repeat(33)] {
+            let mut c = old.clone();
+            c[2].id = bad.into();
+            assert_eq!(ok(c), Err("bad-id".into()), "{bad:?}");
+        }
+        // general missing comes back first; general moved goes back first
+        let r = ok(old[1..].to_vec()).unwrap();
+        assert_eq!(r[0].id, "general");
+        assert_eq!(r.len(), old.len());
+        let mut moved = old.clone();
+        moved.rotate_left(1);
+        assert_eq!(ids(&ok(moved).unwrap()), ids(&old));
+        // a type lives in one folder: the first wins; ".MKV" is "mkv"; junk and general's types are dropped
+        let mut two = old.clone();
+        two[0].exts = vec!["pdf".into()];
+        two[4].exts.push(".MKV".into()); // programs, before video
+        two[4].exts.push("a b".into());
+        let r = ok(two).unwrap();
+        assert!(r[0].exts.is_empty(), "nothing is added to Other");
+        assert!(r[4].exts.contains(&"mkv".into()) && !r[4].exts.contains(&"a b".into()));
+        assert!(!r[5].exts.contains(&"mkv".into()), "moved, not in two folders");
+        // at most 64 folders
+        let mut many = old.clone();
+        for i in 0..(MAX_CATEGORIES + 1 - old.len()) {
+            many.push(Category { id: format!("f-{i}"), ..cat("x", "x", "x", "", "") });
+        }
+        assert_eq!(ok(many.clone()), Err("too-many".into()));
+        many.pop();
+        assert_eq!(ok(many).unwrap().len(), MAX_CATEGORIES);
+        // names 1..40 characters, no control characters
+        for bad in ["", "   ", "a\nb", &"ក".repeat(41)] {
+            let mut c = old.clone();
+            c[3].name_km = bad.into();
+            assert_eq!(ok(c), Err("bad-name".into()), "{bad:?}");
+        }
+        // a new folder: sub from its name, icon checked, folder path never from the patch; an old one keeps its path
+        let mut olds = old.clone();
+        olds[5].dir = r"D:\Films".into();
+        let mut c = olds.clone();
+        c[5].dir = String::new();
+        c.push(Category {
+            id: "lessons".into(),
+            name_km: "មេរៀន".into(),
+            name_en: "Lessons: week/1".into(),
+            sub: "x".into(),
+            dir: r"C:\Windows".into(),
+            icon: "bomb".into(),
+            ..cat("x", "x", "x", "", "srt")
+        });
+        let r = check_categories(c, &olds).unwrap();
+        let n = r.last().unwrap();
+        assert_eq!((n.sub.as_str(), n.dir.as_str(), n.icon.as_str()), ("Lessons  week 1", "", "folder"));
+        assert_eq!(r[5].dir, r"D:\Films");
+        assert_eq!(r[0].sub, "", "Other stays the download folder itself");
+        // an old file without icons gets the default per id
+        let v: Category =
+            serde_json::from_value(serde_json::json!({"id": "music", "name_km": "a", "name_en": "a", "sub": "Music", "exts": []})).unwrap();
+        assert_eq!(check_categories(vec![v], &[]).unwrap()[1].icon, "file-audio");
+        // the auto pick: site first, then type, else Other
+        let mut s = old.clone();
+        s[1].sites = vec!["*.example.com".into()];
+        assert_eq!(pick_category(&s, "a.mp4", Some("https://dl.example.com/a.mp4")).id, "compressed");
+        assert_eq!(pick_category(&s, "a.mp4", Some("https://other.org/a.mp4")).id, "video");
+        assert_eq!(pick_category(&s, "a.xyz", None).id, "general");
+    }
+
     /// X-02: a made-up id resolves to nothing (commands look paths up by id, never take them from the UI)
     #[test]
     fn x02_fake_job_id_refused_and_settings_survive_damage() {

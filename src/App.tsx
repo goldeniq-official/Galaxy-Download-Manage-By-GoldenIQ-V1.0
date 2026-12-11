@@ -10,14 +10,17 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { api, droppedLinks, errText, fileName, type Live, type QueueView, type Row } from "./api";
 import { useStore, type Nav } from "./store";
 import { bytes, eta, isActive, isDone, speed, view, type Action, type View } from "./status";
-import { ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, type MenuGroup, type MenuItem } from "./ui";
+import { catIcon, ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, type MenuGroup, type MenuItem } from "./ui";
 import { Onboarding, SettingsView, useBrowsers } from "./Settings";
 import { Countdown, G7Dialogs, qName, QueueSelect, rememberDir } from "./Dialogs";
+import { SmartFolders } from "./SmartFolders";
+import i18n from "./i18n";
 
 const NONE: Row[] = []; // a stable empty list: a new [] in a selector re-renders forever (React #185)
 const LINK = /^https?:\/\/\S+$/i;
 
-export const catName = (lang: string, c: { name_km: string; name_en: string }) => (lang === "en" ? c.name_en : c.name_km);
+/** a smart folder's name; `general` is always "Other" (files no smart folder takes) */
+export const catName = (lang: string, c: { id?: string; name_km: string; name_en: string }) => (c.id === "general" ? i18n.t("sf.other", { lng: lang }) : lang === "en" ? c.name_en : c.name_km);
 /** a video page (not a file): it goes to "Add video" (quality list) instead of being downloaded as an HTML page */
 const videoPage = (u: string) => /^https?:\/\/((www|m|music)\.)?(youtube\.com\/(watch|shorts\/|live\/)|youtu\.be\/)/i.test(u.trim());
 /** a link typed, pasted or added: video pages open the quality list, everything else is a download */
@@ -119,11 +122,20 @@ function Shell() {
             <NavBtn ic="list-bullets" label={t("nav.all")} n={counts.all} sel={nav === "all"} onClick={() => setNav("all")} />
             <NavBtn ic="download-simple" label={t("nav.unfinished")} n={counts.unfinished} sel={nav === "unfinished"} sub onClick={() => setNav("unfinished")} />
             <NavBtn ic="check-circle" label={t("nav.done")} n={counts.done} sel={nav === "done"} sub onClick={() => setNav("done")} />
-            <div className="grp">{t("nav.cats")}</div>
+            <div className="grp sfgrp">
+              <span>{t("sf.title")}</span>
+              <button type="button" className="fx sfg" aria-label={t("sf.manage")} data-tip={t("sf.manage")} onClick={() => useStore.setState({ nav: "smart", sfNew: false })}>
+                <Icon n="gear-six" />
+              </button>
+              <button type="button" className="fx sfg" aria-label={t("sf.new")} data-tip={t("sf.new")} onClick={() => useStore.setState({ nav: "smart", sfNew: true })}>
+                <Icon n="plus" />
+              </button>
+            </div>
+            <NavBtn ic="folder" label={t("sf.manage")} sel={nav === "smart"} onClick={() => useStore.setState({ nav: "smart", sfNew: false })} />
             {settings!.categories
               .filter((c) => counts["cat:" + c.id] || nav === `cat:${c.id}`)
               .map((c) => (
-                <NavBtn key={c.id} ic={c.id === "general" ? "folder" : ftIcon(c.id)} label={catName(lang, c)} n={counts["cat:" + c.id] ?? 0} sel={nav === `cat:${c.id}`} onClick={() => setNav(`cat:${c.id}`)} />
+                <NavBtn key={c.id} ic={catIcon(c)} label={catName(lang, c)} n={counts["cat:" + c.id] ?? 0} sel={nav === `cat:${c.id}`} onClick={() => setNav(`cat:${c.id}`)} />
               ))}
             <div className="grp">{t("nav.queues")}</div>
             {queues.map((q) => (
@@ -144,7 +156,7 @@ function Shell() {
             <div className="sp" />
             <NavBtn ic="gear-six" label={t("nav.settings")} sel={setOpen} onClick={() => useStore.setState({ settingsOpen: true })} />
           </nav>
-          <Main onWhy={setWhy} />
+          {nav === "smart" ? <SmartFolders /> : <Main onWhy={setWhy} />}
         </div>
       </div>
       {menu && <Menu {...menu} onClose={() => setMenu(null)} />}

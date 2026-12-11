@@ -28,3 +28,34 @@ async fn one_job_per_unfinished_link_and_a_finished_job_keeps_its_file() {
     drop(app);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Smart Folders (contract §5): the capture's default is the auto pick (site first), confirming it keeps the job;
+/// "Always put .x in <folder>" saves the move first, and the job still goes to that folder
+#[tokio::test(flavor = "multi_thread")]
+async fn smart_folder_default_and_learned_type() {
+    let d = std::env::temp_dir().join(format!("gdm-app-sf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let app = App::open(&d.join("data")).unwrap();
+    let dl = d.join("dl");
+    std::fs::create_dir_all(&dl).unwrap();
+    lock(&app.settings).download_dir = dl.display().to_string();
+    let mut cats = lock(&app.settings).categories.clone();
+    cats.iter_mut().find(|c| c.id == "video").unwrap().sites = vec!["127.0.0.1".into()];
+    *lock(&app.settings) = app.merge_settings(serde_json::json!({ "categories": cats })).unwrap();
+    let a = app.add_and_start("http://127.0.0.1:9/notes.zip", None, None, vec![], true, false).unwrap();
+    let row = |id: &str| app.rows(None).unwrap().into_iter().find(|r| r.row.id == id).unwrap();
+    assert_eq!(row(&a).category, "video", "the site decides first, and the list says so");
+    assert_eq!(app.info_confirm(&a, None, Some("video".into()), true, None).await.unwrap(), a, "the auto pick: same job");
+    // learn: .pdf moves to Music, then the capture is confirmed with Music
+    let b = app.add_and_start("http://localhost:9/book.pdf", None, None, vec![], true, false).unwrap();
+    assert_eq!(row(&b).category, "documents");
+    let mut cats = lock(&app.settings).categories.clone();
+    cats.iter_mut().find(|c| c.id == "documents").unwrap().exts.retain(|e| e != "pdf");
+    cats.iter_mut().find(|c| c.id == "music").unwrap().exts.push("pdf".into());
+    *lock(&app.settings) = app.merge_settings(serde_json::json!({ "categories": cats })).unwrap();
+    let c = app.info_confirm(&b, None, Some("music".into()), true, None).await.unwrap();
+    assert_ne!(c, b, "the job moved even though its type now belongs to Music");
+    assert_eq!(app.engine.job(&c).unwrap().dir, dl.join("Music"));
+    drop(app);
+    let _ = std::fs::remove_dir_all(&d);
+}

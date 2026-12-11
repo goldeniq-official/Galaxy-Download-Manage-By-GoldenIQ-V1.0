@@ -31,7 +31,7 @@ export interface UpdateStatus { state: string; version: string | null; security:
 /** popups: jobs shown in a download window (dl-*), the main window's Info dialog skips them;
  *  nav: one-shot request for the main window ("add", "settings", "job:<id>") from the tray or a download window */
 export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast[]; update: UpdateStatus; banner: string | null; store_build: boolean; popups: string[]; nav: string | null }
-export interface Category { id: string; name_km: string; name_en: string; sub: string; exts: string[]; sites: string[]; dir: string }
+export interface Category { id: string; name_km: string; name_en: string; sub: string; exts: string[]; sites: string[]; dir: string; icon: string }
 export interface Settings {
   lang: string; theme: string; onboarded: boolean; download_dir: string; max_conns: number; limit_on: boolean; limit_kbps: number;
   catch_enabled: boolean; catch_exts: string[]; catch_min_kb: number; catch_skip: string[]; force_key: string; bypass_key: string;
