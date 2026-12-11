@@ -613,7 +613,7 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
                             // backoff: a dropped connection retries at once, then 2, 4 ... 64 s, so a Wi-Fi drop of a
                             // few seconds does not burn the whole budget in milliseconds
                             let tries = segs[i].tries;
-                            let wait = match e { WErr::RetryAfter(s) => { target = (target / 2).max(1); if let Some(l) = &cfg.learned { l.store(target, Ordering::Relaxed); } s } WErr::Backoff => 1u64 << tries.min(6), _ if tries <= 1 => 0, _ => 1u64 << (tries - 1).min(6) };
+                            let wait = match e { WErr::RetryAfter(s) => { target = (target / 2).max(1); ramp_stopped = true; if let Some(l) = &cfg.learned { l.store(target, Ordering::Relaxed); } s } WErr::Backoff => 1u64 << tries.min(6), _ if tries <= 1 => 0, _ => 1u64 << (tries - 1).min(6) };
                             if !ranged {
                                 // no resume without ranges: start over in a new epoch
                                 let e2 = epoch_cell.fetch_add(1, Ordering::SeqCst) + 1;
@@ -640,13 +640,21 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
                     let w = l.want_conns.load(Ordering::Relaxed);
                     if ranged && w > 0 { target = w.clamp(1, MAX_CONNS); ramp_stopped = true; }
                 }
-                // ramp: +1 every 2 s while total speed rose >= 10 % since the last add (received bytes)
+                // ramp, every second while total speed rose >= 10 % since the last step (received bytes): +1, then
+                // doubling: 2 -> 3 -> 6 -> 8 in ~3 s where each connection is throttled (the old +1 every 2 s took 12 s);
+                // where the disk is the limit it still stops at 3 (8 connections there were 24 % slower on an HDD).
+                // A window starts only once every wanted connection runs: a step that had not started yet (a slow
+                // flush, a split waiting for its ack) used to look like "no gain" and stopped the ramp at 3.
+                // (docs/v2/perf.md)
                 let rx = sh.rx_bytes.load(Ordering::Relaxed);
-                if ramp_bytes == 0 && rx == 0 { ramp_t = Instant::now(); }
-                if !ramp_stopped && ramp_t.elapsed() >= Duration::from_secs(2) {
+                if (ramp_bytes == 0 && rx == 0) || segs.iter().filter(|s| s.worker.is_some()).count() < target {
+                    ramp_t = Instant::now();
+                    ramp_bytes = rx;
+                }
+                if !ramp_stopped && ramp_t.elapsed() >= Duration::from_secs(1) {
                     let speed = (rx - ramp_bytes) as f64 / ramp_t.elapsed().as_secs_f64();
                     if ramp_base == 0.0 || speed >= ramp_base * 1.10 {
-                        if target < cfg.cap.min(MAX_CONNS) { target += 1; } else { ramp_stopped = true; }
+                        if target < cfg.cap.min(MAX_CONNS) { target = if ramp_base == 0.0 { target + 1 } else { target * 2 }.min(cfg.cap.min(MAX_CONNS)); } else { ramp_stopped = true; }
                         ramp_base = speed;
                     } else { ramp_stopped = true; }
                     ramp_t = Instant::now();
