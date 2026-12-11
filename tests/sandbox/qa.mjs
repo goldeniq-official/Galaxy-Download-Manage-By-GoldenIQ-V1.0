@@ -284,7 +284,8 @@ function offGdm() {
 }
 const RUNS = "(Get-Item HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run).Property | ForEach-Object { $_ + '=' + (Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run).$_ } | Where-Object { $_ -match 'gdm' }";
 const inv = (cmd, args = {}) => gdm.eval(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
-const jobs = () => inv("snapshot", { q: null }).then((s) => s.jobs);
+// the newest 1000 rows are enough for every QA step (the list API is paged since the million-row change)
+const jobs = () => inv("list_page", { lq: { view: "all" }, offset: 0, limit: 1000, count: false }).then((p) => p.rows);
 const jobBy = async (name) => (await jobs()).find((j) => j.name === name || j.url.endsWith("/" + name));
 const fileOf = (j) => path.join(j.dir, j.name);
 // a job whose host is private (this fixture: 127.0.0.1 / the LAN address) fails with "Forbidden: host -> ip
