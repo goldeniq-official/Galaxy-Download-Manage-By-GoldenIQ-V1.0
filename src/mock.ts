@@ -3,8 +3,9 @@
 // ?scene=states|empty|info|batch|xss|big&onboarded=0|1&lang=km|en&theme=dark|light
 // v2 download window: ?w=dl&mockState=a|b|c (capture, progress, complete)
 // v2 follow-ups: &browsers=0 (no browser said hello) &missing=1 (Open finds no file) &outdated=1 &skipped=N &limit=N
+// scale (docs/v2/scale.md): ?scene=huge&n=1000000 = a million finished rows made up by index, never held in an array
 // G7: &countdown=1 (a queue's shutdown countdown starts) &comp=0 (video components not installed) &refresh=strong|html
-import type { Candidate, Hook, Queue, QState, Row, Settings, SiteLogin, SoundEvent } from "./api";
+import type { Candidate, Hook, ListQ, Queue, QState, Row, Sel, Settings, SiteLogin, SoundEvent } from "./api";
 
 const P = new URLSearchParams(location.search);
 const now = 1_790_000_000;
@@ -219,12 +220,56 @@ function batchUrls(b: B, n: number): string[] {
 const pending: string[] = POP === "a" ? [jobs[0].id] : P.get("scene") === "info" || P.get("info") === "1" ? [jobs[0].id] : P.get("scene") === "batch" ? jobs.slice(0, 5).map((j) => j.id) : [];
 let rev = 1;
 const calls: [string, unknown][] = [];
+
+const HUGE = P.get("scene") === "huge" ? Number(P.get("n") ?? 1_000_000) : 0;
+const HEXT = ["mp4", "zip", "exe", "pdf", "mp3"];
+function hugeRow(i: number): Row {
+  const name = i % 100 === 3 ? `ឯកសារមេរៀន-${i}.${HEXT[i % 5]}` : `file-${String(i).padStart(7, "0")}.${HEXT[i % 5]}`;
+  const ext = HEXT[i % 5];
+  return {
+    id: "h" + i, name, url: `https://cdn.example.com/${i}/${encodeURIComponent(name)}`, dir: settings.download_dir, state: "complete", size: 1000 + i, done: 1000 + i,
+    unverified: false, protection: "protected", error_code: null, sha256: null, description: null, created_at: now - i, finished_at: null,
+    category: catOf(name), dangerous: ext === "exe", ext, queue: null, qpos: null, retries: 0,
+  };
+}
+const hugeHits: Record<string, number[]> = {};
+/** the rows of a view in list order: indexes for the huge scene, rows otherwise */
+function listOf(lq: ListQ): { n: number; at: (i: number) => Row } {
+  const q = (lq.q ?? "").toLowerCase();
+  if (HUGE) {
+    if (!q) return { n: HUGE, at: hugeRow };
+    const hits = (hugeHits[q] ??= Array.from({ length: HUGE }, (_, i) => i).filter((i) => hugeRow(i).name.toLowerCase().includes(q)));
+    return { n: hits.length, at: (i) => hugeRow(hits[i]) };
+  }
+  let r = jobs.filter((j) => !q || j.name.toLowerCase().includes(q) || j.url.toLowerCase().includes(q));
+  const done = (j: Row) => j.state === "complete" || j.state === "unprotected";
+  if (lq.view === "done") r = r.filter(done);
+  else if (lq.view === "unfinished") r = r.filter((j) => !done(j));
+  else if (lq.view.startsWith("cat:")) r = r.filter((j) => j.category === lq.view.slice(4));
+  else if (lq.view.startsWith("q:")) r = r.filter((j) => j.queue === lq.view.slice(2)).sort((a, b) => (a.qpos ?? 0) - (b.qpos ?? 0));
+  if (lq.sort && !lq.view.startsWith("q:")) {
+    const key = (j: Row): number | string =>
+      lq.sort === "name" ? j.name.toLowerCase() : lq.sort === "size" ? (j.size ?? -1) : lq.sort === "progress" ? (done(j) ? 2 : j.size ? j.done / j.size : 0) : lq.sort === "added" ? j.created_at : j.state === "downloading" ? 0 : 1;
+    const dir = lq.sort === "speed" || lq.sort === "eta" ? 1 : lq.desc ? -1 : 1;
+    r = [...r].sort((a, b) => {
+      const x = key(a), y = key(b);
+      return (x < y ? -1 : x > y ? 1 : 0) * dir;
+    });
+  }
+  return { n: r.length, at: (i) => r[i] };
+}
+function selOf(sel: Sel): Row[] {
+  if (sel.k === "ids") return sel.ids.flatMap((id) => jobs.find((j) => j.id === id) ?? []);
+  const l = listOf(sel.lq);
+  const out: Row[] = [];
+  for (let i = 0; i < Math.min(l.n, 10_000); i++) if (!sel.except.includes(l.at(i).id)) out.push(l.at(i));
+  return out;
+}
 (window as unknown as { __calls: typeof calls }).__calls = calls;
 
 export async function mock(cmd: string, args: Record<string, unknown>): Promise<unknown> {
   calls.push([cmd, args]);
   await new Promise((r) => setTimeout(r, 25)); // like real IPC: the UI must render before the first answers arrive
-  const q = String(args.q ?? "").toLowerCase();
   switch (cmd) {
     case "settings_get":
       return { ...settings, hooks: { ...hooks } };
@@ -237,8 +282,37 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
         rev++;
       }
       return settings;
-    case "snapshot":
-      return { rev, jobs: q ? jobs.filter((j) => j.name.toLowerCase().includes(q) || j.url.toLowerCase().includes(q)) : jobs };
+    case "list_page": {
+      const l = listOf(args.lq as ListQ);
+      const off = Number(args.offset);
+      const rows = Array.from({ length: Math.max(0, Math.min(Number(args.limit), l.n - off)) }, (_, i) => l.at(off + i));
+      return { rev, total: args.count ? l.n : null, rows };
+    }
+    case "list_ids": {
+      const l = listOf(args.lq as ListQ);
+      const off = Number(args.offset);
+      return Array.from({ length: Math.max(0, Math.min(Number(args.limit), l.n - off)) }, (_, i) => l.at(off + i).id);
+    }
+    case "list_counts": {
+      if (HUGE) return { all: HUGE, unfinished: 0, done: HUGE, cats: { video: HUGE / 5, compressed: HUGE / 5, programs: HUGE / 5, documents: HUGE / 5, music: HUGE / 5 } };
+      const c = { all: jobs.length, unfinished: 0, done: 0, cats: {} as Record<string, number> };
+      for (const j of jobs) {
+        if (j.state === "complete" || j.state === "unprotected") c.done++;
+        else c.unfinished++;
+        c.cats[j.category] = (c.cats[j.category] ?? 0) + 1;
+      }
+      return c;
+    }
+    case "rows_get":
+      return (args.ids as string[]).flatMap((id) => (HUGE && id.startsWith("h") ? [hugeRow(Number(id.slice(1)))] : (jobs.find((j) => j.id === id) ?? [])));
+    case "bulk": {
+      const rows = selOf(args.sel as Sel);
+      if (args.action === "remove" || args.action === "removeFile") for (const r of rows) if (jobs.includes(r)) jobs.splice(jobs.indexOf(r), 1);
+      if (args.action === "queue") for (const r of rows) Object.assign(r, { queue: args.queue ?? null, qpos: args.queue ? 99 : null });
+      rev++;
+      const sel = args.sel as Sel;
+      return sel.k === "all" && HUGE ? HUGE - sel.except.length : rows.length;
+    }
     case "tick": {
       const live = jobs
         .filter((j) => j.state === "downloading")
@@ -287,6 +361,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return settings.queues.map((def) => ({
         def, state: qs(def.id), hook: hooks[def.id] ?? null,
         jobs: jobs.filter((j) => j.queue === def.id).sort((a, b) => (a.qpos ?? 0) - (b.qpos ?? 0)).map((j) => j.id),
+        n: jobs.filter((j) => j.queue === def.id).length,
       }));
     }
     case "queue_put": {

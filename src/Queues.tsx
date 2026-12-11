@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: RPL-1.5
 // Settings > Queues and scheduler (IDM Scheduler: tabs "Schedule" and "Files in the queue", F08).
 // Definitions are saved with settings_set({queues}); the program to run comes only from hook_set's native picker (Q-01).
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, errText, fileName, type Queue, type Schedule } from "./api";
 import { useStore } from "./store";
@@ -42,7 +42,7 @@ export function QueuesSection() {
   const s = useStore((x) => x.settings)!;
   const save = useStore((x) => x.saveSettings);
   const views = useStore((x) => x.queues);
-  const jobs = useStore((x) => x.jobs);
+  const names = useStore((x) => x.rowsById);
   const [qid, setQid] = useState("main");
   const [tab, setTab] = useState<"sched" | "files">("sched");
   const [adding, setAdding] = useState(false);
@@ -74,7 +74,8 @@ export function QueuesSection() {
     setNewName("");
   };
   const remove = async () => {
-    if (v?.jobs.length) await api.queuePut(v.jobs, null); // the files stay in the list, outside any queue
+    // the files stay in the list, outside any queue (every one of them, however many: one query selection)
+    if (v?.n) await api.bulk({ k: "all", lq: { view: `q:${q.id}`, q: null, sort: null, desc: false }, except: [] }, "queue", null);
     await save({ queues: s.queues.filter((x) => x.id !== q.id) });
     refresh();
     setQid("main");
@@ -99,6 +100,12 @@ export function QueuesSection() {
     refresh();
   };
   const files = v?.jobs ?? [];
+  // reorder re-puts the whole queue: only offered while every file of it is listed here (the first 1 000)
+  const canMove = !!v && v.n <= files.length;
+  const fileKey = files.join();
+  useEffect(() => {
+    if (tab === "files") void useStore.getState().want(fileKey ? fileKey.split(",") : []);
+  }, [tab, fileKey]);
   const days = [0, 1, 2, 3, 4, 5, 6];
   return (
     <Sec id="queues" title={t("set.queues")}>
@@ -150,23 +157,23 @@ export function QueuesSection() {
         </div>
       )}
       <div className="opt">
-        <Tabs value={tab} label={t("set.queues")} items={[["sched", t("qs.tabSched")], ["files", t("qs.tabFiles", { n: files.length })]]} onChange={setTab} />
+        <Tabs value={tab} label={t("set.queues")} items={[["sched", t("qs.tabSched")], ["files", t("qs.tabFiles", { n: v?.n ?? 0 })]]} onChange={setTab} />
       </div>
       {tab === "files" ? (
         <div className="opt col-opt">
           {files.length === 0 && <p className="meta">{t("qs.empty")}</p>}
           {files.map((id, i) => {
-            const name = jobs.find((j) => j.id === id)?.name ?? id;
+            const name = names[id]?.name ?? id;
             return (
               <div className="hl-row" key={id}>
                 <span className="num">{i + 1}</span>
                 <span className="clip1" data-tip-overflow data-tip={name}>
                   {name}
                 </span>
-                <button type="button" className="fx mini up" aria-label={t("qs.up") + " · " + name} data-tip={t("qs.up")} disabled={i === 0} onClick={() => void move(i, -1)}>
+                <button type="button" className="fx mini up" aria-label={t("qs.up") + " · " + name} data-tip={t("qs.up")} disabled={!canMove || i === 0} onClick={() => void move(i, -1)}>
                   <Icon n="caret-down" />
                 </button>
-                <button type="button" className="fx mini" aria-label={t("qs.down") + " · " + name} data-tip={t("qs.down")} disabled={i === files.length - 1} onClick={() => void move(i, 1)}>
+                <button type="button" className="fx mini" aria-label={t("qs.down") + " · " + name} data-tip={t("qs.down")} disabled={!canMove || i === files.length - 1} onClick={() => void move(i, 1)}>
                   <Icon n="caret-down" />
                 </button>
                 <button type="button" className="fx mini" aria-label={t("q.removeFrom") + " · " + name} data-tip={t("q.removeFrom")} onClick={() => void api.queuePut([id], null).then(refresh)}>

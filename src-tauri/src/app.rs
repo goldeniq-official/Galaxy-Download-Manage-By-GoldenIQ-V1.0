@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: RPL-1.5
 //! App state between the UI, the bridge pipe and gdm-core: settings, categories, running jobs (live progress,
 //! pause = drop the run), the Download Info queue, toasts. Commands address jobs by ID only (X-01, X-02).
+use gdm_core::store::{Counts, ListQ, Row, Store};
 use gdm_core::{limiter, seg::Live, Engine, Fail, NewJob, Unverified};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -442,10 +443,14 @@ fn xdg_download_dir(home: &Path) -> Option<PathBuf> {
 /// type, then the built-in table's folder if the user still has it, else `general`
 pub fn pick_category<'a>(cats: &'a [Category], name: &str, url: Option<&str>) -> &'a Category {
     let host = url.and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(String::from));
-    let by_site = host.and_then(|h| cats.iter().find(|c| c.sites.iter().any(|p| gdm_core::host_match(p, &h))));
-    let e = ext_of(name);
-    let builtin = || builtin_category(&e).and_then(|id| cats.iter().find(|c| c.id == id));
-    by_site.or_else(|| cats.iter().find(|c| !e.is_empty() && c.exts.contains(&e))).or_else(builtin).unwrap_or(&cats[0])
+    pick_category_kind(cats, &ext_of(name), host.as_deref())
+}
+
+/// pick_category from what it depends on: the site's host, then the user's folders, then the built-in table
+pub fn pick_category_kind<'a>(cats: &'a [Category], e: &str, host: Option<&str>) -> &'a Category {
+    let by_site = host.and_then(|h| cats.iter().find(|c| c.sites.iter().any(|p| gdm_core::host_match(p, h))));
+    let builtin = || builtin_category(e).and_then(|id| cats.iter().find(|c| c.id == id));
+    by_site.or_else(|| cats.iter().find(|c| !e.is_empty() && c.exts.iter().any(|x| x == e))).or_else(builtin).unwrap_or(&cats[0])
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -535,6 +540,14 @@ pub struct RowView {
     pub ext: String,
 }
 
+/// rows a bulk action applies to (Ctrl+A on a million rows is a query, not a million ids)
+#[derive(Deserialize, Clone, Debug)]
+#[serde(tag = "k", rename_all = "lowercase")]
+pub enum Sel {
+    Ids { ids: Vec<String> },
+    All { lq: ListQ, except: Vec<String> },
+}
+
 pub struct App {
     pub engine: Arc<Engine>,
     pub data: PathBuf,
@@ -571,6 +584,15 @@ pub struct App {
     pub refresh: Mutex<HashMap<String, crate::refresh::Candidate>>,
     /// yt-dlp results waiting for the user's quality choice (F07)
     pub media: Mutex<HashMap<String, crate::media::Pending>>,
+    /// read-only connection for the list (ui_store)
+    ui: Mutex<Option<Store>>,
+    /// the smart folders the stored `cat` column was last worked out with
+    cats_applied: Mutex<Option<Vec<Category>>>,
+    /// sidebar numbers and the list revision they belong to
+    counts: Mutex<Option<(u64, Counts)>>,
+    filling: std::sync::atomic::AtomicBool,
+    /// the store's background integrity check (gdm_core::store::CHECK_FAILED = show the banner)
+    pub check: Arc<std::sync::atomic::AtomicU8>,
 }
 
 pub type ImportPending = (Vec<crate::import::Item>, Option<serde_json::Value>);
@@ -600,6 +622,7 @@ impl App {
             .as_ref()
             .map(|p| format!("restored:{}", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
         let banner = banner.or(engine.report.read_only.then(|| "readonly".to_string()));
+        let engine_check = lock(&engine.store).check.clone();
         let app = Arc::new(App {
             engine: Arc::new(engine),
             data: data.to_path_buf(),
@@ -628,8 +651,16 @@ impl App {
             quota: Default::default(),
             refresh: Default::default(),
             media: Default::default(),
+            ui: Default::default(),
+            cats_applied: Default::default(),
+            counts: Default::default(),
+            filling: Default::default(),
+            check: engine_check,
         });
         app.apply_limit();
+        // the smart folder of every row (once after the v6 migration: 1M rows take seconds, off the start path)
+        let a = app.clone();
+        std::thread::spawn(move || a.fill_cats(usize::MAX));
         if app.engine.report.restored_from.is_some() || app.engine.report.quarantined.is_some() {
             // a backup older than the newest folders lists only some of them: the .part files in the download and
             // category folders come back too
@@ -759,16 +790,143 @@ impl App {
         }
     }
 
-    pub fn rows(&self, q: Option<&str>) -> Result<Vec<RowView>, String> {
-        let rows = lock(&self.engine.store).list(q, 20_000)?;
+    /// list rows as the window shows them. The smart folder is worked out from the current settings (a page is
+    /// at most 1 000 rows); the stored `cat` only serves the filters and counts
+    pub fn view_rows(&self, rows: Vec<Row>) -> Vec<RowView> {
         let cats = lock(&self.settings).categories.clone();
-        Ok(rows
-            .into_iter()
+        rows.into_iter()
             .map(|row| {
                 let category = pick_category(&cats, &row.name, Some(&row.url)).id.clone();
                 RowView { category, dangerous: gdm_core::name::dangerous(&row.name), ext: ext_of(&row.name), row }
             })
-            .collect())
+            .collect()
+    }
+
+    /// on the main connection: the read-only one may be busy with a long search, and tick runs on the main thread
+    pub fn rows_by_id(&self, ids: &[String]) -> Result<Vec<RowView>, String> {
+        let rows = lock(&self.engine.store).rows(ids)?;
+        Ok(self.view_rows(rows))
+    }
+
+    /// through the read-only connection: paging and counting never wait for (or hold up) the engine's writes (WAL)
+    pub fn with_ui<T>(&self, f: impl FnOnce(&Store) -> Result<T, String>) -> Result<T, String> {
+        let mut g = lock(&self.ui);
+        if g.is_none() {
+            *g = Some(lock(&self.engine.store).reader()?);
+        }
+        f(g.as_ref().expect("opened above"))
+    }
+
+    /// store the smart folder of rows that have none yet (new jobs, a new name or address), at most `max` rows,
+    /// then, when the smart folders changed, move the rows whose (type, site) now belongs elsewhere. Returns
+    /// whether anything changed.
+    pub fn fill_cats(&self, max: usize) -> Result<bool, String> {
+        // one fill at a time: a page request during the big first fill does not wait for it
+        if self.filling.swap(true, Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let r = self.fill_cats_now(max);
+        self.filling.store(false, Ordering::SeqCst);
+        r
+    }
+
+    fn fill_cats_now(&self, max: usize) -> Result<bool, String> {
+        let cats = lock(&self.settings).categories.clone();
+        let mut changed = false;
+        let mut left = max;
+        // the first fill after the v6 migration (every row): the sort indexes are built after it, not kept up to date
+        let bulk = max > 50_000 && lock(&self.engine.store).uncategorized_over(50_000)?;
+        if bulk {
+            lock(&self.engine.store).cat_indexes(false)?;
+        }
+        while left > 0 {
+            // small batches with a pause: the engine (checkpoints, states) gets the database between them
+            let todo = lock(&self.engine.store).uncategorized(left.min(500))?;
+            if todo.is_empty() {
+                break;
+            }
+            left = left.saturating_sub(todo.len());
+            let v: Vec<_> = todo
+                .into_iter()
+                .map(|(rowid, name, url)| {
+                    let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(String::from));
+                    (rowid, ext_of(&name), host, pick_category(&cats, &name, Some(&url)).id.clone())
+                })
+                .collect();
+            lock(&self.engine.store).set_cats(&v)?;
+            changed = true;
+            if bulk {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        if max > 50_000 {
+            lock(&self.engine.store).cat_indexes(true)?;
+        }
+        if *lock(&self.cats_applied) != Some(cats.clone()) {
+            let kinds = lock(&self.engine.store).kinds()?;
+            let v: Vec<_> = kinds
+                .into_iter()
+                .map(|(ext, host)| {
+                    let id = pick_category_kind(&cats, &ext, host.as_deref()).id.clone();
+                    (ext, host, id)
+                })
+                .collect();
+            changed |= lock(&self.engine.store).recat(&v)? > 0;
+            *lock(&self.cats_applied) = Some(cats);
+        }
+        if changed {
+            self.bump();
+        }
+        Ok(changed)
+    }
+
+    /// the sidebar numbers, computed again only when the list changed
+    pub fn counts(&self) -> Result<Counts, String> {
+        let rev = self.rev.load(Ordering::Relaxed);
+        if let Some((r, c)) = lock(&self.counts).as_ref() {
+            if *r == rev {
+                return Ok(c.clone());
+            }
+        }
+        let c = self.with_ui(|s| s.counts())?;
+        *lock(&self.counts) = Some((rev, c.clone()));
+        Ok(c)
+    }
+
+    /// how many rows a list view holds (the sidebar numbers answer it when there is no search)
+    pub fn count(&self, lq: &ListQ) -> Result<u64, String> {
+        if lq.q.as_deref().is_none_or(|q| q.trim().is_empty()) {
+            let c = self.counts()?;
+            match lq.view.as_str() {
+                "all" | "" => return Ok(c.all),
+                "unfinished" => return Ok(c.unfinished),
+                "done" => return Ok(c.done),
+                v if v.starts_with("cat:") => return Ok(c.cats.get(&v[4..]).copied().unwrap_or(0)),
+                _ => {}
+            }
+        }
+        self.with_ui(|s| s.count(lq))
+    }
+
+    /// (id, state) of a selection: the ids picked, or every row of a list view but the ones Ctrl+clicked off
+    pub fn sel_ids(&self, sel: &Sel) -> Result<Vec<(String, String)>, String> {
+        match sel {
+            Sel::Ids { ids } => Ok(lock(&self.engine.store).rows(ids)?.into_iter().map(|r| (r.id, r.state)).collect()),
+            Sel::All { lq, except } => {
+                let except: std::collections::HashSet<&String> = except.iter().collect();
+                Ok(self.with_ui(|s| s.ids(lq, 0, -1))?.into_iter().filter(|(id, _)| !except.contains(id)).collect())
+            }
+        }
+    }
+
+    /// forget many finished jobs: one transaction per 2 000 rows, the lock let go in between (the engine keeps
+    /// writing) and the list redrawn after each
+    pub fn forget_finished(&self, ids: &[String]) -> Result<(), String> {
+        for chunk in ids.chunks(2000) {
+            lock(&self.engine.store).delete_jobs(chunk)?;
+            self.bump();
+        }
+        Ok(())
     }
 
     pub fn live(&self) -> Vec<LiveView> {
@@ -1294,13 +1452,7 @@ impl App {
 
     /// jobs a crash or an update interrupted resume by themselves (§07 Installing: resume after restart)
     pub fn resume_interrupted(self: &Arc<Self>) {
-        let ids: Vec<String> = lock(&self.engine.store)
-            .list(None, 100_000)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| r.state == "downloading" || r.state == "finalizing")
-            .map(|r| r.id)
-            .collect();
+        let ids = lock(&self.engine.store).ids_where("state IN ('downloading', 'finalizing')").unwrap_or_default();
         for id in ids {
             self.start(&id, Unverified::Ask);
         }

@@ -20,6 +20,7 @@ pub mod refresh;
 pub mod update;
 
 use app::{lock, App, RowView, Settings};
+use gdm_core::store::ListQ;
 use gdm_core::Unverified;
 use serde::Serialize;
 use serde_json::Value;
@@ -120,15 +121,110 @@ pub fn show_main(_app: &Arc<App>, from_browser: bool) {
 }
 
 #[derive(Serialize)]
-struct Snapshot {
+struct Page {
     rev: u64,
-    jobs: Vec<RowView>,
+    /// the number of rows in this view; only when asked (`count`)
+    total: Option<u64>,
+    rows: Vec<RowView>,
+}
+
+/// one window of the list (docs/v2/scale.md): the window never holds the whole list. async: it runs off the
+/// main thread, on the read-only connection
+#[tauri::command]
+async fn list_page(app: A<'_>, lq: ListQ, offset: usize, limit: usize, count: bool) -> R<Page> {
+    let rev = app.rev.load(std::sync::atomic::Ordering::Relaxed);
+    let _ = app.fill_cats(2000); // new rows get their smart folder before the view filters by it
+    let rows = app.with_ui(|s| s.page(&lq, offset, limit.min(1000)))?;
+    let total = if count { Some(app.count(&lq)?) } else { None };
+    Ok(Page { rev, total, rows: app.view_rows(rows) })
 }
 
 #[tauri::command]
-fn snapshot(app: A, q: Option<String>) -> R<Snapshot> {
-    let rev = app.rev.load(std::sync::atomic::Ordering::Relaxed);
-    Ok(Snapshot { rev, jobs: app.rows(q.as_deref())? })
+async fn list_counts(app: A<'_>) -> R<gdm_core::store::Counts> {
+    let _ = app.fill_cats(2000);
+    app.counts()
+}
+
+/// ids for a Shift+click range (at most 100 000, like queue_put)
+#[tauri::command]
+async fn list_ids(app: A<'_>, lq: ListQ, offset: usize, limit: usize) -> R<Vec<String>> {
+    Ok(app.with_ui(|s| s.ids(&lq, offset, limit.min(100_000) as i64))?.into_iter().map(|(id, _)| id).collect())
+}
+
+/// rows by id: a download window's own job, a dialog's job, a queue's file names
+#[tauri::command]
+async fn rows_get(app: A<'_>, w: tauri::WebviewWindow, ids: Vec<String>) -> R<Vec<RowView>> {
+    if ids.len() > 1000 {
+        return Err("too-many".into());
+    }
+    for id in &ids {
+        own(&w, id)?;
+    }
+    app.rows_by_id(&ids)
+}
+
+/// Delete / Delete with file / Resume / Pause / Add to queue on a selection, in the background: answers at once
+/// with the number of rows it applies to. Finished rows leave the list in batched transactions; an unfinished
+/// row with downloaded parts is removed only after one confirmation for all of them
+#[tauri::command]
+async fn bulk(app: A<'_>, sel: app::Sel, action: String, queue: Option<String>) -> R<usize> {
+    let rows = app.sel_ids(&sel)?;
+    let n = rows.len();
+    let app = app.inner().clone();
+    let done = |s: &str| s == "complete" || s == "unprotected";
+    match action.as_str() {
+        "remove" | "removeFile" => {
+            let file = action == "removeFile";
+            let (fin, open): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(_, s)| done(s) && !file);
+            let parts: u64 = open.iter().filter(|(_, s)| !done(s)).filter_map(|(id, _)| app.engine.job(id).ok()).map(|j| j.done).sum();
+            if parts > 0 {
+                let mb = format!("{:.1} MB", parts as f64 / 1e6);
+                let k = open.iter().filter(|(_, s)| !done(s)).count();
+                let text = if lock(&app.settings).lang != "en" {
+                    format!("លុបការទាញយក {k} ចេញពីបញ្ជី?\n\nផ្នែកដែលបានទាញរួច ({mb}) នឹងត្រូវលុបចោល។")
+                } else {
+                    format!("Remove {k} downloads from the list?\n\nThe parts already downloaded ({mb}) will be deleted.")
+                };
+                if !tauri::async_runtime::spawn_blocking(move || os::confirm("Galaxy Download Manager", &text)).await.unwrap_or(false) {
+                    return Ok(0);
+                }
+            }
+            tauri::async_runtime::spawn(async move {
+                let ids: Vec<String> = fin.into_iter().map(|(id, _)| id).collect();
+                let a = app.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || a.forget_finished(&ids)).await;
+                for (id, s) in open {
+                    let _ = app.remove(&id, file && done(&s)).await;
+                }
+            });
+        }
+        "start" => {
+            for (id, s) in rows {
+                if !done(&s) && !app.is_running(&id) {
+                    app.start(&id, Unverified::Ask);
+                }
+            }
+        }
+        "pause" => {
+            let running: std::collections::HashSet<String> = rows.into_iter().map(|(id, _)| id).filter(|id| app.is_running(id)).collect();
+            for id in running {
+                app.pause_user(&id).await;
+            }
+        }
+        "queue" => {
+            let ids: Vec<String> = rows.into_iter().map(|(id, _)| id).collect();
+            tauri::async_runtime::spawn_blocking(move || -> R<()> {
+                for chunk in ids.chunks(5000) {
+                    app.queue_put(chunk, queue.as_deref())?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+        }
+        _ => return Err("bad-action".into()),
+    }
+    Ok(n)
 }
 
 #[derive(Serialize)]
@@ -151,14 +247,16 @@ fn tick(app: A, w: tauri::WebviewWindow, toast_after: u64) -> R<Tick> {
     popup::gc(w.app_handle(), &app);
     let nav = if w.label() == "main" { lock(&NAV).take() } else { None };
     let pend = lock(&app.pending).clone();
-    let pending = if pend.is_empty() { vec![] } else { app.rows(None)?.into_iter().filter(|r| pend.contains(&r.row.id)).collect() };
+    let pending = if pend.is_empty() { vec![] } else { app.rows_by_id(&pend)? };
     Ok(Tick {
         rev: app.rev.load(std::sync::atomic::Ordering::Relaxed),
         live: app.live(),
         pending,
         toasts: app.toasts_after(toast_after),
         update: lock(&UPDATE).clone(),
-        banner: lock(&app.banner).clone(),
+        banner: lock(&app.banner)
+            .clone()
+            .or_else(|| (app.check.load(std::sync::atomic::Ordering::Relaxed) == gdm_core::store::CHECK_FAILED).then(|| "damaged".to_string())),
         store_build: cfg!(feature = "store"),
         popups: popup::jobs(),
         nav,
@@ -266,9 +364,14 @@ fn apply_settings(app: &Arc<App>, s: Settings) -> R<Settings> {
 struct QueueView {
     def: queue::Queue,
     state: queue::QState,
+    /// the first QUEUE_IDS jobs in queue order; `n` = all of them
     jobs: Vec<String>,
+    n: u64,
     hook: Option<hook::Hook>,
 }
+
+/// queue_list is polled every 2 s: a queue of a million files sends its count and its first ids only
+const QUEUE_IDS: i64 = 1000;
 
 #[tauri::command]
 fn queue_list(app: A) -> Vec<QueueView> {
@@ -277,7 +380,13 @@ fn queue_list(app: A) -> Vec<QueueView> {
     app.queue_defs()
         .into_iter()
         .map(|d| QueueView {
-            jobs: lock(&app.engine.store).queue_jobs(&d.id).unwrap_or_default(),
+            jobs: lock(&app.engine.store)
+                .ids(&ListQ { view: format!("q:{}", d.id), ..Default::default() }, 0, QUEUE_IDS)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect(),
+            n: lock(&app.engine.store).count(&ListQ { view: format!("q:{}", d.id), ..Default::default() }).unwrap_or(0),
             state: st.get(&d.id).cloned().unwrap_or_default(),
             hook: hooks.get(&d.id).cloned(),
             def: d,
@@ -949,10 +1058,11 @@ fn resume_all(app: A) -> R<()> {
 
 /// toolbar and tray "Resume all": every download the user paused (one that stopped on an error keeps its reason)
 fn resume_paused(app: &Arc<App>) -> R<()> {
-    for r in app.rows(None)? {
-        if r.row.state == "paused" && r.row.error_code.as_deref().is_none_or(|c| c == "User") {
-            app.start(&r.row.id, Unverified::Ask);
-        }
+    // the first term matches the partial index of unfinished rows (jobs_open): a million finished rows are not read
+    let ids = lock(&app.engine.store)
+        .ids_where("state NOT IN ('complete', 'unprotected') AND state = 'paused' AND (error_code IS NULL OR error_code = 'User')")?;
+    for id in ids {
+        app.start(&id, Unverified::Ask);
     }
     Ok(())
 }
@@ -1489,7 +1599,11 @@ GDM cannot open its data and will close.
     builder
         .manage(app.clone())
         .invoke_handler(tauri::generate_handler![
-            snapshot,
+            list_page,
+            list_counts,
+            list_ids,
+            rows_get,
+            bulk,
             tick,
             settings_get,
             settings_set,

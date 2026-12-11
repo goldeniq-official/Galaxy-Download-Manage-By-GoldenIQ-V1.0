@@ -51,7 +51,14 @@ export interface Queue {
 }
 export interface QState { active: boolean; manual_stop: boolean; key: string | null; gen: number; countdown: number | null; action: string | null }
 export interface Hook { program: string; args: string[] }
-export interface QueueView { def: Queue; state: QState; jobs: string[]; hook: Hook | null }
+/** jobs: the first 1 000 in queue order; n: all of them */
+export interface QueueView { def: Queue; state: QState; jobs: string[]; n: number; hook: Hook | null }
+/** view: all | unfinished | done | cat:<id> | q:<queue id>; sort: name | size | progress | speed | eta | added */
+export interface ListQ { view: string; q: string | null; sort: string | null; desc: boolean }
+export interface Counts { all: number; unfinished: number; done: number; cats: Record<string, number> }
+/** rows a bulk action applies to: the ids picked, or a whole list view but the ones Ctrl+clicked off */
+export type Sel = { k: "ids"; ids: string[] } | { k: "all"; lq: ListQ; except: string[] };
+export type BulkAction = "remove" | "removeFile" | "start" | "pause" | "queue";
 export interface HostLimit { host: string; conns: number }
 export interface Proxy { mode: "none" | "system" | "manual"; http: string; socks: string; bypass: string[]; auth: "none" | "basic" | "windows"; user: string; auth_host: string }
 export type SoundEvent = "complete" | "failed" | "queue";
@@ -92,7 +99,12 @@ async function call<T>(cmd: string, args: Args = {}): Promise<T> {
 }
 
 export const api = {
-  snapshot: (q: string | null) => call<{ rev: number; jobs: Row[] }>("snapshot", { q }),
+  listPage: (lq: ListQ, offset: number, limit: number, count: boolean) => call<{ rev: number; total: number | null; rows: Row[] }>("list_page", { lq, offset, limit, count }),
+  listCounts: () => call<Counts>("list_counts"),
+  listIds: (lq: ListQ, offset: number, limit: number) => call<string[]>("list_ids", { lq, offset, limit }),
+  rowsGet: (ids: string[]) => call<Row[]>("rows_get", { ids }),
+  /** answers with the number of rows; the work goes on in the background (the list shrinks as it goes) */
+  bulk: (sel: Sel, action: BulkAction, queue: string | null = null) => call<number>("bulk", { sel, action, queue }),
   tick: (toastAfter: number) => call<Tick>("tick", { toastAfter }),
   settingsGet: () => call<Settings>("settings_get"),
   settingsSet: (patch: Partial<Settings>) => call<Settings>("settings_set", { patch }),

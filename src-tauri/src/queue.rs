@@ -286,13 +286,12 @@ impl App {
             return;
         }
         // 3. keep N files running, in queue order
-        let rows: HashMap<String, gdm_core::store::Row> =
-            self.rows(None).unwrap_or_default().into_iter().map(|r| (r.row.id.clone(), r.row)).collect();
-        let order = lock(&self.engine.store).queue_jobs(&def.id).unwrap_or_default();
-        let mut running = order.iter().filter(|j| self.is_running(j)).count();
+        // only the queue's unfinished rows, in queue order (a finished one is never started again)
+        let order = lock(&self.engine.store).queue_open(&def.id).unwrap_or_default();
+        let mut running = order.iter().filter(|r| self.is_running(&r.id)).count();
         let mut waiting = 0;
-        for j in &order {
-            let Some(r) = rows.get(j) else { continue };
+        for r in &order {
+            let j = &r.id;
             if self.is_running(j) {
                 continue;
             }
@@ -333,13 +332,7 @@ impl App {
             s.gen += 1;
             (s.last_file.clone(), s.completed)
         };
-        let states: HashMap<String, String> = self.rows(None).unwrap_or_default().into_iter().map(|r| (r.row.id, r.row.state)).collect();
-        let left = lock(&self.engine.store)
-            .queue_jobs(&def.id)
-            .unwrap_or_default()
-            .iter()
-            .filter(|j| states.get(*j).is_some_and(|s| s != "complete" && s != "unprotected"))
-            .count();
+        let left = lock(&self.engine.store).queue_open(&def.id).map_or(0, |v| v.len());
         // every file of this run failed or waits for the user: no shutdown/sleep over files nobody looked at
         let skip_action = completed == 0 && left > 0;
         if skip_action {

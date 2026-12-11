@@ -217,9 +217,8 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
                 "force": s.force_key, "bypass": s.bypass_key, "video": s.video_button }})
         }
         Msg::Status {} => {
-            let rows = app.rows(None).unwrap_or_default();
-            let recent: Vec<Value> =
-                rows.iter().take(5).map(|r| json!({"name": r.row.name, "state": r.row.state, "done": r.row.done, "size": r.row.size})).collect();
+            let rows = lock(&app.engine.store).list(None, 5).unwrap_or_default();
+            let recent: Vec<Value> = rows.iter().map(|r| json!({"name": r.name, "state": r.state, "done": r.done, "size": r.size})).collect();
             json!({"ok": true, "running": app.running(), "recent": recent})
         }
         Msg::Handoff { hid, url, referrer, name, mime, cookie, ua, .. } => {

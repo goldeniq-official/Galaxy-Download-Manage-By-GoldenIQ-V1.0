@@ -18,7 +18,7 @@
     "allow-info-confirm",
     "allow-info-cancel",
     "allow-tick",
-    "allow-snapshot",
+    "allow-rows-get",
     "allow-settings-get",
     "allow-settings-set",
     "allow-job-start",

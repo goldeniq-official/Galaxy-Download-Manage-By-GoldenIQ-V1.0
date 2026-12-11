@@ -117,7 +117,7 @@ async fn failed_file_retries_then_stops_and_no_power_action() {
     let needs = |a: &Arc<App>| a.toasts_after(0).iter().any(|t| t.kind == "queue-needs-you" && t.name == "1");
     assert!(ticks(&a, 120, needs).await, "the queue must finish after the retries");
     assert!(t0.elapsed() >= Duration::from_millis(1500), "the retry waited");
-    let row = a.rows(None).unwrap().into_iter().find(|r| r.row.id == bad).unwrap();
+    let row = a.view_rows(lock(&a.engine.store).list(None, 100).unwrap()).into_iter().find(|r| r.row.id == bad).unwrap();
     assert_eq!(row.row.state, "failed");
     assert_eq!(row.row.retries, 2, "tried once, retried once, then given up");
     ticks(&a, 2, |_| false).await;

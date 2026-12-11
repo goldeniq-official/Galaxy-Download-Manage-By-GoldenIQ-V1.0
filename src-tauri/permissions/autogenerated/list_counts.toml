@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-counts"
+description = "Enables the list_counts command without any pre-configured scope."
+commands.allow = ["list_counts"]
+
+[[permission]]
+identifier = "deny-list-counts"
+description = "Denies the list_counts command without any pre-configured scope."
+commands.deny = ["list_counts"]

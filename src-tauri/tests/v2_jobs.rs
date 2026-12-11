@@ -19,12 +19,12 @@ async fn one_job_per_unfinished_link_and_a_finished_job_keeps_its_file() {
     lock(&app.engine.store).conn.execute("UPDATE jobs SET state = 'complete' WHERE id = ?1", [&a]).unwrap();
     let got = app.info_confirm(&a, Some("other.zip".into()), None, false, None).await.unwrap();
     assert_eq!((got.as_str(), app.engine.job(&a).unwrap().name.as_str()), (a.as_str(), "setup.zip"), "finished: kept as it is");
-    assert_eq!(app.rows(None).unwrap().len(), 1);
+    assert_eq!(lock(&app.engine.store).list(None, 100).unwrap().len(), 1);
     let b = app.add_and_start(url, None, None, vec![], true, false).unwrap();
     assert_ne!(b, a, "a finished link may be downloaded again");
     let c = app.info_confirm(&b, Some("renamed.zip".into()), None, true, None).await.unwrap();
     assert!(c != b && app.engine.job(&b).is_err() && app.engine.job(&c).unwrap().name == "renamed.zip", "unfinished: renamed");
-    assert_eq!(app.rows(None).unwrap().len(), 2);
+    assert_eq!(lock(&app.engine.store).list(None, 100).unwrap().len(), 2);
     drop(app);
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -43,7 +43,7 @@ async fn smart_folder_default_and_learned_type() {
     cats.iter_mut().find(|c| c.id == "video").unwrap().sites = vec!["127.0.0.1".into()];
     *lock(&app.settings) = app.merge_settings(serde_json::json!({ "categories": cats })).unwrap();
     let a = app.add_and_start("http://127.0.0.1:9/notes.zip", None, None, vec![], true, false).unwrap();
-    let row = |id: &str| app.rows(None).unwrap().into_iter().find(|r| r.row.id == id).unwrap();
+    let row = |id: &str| app.view_rows(lock(&app.engine.store).list(None, 100).unwrap()).into_iter().find(|r| r.row.id == id).unwrap();
     assert_eq!(row(&a).category, "video", "the site decides first, and the list says so");
     assert_eq!(app.info_confirm(&a, None, Some("video".into()), true, None).await.unwrap(), a, "the auto pick: same job");
     // learn: .pdf moves to Music, then the capture is confirmed with Music

@@ -3,13 +3,13 @@
 // Per-file controls live in the download window (Popup.tsx); double-click opens it. Download Info stays here as the
 // fallback when every download window is busy, and for batches.
 // All text is rendered as React text nodes (X-01); actions call commands with job ids only (X-02).
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as RKE, type MouseEvent as RME } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type RefObject, type KeyboardEvent as RKE, type MouseEvent as RME } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { api, droppedLinks, errText, fileName, type Live, type QueueView, type Row } from "./api";
-import { useStore, type Nav } from "./store";
+import { api, droppedLinks, errText, fileName, type QueueView, type Row, type Sel } from "./api";
+import { findRow, indexOf, isSel, listQ, PAGE, rowAt, selCount, selection, sortModel, useStore } from "./store";
 import { bytes, eta, isActive, isDone, speed, view, type Action, type View } from "./status";
+import type { Live } from "./api";
 import { catIcon, ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, type MenuGroup, type MenuItem } from "./ui";
 import { Onboarding, SettingsView, useBrowsers } from "./Settings";
 import { Countdown, G7Dialogs, qName, QueueSelect, rememberDir } from "./Dialogs";
@@ -28,7 +28,7 @@ export function addLink(u: string) {
   if (videoPage(u)) return void useStore.getState().setDlg({ k: "video", url: u.trim() });
   return api.addUrl(u.trim()).then((id) => {
     // the same unfinished link is already in the list: no new job and no Info dialog, its own window shows
-    if (useStore.getState().jobs.some((j) => j.id === id)) useStore.setState({ sel: new Set([id]), cur: id, reveal: id });
+    if (indexOf(useStore.getState().list, id) >= 0) useStore.setState({ sel: new Set([id]), selAll: false, cur: id, reveal: id });
     return id;
   });
 }
@@ -38,7 +38,7 @@ export const openJob = (id: string, folder = false) =>
     () => true,
     (e) => {
       const s = useStore.getState();
-      if (errText(e) === "missing") s.notify("missing", s.jobs.find((j) => j.id === id)?.name ?? "", id);
+      if (errText(e) === "missing") s.notify("missing", findRow(id)?.name ?? "", id);
       else s.notify("error", errText(e));
       return false;
     },
@@ -81,21 +81,16 @@ export default function App() {
 
 function Shell() {
   const { t, i18n } = useTranslation();
-  const { nav, setNav, settings, jobs, queues } = useStore();
+  const { nav, setNav, settings, queues } = useStore();
+  const c = useStore((s) => s.counts);
   const setOpen = useStore((s) => s.settingsOpen);
   const [why, setWhy] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; label: string; groups: MenuGroup[] } | null>(null);
   const adding = useStore((s) => s.adding);
   const lang = i18n.language;
-  const counts = useMemo(() => {
-    const c: Record<string, number> = { all: jobs.length, unfinished: 0, done: 0 };
-    for (const j of jobs) {
-      if (isDone(j)) c.done++;
-      else c.unfinished++;
-      c["cat:" + j.category] = (c["cat:" + j.category] ?? 0) + 1;
-    }
-    return c;
-  }, [jobs]);
+  // one SQL GROUP BY (list_counts), never a pass over the rows
+  const counts: Record<string, number> = { all: c?.all ?? 0, unfinished: c?.unfinished ?? 0, done: c?.done ?? 0 };
+  for (const [k, n] of Object.entries(c?.cats ?? {})) counts["cat:" + k] = n;
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key.toLowerCase() === "n" && !dialogOpen()) {
@@ -140,7 +135,7 @@ function Shell() {
             <div className="grp">{t("nav.queues")}</div>
             {queues.map((q) => (
               <div key={q.def.id} className="qnav">
-                <NavBtn ic={q.def.sync ? "arrow-clockwise" : "queue"} label={qName(t, q.def)} n={q.jobs.length} sel={nav === `q:${q.def.id}`} onClick={() => setNav(`q:${q.def.id}`)} onMenu={(x, y) => qMenu(q, x, y)} />
+                <NavBtn ic={q.def.sync ? "arrow-clockwise" : "queue"} label={qName(t, q.def)} n={q.n} sel={nav === `q:${q.def.id}`} onClick={() => setNav(`q:${q.def.id}`)} onMenu={(x, y) => qMenu(q, x, y)} />
                 <button
                   type="button"
                   className={"fx qgo" + (q.state.active ? " on" : "")}
@@ -200,30 +195,51 @@ function NavBtn({ ic, label, n, sel, sub, onClick, onMenu }: { ic: string; label
 
 /** list row height, fixed (CSS .row): the virtual list places rows by it, so they never overlap */
 const ROW_H = 34;
+/** Chromium stops growing an element near 33.5M px (a million rows is 34M): past MAX_H the scroll bar is scaled,
+ *  its position picks the row, and the rows on screen are drawn at the scroll position */
+const MAX_H = 8_000_000;
+const OVERSCAN = 8;
+
+/** fixed-height rows over `total`: what is on screen and how to scroll a row into view */
+function useRows(el: RefObject<HTMLDivElement | null>, total: number) {
+  const [{ top, h }, setPos] = useState({ top: 0, h: 600 });
+  useEffect(() => {
+    const e = el.current;
+    if (!e) return;
+    const on = () => setPos({ top: e.scrollTop, h: e.clientHeight });
+    on();
+    e.addEventListener("scroll", on, { passive: true });
+    const ro = new ResizeObserver(on);
+    ro.observe(e);
+    return () => (e.removeEventListener("scroll", on), ro.disconnect());
+  }, [el]);
+  const full = total * ROW_H;
+  const height = Math.min(full, MAX_H);
+  const fit = Math.max(0, total - h / ROW_H);
+  // the first row on screen, fractional: exact below MAX_H, proportional to the scroll bar above it
+  const span = Math.max(1, height - h);
+  const first = full <= MAX_H ? top / ROW_H : Math.min(fit, (top / span) * fit);
+  const items: { index: number; start: number }[] = [];
+  for (let i = Math.max(0, Math.floor(first) - OVERSCAN); i < Math.min(total, Math.ceil(first + h / ROW_H) + OVERSCAN); i++) items.push({ index: i, start: top + (i - first) * ROW_H });
+  const scrollToIndex = (i: number, center = false) => {
+    const e = el.current;
+    if (!e) return;
+    if (full > MAX_H) {
+      const rows = h / ROW_H;
+      if (!center && i >= first + 1 && i + 1 <= first + rows) return;
+      const t = center ? i - rows / 2 : i < first + 1 ? i - 1 : i + 1 - rows;
+      e.scrollTop = (Math.min(fit, Math.max(0, t)) / Math.max(1, fit)) * span;
+    } else if (center) e.scrollTop = i * ROW_H - (h - ROW_H) / 2;
+    else if (i * ROW_H < e.scrollTop + ROW_H) e.scrollTop = i * ROW_H - ROW_H; // under the sticky header
+    else if ((i + 1) * ROW_H > e.scrollTop + h) e.scrollTop = (i + 1) * ROW_H - h;
+  };
+  return { items, height, scrollToIndex };
+}
 
 export type Col = "name" | "size" | "progress" | "speed" | "eta" | "added";
 const COLS: Col[] = ["name", "size", "progress", "speed", "eta", "added"];
 const GRID = "minmax(0,1fr) 84px 170px 210px 76px 108px";
 const GRID_NARROW = "minmax(0,1fr) 150px";
-// ponytail: the sort rides in settings.columns as one "sort:<col>:<asc|desc>" entry (no separate settings field)
-function sortModel(list: string[]) {
-  const s = list.find((c) => c.startsWith("sort:"))?.split(":") ?? [];
-  const by = s[1] === "status" ? "progress" : s[1];
-  return { sortBy: (COLS as string[]).includes(by) ? (by as Col) : null, desc: s[2] === "desc" };
-}
-
-function filterRows(jobs: Row[], nav: Nav, queues: QueueView[]) {
-  if (nav.startsWith("q:")) {
-    // a queue shows its files in queue order (IDM "Files in the queue")
-    const by = new Map(jobs.map((j) => [j.id, j]));
-    return (queues.find((q) => q.def.id === nav.slice(2))?.jobs ?? []).flatMap((id) => by.get(id) ?? []);
-  }
-  if (nav === "done") return jobs.filter(isDone);
-  if (nav === "unfinished") return jobs.filter((j) => !isDone(j));
-  if (nav.startsWith("cat:")) return jobs.filter((j) => j.category === nav.slice(4));
-  return jobs;
-}
-
 export async function act(r: Row, a: Action | undefined, onWhy: (k: string) => void, why?: string) {
   switch (a) {
     case "open":
@@ -282,20 +298,24 @@ function progress(t: TFunction, r: Row, st: View, l?: Live): { pct: number; labe
 
 function Main({ onWhy }: { onWhy: (k: string) => void }) {
   const { t, i18n } = useTranslation();
-  const { jobs, nav, q, setQ, sel, cur, setSel, live, tick, settings, queues } = useStore();
+  const { list, nav, q, setQ, sel, selAll, cur, setSel, live, tick, settings, queues } = useStore();
   const { sortBy, desc } = sortModel(settings!.columns);
-  const rows = useMemo(() => {
-    const r = filterRows(jobs, nav, queues);
-    if (!sortBy || nav.startsWith("q:")) return r; // a queue keeps its own order
+  // the search box has its own pause (store.setQ): only the view and the sort fetch at once
+  const key = JSON.stringify(listQ({ nav, q: "", settings }));
+  useEffect(() => void useStore.getState().fill(), [key]);
+  const total = Math.max(0, list.total);
+  // speed/eta: the backend puts the downloading rows first; they are ordered here by live speed
+  const head = useMemo(() => {
+    const p0 = list.pages[0]?.rows;
+    if (!p0 || (sortBy !== "speed" && sortBy !== "eta") || nav.startsWith("q:")) return null;
+    const k = p0.findIndex((r) => r.state !== "downloading");
+    const n = k < 0 ? p0.length : k;
     const left = (j: Row) => (live[j.id] ? (live[j.id].total - live[j.id].done) / (live[j.id].speed || 1) : Infinity);
-    const key = (j: Row): number | string =>
-      sortBy === "name" ? j.name.toLowerCase() : sortBy === "size" ? (j.size ?? -1) : sortBy === "progress" ? (isDone(j) ? 101 : j.size ? j.done / j.size : 0) : sortBy === "added" ? j.created_at : sortBy === "speed" ? (live[j.id]?.speed ?? 0) : left(j);
-    return [...r].sort((a, b) => {
-      const x = key(a), y = key(b);
-      return (x < y ? -1 : x > y ? 1 : 0) * (desc ? -1 : 1);
-    });
+    const val = (j: Row) => (sortBy === "speed" ? (live[j.id]?.speed ?? 0) : left(j));
+    return [...p0.slice(0, n).sort((a, b) => (val(a) - val(b)) * (desc ? -1 : 1)), ...p0.slice(n)];
     // live speed changes every tick: sorting by speed/eta re-sorts then, by design
-  }, [jobs, nav, queues, sortBy, desc, live]);
+  }, [list, live, sortBy, desc, nav]);
+  const rowIx = (i: number) => (head && i < PAGE ? head[i] : rowAt(list, i));
   const [menu, setMenu] = useState<{ x: number; y: number; label: string; groups: MenuGroup[] } | null>(null);
   const w = useWide();
   // toolbar words need ~860 px beside the 196 px sidebar; below that the buttons are icons with their name as a tooltip
@@ -308,18 +328,36 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     void useStore.getState().saveSettings({ columns: next ? [`sort:${next[0]}:${next[1] ? "desc" : "asc"}`] : [] });
   };
   const scroller = useRef<HTMLDivElement>(null);
-  const v = useVirtualizer({ count: rows.length, getScrollElement: () => scroller.current, estimateSize: () => ROW_H, overscan: 8 });
-  const curIdx = rows.findIndex((r) => r.id === cur);
-  // a job shown from the tray or a download window (tick nav "job:<id>") scrolls into view once
+  const v = useRows(scroller, total);
+  const items = v.items;
+  // the pages around what is on screen are fetched (store.fill); nothing else of the list is held
+  useEffect(() => {
+    if (items.length) useStore.getState().setView(items[0].index, items[items.length - 1].index);
+  });
+  const curIdx = indexOf(list, cur);
+  // a job shown from the tray or a download window (tick nav "job:<id>") scrolls into view once its page is here
   const reveal = useStore((s) => s.reveal);
   useEffect(() => {
-    if (!reveal) return;
-    const i = rows.findIndex((r) => r.id === reveal);
-    if (i >= 0) v.scrollToIndex(i, { align: "center" });
+    if (!reveal || !list.pages[0]) return;
+    const i = indexOf(list, reveal);
+    if (i >= 0) v.scrollToIndex(i, true);
     useStore.setState({ reveal: null });
-  }, [reveal, rows, v]);
-  const picked = rows.filter((r) => sel.has(r.id));
-  const total = Object.values(live).reduce((a, l) => a + l.speed, 0);
+  }, [reveal, list, v]);
+  // a key press moved to a row whose page was not here yet: it is selected when the page arrives
+  const [goTo, setGoTo] = useState<number | null>(null);
+  // the Shift+click anchor's index: its page may have left memory since
+  const anchor = useRef(-1);
+  useEffect(() => {
+    const r = goTo == null ? undefined : rowIx(goTo);
+    if (!r) return;
+    setSel([r.id]);
+    anchor.current = goTo!;
+    setGoTo(null);
+    requestAnimationFrame(() => document.getElementById("row-" + r.id)?.focus());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [goTo, list]);
+  const nSel = selAll ? Math.max(0, total - sel.size) : sel.size;
+  const speedSum = Object.values(live).reduce((a, l) => a + l.speed, 0);
   const title = nav.startsWith("cat:")
     ? catName(i18n.language, settings!.categories.find((c) => c.id === nav.slice(4)) ?? { name_km: "", name_en: "" })
     : nav.startsWith("q:")
@@ -330,21 +368,33 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     return { x: b.left, y: b.bottom + 4 };
   };
   const after = () => void useStore.getState().refreshQueues();
-  // every completed download, not only those matching the search box (the list in the store is the searched one)
-  const removeDone = async () => {
-    for (const j of (await api.snapshot(null)).jobs.filter(isDone)) await api.remove(j.id, false).catch(() => {});
+  // every completed download, not only those matching the search box: one query selection, batched in SQL
+  const removeDone = () => void api.bulk({ k: "all", lq: { view: "done", q: null, sort: null, desc: false }, except: [] }, "remove");
+  // nothing selected: Resume all / Pause all. A selection (or Ctrl+A on a million rows) is one bulk call
+  const resume = (s: Sel | null) => void (s ? api.bulk(s, "start") : api.resumeAll());
+  const pause = (s: Sel | null) => void (s ? api.bulk(s, "pause") : api.pauseAll());
+  const del = (s: Sel | null, file: boolean) => {
+    if (!s) return;
+    // one row: job_remove (it asks before throwing away downloaded parts); more: one bulk call that asks once
+    if (s.k === "ids" && s.ids.length === 1) {
+      const r = findRow(s.ids[0]);
+      void api.remove(s.ids[0], file && !!r && isDone(r));
+    } else void api.bulk(s, file ? "removeFile" : "remove");
   };
-  const resume = (list: Row[]) => (list.length ? list.filter((r) => !isActive(r) && !isDone(r)).forEach((r) => void api.start(r.id)) : void api.resumeAll());
-  const pause = (list: Row[]) => (list.length ? list.filter(isActive).forEach((r) => void api.pause(r.id)) : void api.pauseAll());
-  const del = (list: Row[], file: boolean) => list.forEach((r) => void api.remove(r.id, file && isDone(r)));
   // one queue for the toolbar: the one on screen, else the main queue
   const qid = nav.startsWith("q:") ? nav.slice(2) : "main";
   const qRun = !!queues.find((x) => x.def.id === qid)?.state.active;
   // IDM context menu; items that do not apply are left out, not greyed. Several rows selected: the menu acts on all.
   const rowMenu = (r: Row, x: number, y: number) => {
-    const list = sel.has(r.id) && sel.size > 1 ? rows.filter((j) => sel.has(j.id)) : [r];
-    const one = list.length === 1;
     const s = useStore.getState();
+    const many = isSel(s, r.id) && selCount() > 1;
+    const target: Sel = many ? selection()! : { k: "ids", ids: [r.id] };
+    // the menu shows what applies to the selected rows on screen; a selection reaching rows not loaded offers it all
+    const loaded = many ? Object.values(s.list.pages).flatMap((p) => p.rows.filter((j) => isSel(s, j.id))) : [r];
+    const big = many && (s.selAll || loaded.length < s.sel.size);
+    const list = { some: (f: (j: Row) => boolean) => big || loaded.some(f) };
+    const one = !many;
+    const putQ = (qid: string | null) => void (target.k === "ids" ? api.queuePut(target.ids, qid) : api.bulk(target, "queue", qid)).then(after);
     const items = (a: (MenuItem | false)[]) => a.filter((i): i is MenuItem => !!i);
     const more = items([
       one && !isDone(r) && { label: t("q.refresh"), onClick: () => s.setDlg({ k: "refresh", id: r.id }) },
@@ -357,8 +407,8 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
             (e) => s.notify("error", t(`prop.e.${errText(e)}`, { defaultValue: errText(e) })),
           ),
       },
-      ...settings!.queues.filter((x) => list.some((j) => j.queue !== x.id)).map((x) => ({ label: t("rm.addTo", { q: qName(t, x) }), onClick: () => void api.queuePut(list.map((j) => j.id), x.id).then(after) })),
-      list.some((j) => j.queue) && { label: t("q.removeFrom"), onClick: () => void api.queuePut(list.map((j) => j.id), null).then(after) },
+      ...settings!.queues.filter((x) => list.some((j) => j.queue !== x.id)).map((x) => ({ label: t("rm.addTo", { q: qName(t, x) }), onClick: () => putQ(x.id) })),
+      list.some((j) => !!j.queue) && { label: t("q.removeFrom"), onClick: () => putQ(null) },
     ]);
     // the fix a failed or stopped download offers (Try again, Why?, Allow, ...) comes first
     const st = view(r, live[r.id]);
@@ -378,14 +428,14 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
         },
         {
           items: items([
-            list.some((j) => !isActive(j) && !isDone(j)) && { label: t("act.resume"), onClick: () => resume(list) },
-            list.some(isActive) && { label: t("act.pause"), onClick: () => pause(list) },
+            list.some((j) => !isActive(j) && !isDone(j)) && { label: t("act.resume"), onClick: () => resume(target) },
+            list.some(isActive) && { label: t("act.pause"), onClick: () => pause(target) },
           ]),
         },
         {
           items: items([
-            { label: t("rm.delete"), onClick: () => del(list, false) },
-            list.some(isDone) && { label: t("rm.deleteFile"), onClick: () => del(list, true) },
+            { label: t("rm.delete"), onClick: () => del(target, false) },
+            list.some(isDone) && { label: t("rm.deleteFile"), onClick: () => del(target, true) },
           ]),
         },
         { items: more.length ? [{ label: t("rm.more"), sub: [{ items: more }] }] : [] },
@@ -413,7 +463,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
         {
           items: [
             { label: t("tasks.scheduler"), onClick: () => s.openSettings("queues") },
-            { label: t("act.removeDone"), onClick: () => void removeDone() },
+            { label: t("act.removeDone"), onClick: removeDone },
           ],
         },
       ],
@@ -423,34 +473,39 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
 
   const click = (e: RME, r: Row, i: number) => {
     const s = useStore.getState();
+    if (!e.shiftKey) anchor.current = i;
     if (e.shiftKey && s.cur) {
-      const a = rows.findIndex((x) => x.id === s.cur);
+      const a = indexOf(s.list, s.cur) >= 0 ? indexOf(s.list, s.cur) : anchor.current;
       const [lo, hi] = a < 0 ? [i, i] : [Math.min(a, i), Math.max(a, i)];
-      s.setSel(rows.slice(lo, hi + 1).map((x) => x.id), s.cur);
+      const ids: string[] = [];
+      for (let k = lo; k <= hi; k++) ids.push(rowIx(k)?.id ?? "");
+      // a range reaching rows not loaded asks the backend for their ids (at most 100 000)
+      if (ids.every(Boolean)) s.setSel(ids, s.cur);
+      else void api.listIds(listQ(s), lo, hi - lo + 1).then((x) => useStore.getState().setSel(x, s.cur));
     } else if (e.ctrlKey || e.metaKey) {
+      // works the same after Ctrl+A: there `sel` holds the rows taken off
       const n = new Set(s.sel);
       if (n.has(r.id)) n.delete(r.id);
       else n.add(r.id);
-      s.setSel([...n], r.id);
+      useStore.setState({ sel: n, cur: r.id });
     } else s.setSel([r.id]);
   };
   const onKey = (e: RKE) => {
-    if (!rows.length || (e.target as HTMLElement).closest(".cols")) return;
+    if (!total || (e.target as HTMLElement).closest(".cols")) return;
     const go = (i: number) => {
-      const k = Math.max(0, Math.min(rows.length - 1, i));
-      setSel([rows[k].id]);
+      const k = Math.max(0, Math.min(total - 1, i));
       v.scrollToIndex(k);
-      requestAnimationFrame(() => document.getElementById("row-" + rows[k].id)?.focus());
+      setGoTo(k);
     };
     // the row with keyboard focus leads (Tab lands on a row before anything is selected)
-    const at = rows.findIndex((x) => document.activeElement?.id === "row-" + x.id);
-    const base = at >= 0 ? at : curIdx;
-    const r = base >= 0 ? rows[base] : null;
+    const focused = document.activeElement?.id.startsWith("row-") ? indexOf(list, document.activeElement.id.slice(4)) : -1;
+    const base = focused >= 0 ? focused : curIdx;
+    const r = base >= 0 ? rowIx(base) : null;
     if (e.key === "ArrowDown") go(base + 1);
     else if (e.key === "ArrowUp") go(base - 1);
     else if (e.key === "Home") go(0);
-    else if (e.key === "End") go(rows.length - 1);
-    else if (e.key === "Delete" && picked.length) del(picked, e.shiftKey);
+    else if (e.key === "End") go(total - 1);
+    else if (e.key === "Delete" && nSel) del(selection(), e.shiftKey);
     else if (!r) return;
     else if (e.key === "Enter") openRow(r, onWhy);
     else if (e.key === " ") void (isActive(r) ? api.pause(r.id) : api.start(r.id));
@@ -460,9 +515,8 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     } else return;
     e.preventDefault();
   };
-  // Ctrl+A in the window selects every row on screen (not while typing or behind a dialog)
-  const rowsRef = useRef(rows);
-  rowsRef.current = rows;
+  // Ctrl+A selects every row of the view as a query (a million rows are never loaded for it), not while typing or
+  // behind a dialog
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (!e.ctrlKey || dialogOpen()) return;
@@ -472,8 +526,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
         searchRef.current?.focus();
       } else if (key === "a" && !typing()) {
         e.preventDefault();
-        const ids = rowsRef.current.map((r) => r.id);
-        useStore.getState().setSel(ids, useStore.getState().cur ?? ids[0] ?? null);
+        useStore.setState({ selAll: true, sel: new Set() });
       }
     };
     const paste = (e: ClipboardEvent) => {
@@ -512,9 +565,9 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
             <Icon n="plus" />
             {t("tb.add")}
           </button>
-          <ToolBtn ic="play" label={t("tb.resume")} words={words} onClick={() => resume(picked)} />
-          <ToolBtn ic="pause" label={t("tb.pause")} words={words} onClick={() => pause(picked)} />
-          <ToolBtn ic="trash" label={t("tb.delete")} words={words} disabled={!picked.length} onClick={() => del(picked, false)} />
+          <ToolBtn ic="play" label={t("tb.resume")} words={words} onClick={() => resume(selection())} />
+          <ToolBtn ic="pause" label={t("tb.pause")} words={words} onClick={() => pause(selection())} />
+          <ToolBtn ic="trash" label={t("tb.delete")} words={words} disabled={!nSel} onClick={() => del(selection(), false)} />
           <span className="tsep" aria-hidden="true" />
           <ToolBtn ic="queue" label={qRun ? t("q.stop") : t("q.start")} words={words} onClick={() => void (qRun ? api.queueStop(qid) : api.queueStart(qid)).then(after)} />
           <ToolBtn ic="globe" label={t("tb.grab")} words={words} onClick={() => useStore.getState().setDlg({ k: "grab" })} />
@@ -524,7 +577,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
             <input ref={searchRef} type="search" value={q} placeholder={t("search")} aria-label={t("search")} onChange={(e) => setQ(e.target.value)} />
           </label>
         </div>
-        <div className="list" ref={scroller} role="grid" aria-label={title} aria-multiselectable="true" aria-rowcount={rows.length + 1} onKeyDown={onKey}>
+        <div className="list" ref={scroller} role="grid" aria-label={title} aria-multiselectable="true" aria-rowcount={total + 1} onKeyDown={onKey}>
           <div className="cols" role="row" aria-rowindex={1} style={{ gridTemplateColumns: grid }}>
             {cols.map((c) => (
               <span key={c} role="columnheader" aria-sort={sortBy === c ? (desc ? "descending" : "ascending") : undefined}>
@@ -535,7 +588,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
               </span>
             ))}
           </div>
-          {rows.length === 0 && (
+          {list.total === 0 && (
             <div role="row">
               <div role="gridcell" className="empty">
                 <p>{q ? t("noMatch") : t("empty")}</p>
@@ -548,22 +601,24 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
               </div>
             </div>
           )}
-          <div style={{ height: v.getTotalSize(), position: "relative" }}>
-            {v.getVirtualItems().map((it) => {
-              const r = rows[it.index];
+          <div style={{ height: v.height, position: "relative" }}>
+            {items.map((it) => {
+              const r = rowIx(it.index);
+              // a row whose page is on its way: an empty row of the same height (no jump when it arrives)
+              if (!r) return <div key={"i" + it.index} className="row ghost" role="row" aria-rowindex={it.index + 2} aria-busy="true" style={{ position: "absolute", top: 0, left: 0, right: 0, height: ROW_H, transform: `translateY(${it.start}px)` }} />;
               return (
                 <div key={r.id} style={{ position: "absolute", top: 0, left: 0, right: 0, transform: `translateY(${it.start}px)` }}>
                   <RowView
                     r={r}
                     idx={it.index}
-                    sel={sel.has(r.id)}
+                    sel={selAll ? !sel.has(r.id) : sel.has(r.id)}
                     focusable={r.id === cur || (curIdx < 0 && it.index === 0)}
                     onWhy={onWhy}
                     narrow={narrow}
                     grid={grid}
                     onClick={(e) => click(e, r, it.index)}
                     onMenu={(x, y) => {
-                      if (!sel.has(r.id)) setSel([r.id]);
+                      if (!isSel(useStore.getState(), r.id)) setSel([r.id]);
                       rowMenu(r, x, y);
                     }}
                   />
@@ -574,7 +629,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
         </div>
         <footer className="foot">
           <span className="spd">
-            {t("foot.total")} <b className="num">{speed(total)}</b>
+            {t("foot.total")} <b className="num">{speed(speedSum)}</b>
           </span>
           <button
             type="button"
@@ -588,7 +643,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
               An operational warning (read-only database, restored backup, browser pipe) outranks an update notice. */}
           <span className="sp">
             {banner ? (
-              <Banner text={banner.startsWith("restored:") ? t("banner.restored", { name: banner.slice(9) }) : banner === "readonly" ? t("banner.readonly") : t("banner.pipe")} />
+              <Banner text={banner.startsWith("restored:") ? t("banner.restored", { name: banner.slice(9) }) : banner === "readonly" ? t("banner.readonly") : banner === "damaged" ? t("banner.damaged") : t("banner.pipe")} />
             ) : noExt ? (
               <div className="banner warn" role="status">
                 <Icon n="puzzle-piece" />
@@ -602,7 +657,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
             )}
           </span>
           <span className="clip1 cnt" data-tip-overflow data-tip={t("foot.hint")}>
-            {t("foot.items", { n: rows.length })}
+            {t("foot.items", { n: total })}
             {!banner && !noExt && !(upd && ["ready", "available", "failed"].includes(upd.state)) && " · " + t("foot.hint")}
           </span>
         </footer>
@@ -967,11 +1022,10 @@ const toneOf = (k: string) =>
 function Toasts() {
   const { t } = useTranslation();
   const toasts = useStore((s) => s.toasts);
-  const jobs = useStore((s) => s.jobs);
   const queues = useStore((s) => s.settings!.queues);
   // queue-done names the queue (the built-in ones come as ""); refresh names the file
   const sub = (x: { kind: string; id: string; name: string }) =>
-    x.kind === "queue-done" ? qName(t, queues.find((q) => q.id === x.id)) : x.kind === "refresh" ? (jobs.find((j) => j.id === x.id)?.name ?? "") : x.name;
+    x.kind === "queue-done" ? qName(t, queues.find((q) => q.id === x.id)) : x.kind === "refresh" ? (findRow(x.id)?.name ?? "") : x.name;
   useEffect(() => {
     if (!toasts.length) return;
     const tm = setTimeout(() => useStore.getState().dismiss(toasts[0].n), 8000);
