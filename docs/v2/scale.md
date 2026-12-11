@@ -36,13 +36,14 @@ disk**; C: is nearly full). Release build. Before = v5 code at `2015c33`, after 
 
 | | before | after |
 |---|---|---|
-| open the database (warm) | 6.46 s (inline quick_check) | **1.8 ms** (check on a thread: 12.5 s, off the path) |
+| open the database (warm) | 6.46 s (inline quick_check) | **1.8–4.3 ms** (check on a thread: 10–55 s on the shared hard disk, off the path) |
+| app start to first page: `App::open` + 200 rows + count (backend side of "start to interactive") | `App::open` ≥ 6.5 s, then `snapshot` of 20 000 rows ≥ 4.7 s | **196 ms** |
 | first list load | `list(20 000)` 4.71 s + 9.2 MB JSON + category per row | page of 100: **0.57 ms** |
 | page at the end of 1M rows (sort added / name / size / progress / speed) | not reachable (20 000 cap) | 8 / 57 / 8 / 18 / 30 ms |
 | Finished view, end / Smart folder (video) view, end / by name | not reachable | 36 / 8.6 / 0.6 ms |
 | sidebar numbers | JS pass over 20 000 rows (wrong past 20 000) | GROUP BY 56 ms, once per revision, at most 1/s |
 | count of a view | – | all 58 ms (cached), cat 3 ms, unfinished 0.02 ms |
-| tick work (live + pending rows) | `rows()` = 20 000 rows each tick while a capture waits | rows by id **0.05 ms** |
+| tick work (live + pending rows) | `rows()` = 20 000 rows each tick while a capture waits | **0.05 ms**, returns only the live set and pending rows |
 | queue scheduler, per queue per second | `rows()` of 20 000 rows | 0.02 ms |
 | `unfinished_job(url)` on capture | full scan | 0.012 ms (partial index) |
 | search Khmer "គណិតវិទ្យា" (10 010 hits) / "file-0999" | 127 ms / 10 ms (first 20 000 only) | 64 ms / 2.6 ms |
@@ -63,7 +64,11 @@ not done without the owner's say.
 
 Smart folder fill (one-time, background, after the migration): row-by-row updates with the four sort indexes in
 place took 23 min on the hard disk (16 min with fewer indexes); the fill now drops those four indexes, fills, and
-builds them again. Result: FILL_RESULT.
+builds them again, in batches of 500 rows (the lock is let go between them: tick and the engine never wait
+long). Still 14–43 min on this shared hard disk (the cost is every row growing by ~30 bytes, i.e. the 900 MB table
+rewritten; the runs varied with the other agents' disk load). It happens once, in the background: the window
+works meanwhile (All / Unfinished / Finished / search are right at once; smart folder views and their numbers
+fill in as it goes). On an SSD it should be far shorter (not measured: C: has no room for the 1 GB copy).
 
 ## Run it
 

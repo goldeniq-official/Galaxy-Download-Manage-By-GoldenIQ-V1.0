@@ -21,6 +21,15 @@ fn scale_app_1m() {
     if !data.join("gdm.db").exists() {
         std::fs::copy(root.join("work-v6").join("gdm.db"), data.join("gdm.db")).expect("run gdm-core scale_1m first");
     }
+    // the first open moves rows to the app's own smart folders (its defaults differ from the core test's table):
+    // let that finish before timing starts
+    {
+        let app = App::open(&data).unwrap();
+        while app.fill_cats(usize::MAX).is_err() {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
     let mut start = vec![];
     for _ in 0..5 {
         let t = Instant::now();
@@ -36,9 +45,10 @@ fn scale_app_1m() {
     }
     println!("App::open + first page (200 rows) + count: median {:?}", med(start));
     let app = App::open(&data).unwrap();
-    let t = Instant::now();
-    app.fill_cats(usize::MAX).unwrap();
-    println!("fill_cats on a filled list (smart folders compared, kinds regrouped): {:?}", t.elapsed());
+    // the five apps above each started their own background fill (one app runs one at a time); wait them out
+    while app.fill_cats(usize::MAX).is_err() {
+        std::thread::sleep(Duration::from_millis(500));
+    }
     let ids: Vec<String> = app.with_ui(|s| s.page(&ListQ::default(), 0, 4)).unwrap().into_iter().map(|r| r.id).collect();
     let tick = med((0..20)
         .map(|_| {
