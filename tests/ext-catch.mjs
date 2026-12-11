@@ -17,7 +17,7 @@ const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const POL = { enabled: true, exts: ["zip", "exe"], min_kb: 100, skip: [], force: "ctrl", bypass: "alt" };
 
 /** answer(msg, n) gives GDM's reply to the n-th message of that type (undefined = never answers) */
-function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false, resumeFails = false, resumeStuck = false } = {}) {
+function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false, resumeFails = false, resumeStuck = false, pol = POL } = {}) {
   const st = {}; // id -> state the fake browser reports
   const items = {};
   const log = [];
@@ -31,7 +31,7 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
       sendNativeMessage: (_h, m) => {
         log.push(m.t === "handoff" ? `handoff:${m.hid}` : m.t);
         count[m.t] = (count[m.t] ?? 0) + 1;
-        const r = m.t === "hello" ? { ok: true, catch: POL } : answer(m, count[m.t]);
+        const r = m.t === "hello" ? { ok: true, catch: pol } : answer(m, count[m.t]);
         return r === undefined ? new Promise(() => {}) : Promise.resolve(r);
       },
       onMessage: ev(), onInstalled: ev(), onStartup: ev(),
@@ -86,6 +86,40 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   check((await d({ url: "https://h.test/f/k.pdf", filename: "k.pdf", mime: "application/pdf" })) === "", "Ctrl click forces an unlisted type");
   w.click("https://h.test/f/alt.zip", "alt");
   check((await d({ url: "https://h.test/f/alt.zip" })) === "bypass", "Alt click: browser");
+}
+
+// ---- catch mode "all" (the default since v2): every file, never a page ----
+{
+  const w = world({ pol: { ...POL, mode: "all" } });
+  const d = (o) => w.ctx.decide(dl(o));
+  for (const [f, mime] of [["report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], ["photo.png", "image/png"], ["linux.torrent", "application/x-bittorrent"], ["model.gguf", "application/octet-stream"], ["w.safetensors", ""], ["nb.ipynb", "application/x-ipynb+json"], ["data.csv", "text/csv"]])
+    check((await d({ filename: f, mime })) === "", `every file: unlisted ${f} caught`);
+  check((await d({ filename: "blob", mime: "application/octet-stream" })) === "", "no extension + octet-stream: caught");
+  check((await d({ filename: "download.php", mime: "application/zip" })) === "", "script name + a file type: caught");
+  for (const [f, mime] of [["page.html", "text/html"], ["page", "text/html; charset=utf-8"], ["download.php", "text/html"], ["app.js", "text/javascript"], ["site.css", "text/css"], ["api", "application/json"], ["feed", "application/rss+xml"], ["x.xhtml", "application/xhtml+xml"], ["data.json", ""], ["x.zip", "text/html"]])
+    check((await d({ filename: f, mime })) === "type", `a page or page resource is not caught: ${f} (${mime || "no mime"})`);
+  check((await d({ filename: "big.iso", mime: "application/octet-stream", totalBytes: 50 * 1024 })) === "small", "below the minimum size: not caught");
+  check((await d({ url: "data:application/zip;base64,AA", filename: "a.zip" })) === "local", "data: left to the browser");
+  check((await d({ url: "blob:https://h.test/1", filename: "a.png", mime: "image/png" })) === "local", "blob: left to the browser");
+  check((await d({ incognito: true })) === "other", "private window: left to the browser");
+  w.click("https://h.test/f/alt.png", "alt");
+  check((await d({ url: "https://h.test/f/alt.png", filename: "alt.png", mime: "image/png" })) === "bypass", "bypass key: browser");
+  w.click("https://h.test/f/page.html", "ctrl");
+  check((await d({ url: "https://h.test/f/page.html", filename: "page.html", mime: "text/html" })) === "", "force key catches even a page");
+  const ws = world({ pol: { ...POL, mode: "all", skip: ["h.test/f/*"] } });
+  check((await ws.ctx.decide(dl({ filename: "a.png", mime: "image/png" }))) === "skip", "GDM's excepted site: not caught");
+  const wl = world({ pol: { ...POL, mode: "list" } });
+  check((await wl.ctx.decide(dl({ filename: "a.png", mime: "image/png" }))) === "type", "mode list keeps IDM's listed-types-only behaviour");
+}
+{
+  const w = world({ pol: { ...POL, mode: "all" } });
+  await w.ctx.hello();
+  await w.create(dl({ id: 2, url: "https://h.test/f/photo.png", filename: "/dl/photo.png", mime: "image/png" }));
+  await w.create(dl({ id: 3, url: "https://h.test/p.html", filename: "/dl/p.html", mime: "text/html" }));
+  await w.create(dl({ id: 4, url: "https://h.test/view.html?f=x", filename: "", mime: "" }));
+  check(w.log.includes("pause:2") && w.log.some((x) => x.startsWith("handoff")), `mode all: an unlisted image is paused and handed to GDM (${w.log.join(" ")})`);
+  check(!w.log.includes("pause:3"), "mode all: the browser's own .html name is left without a pause");
+  check(w.log.includes("pause:4"), "mode all: before the browser names it, a URL ending in .html is not judged");
 }
 
 // ---- onCreated ----

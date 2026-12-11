@@ -5,6 +5,7 @@
 //! finalise). Every byte offset that reaches SQLite or the sidecar was flushed first (E-04).
 pub use reqwest;
 pub mod failpoint;
+pub mod filetypes;
 pub mod finalize;
 pub mod fsx;
 pub mod grab;

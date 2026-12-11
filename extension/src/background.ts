@@ -9,7 +9,8 @@ declare const BUILD: "chrome" | "firefox";
 const HOST = "com.goldeniq.gdm";
 const VER = chrome.runtime.getManifest().version;
 
-interface Catch { enabled: boolean; exts: string[]; min_kb: number; skip: string[]; force: string; bypass: string }
+// mode: "all" = every download that is a file, not a page; "list" = only `exts` (IDM's way; a GDM before v2 sends no mode)
+interface Catch { enabled: boolean; mode?: "all" | "list"; exts: string[]; min_kb: number; skip: string[]; force: string; bypass: string }
 let policy: Catch | null = null; // null = GDM not reachable: catch nothing
 let lastHello = 0;
 let lastError = ""; // "untrusted" = the pipe is served by a GDM that is not the installed one, "offline" = none
@@ -148,14 +149,20 @@ function cheap(item: chrome.downloads.DownloadItem, p: Catch, early = false): st
   // before the pause only the browser's own name counts: a URL ending in .html may still be served as a zip
   if (early && !item.filename) return "";
   const ext = extOf(nameOf(item));
+  if (p.mode === "all") return item.filename && PAGE_EXT.test(ext) ? "type" : "";
   return ext && !SCRIPT.test(ext) && !p.exts.includes(ext) ? "type" : "";
 }
 const SILENT = new Set(["other", "paused", "site", "bypass", "disabled", "skip", "small", "type"]);
 const TEXT = /^(text\/|application\/(json|xml|javascript|ecmascript|xhtml\+xml)|[^;]*\+(json|xml)\b)/i;
 // a server script name says nothing about the file it returns (download.php -> a zip)
 const SCRIPT = /^(php|aspx?|ashx|jsp|cgi|pl|do|action)$/;
+// catch mode "all": a page or a page's own resource (a web API answer) is not a file the user downloads; a
+// "+json"/"+xml" type is a file when its name says what it is (a notebook .ipynb, a map .kml)
+const PAGE = /^(text\/(html|css|javascript|ecmascript|xml|json)|application\/(xhtml\+xml|javascript|ecmascript|x-javascript|json|xml))\s*(;|$)/i;
+const API = /^(text|application)\/[^;]*\+(json|xml)\s*(;|$)/i;
+const PAGE_EXT = /^(html?|xhtml|shtml|css|m?js|json|xml)$/;
 
-/** C-01/C-02/C-04/C-05: catch only what the user clicked, with a GET, of a listed type and size. "" = catch */
+/** C-01/C-02/C-04/C-05: catch only what the user clicked, with a GET, of the size, and a file (mode all) or a listed type. "" = catch */
 async function decide(item: chrome.downloads.DownloadItem): Promise<string> {
   const p = await hello();
   if (!p) return "offline";
@@ -169,6 +176,7 @@ async function decide(item: chrome.downloads.DownloadItem): Promise<string> {
   const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
   const ext = extOf(nameOf(item));
   const mime = item.mime || "";
+  if (p.mode === "all") return PAGE.test(mime) || (API.test(mime) && (!ext || SCRIPT.test(ext))) || (!mime && PAGE_EXT.test(ext)) ? "type" : "";
   if (p.exts.includes(ext)) return size > 0 || !TEXT.test(mime) ? "" : "type";
   // no type in the name (or a script's): an octet-stream or other binary answer is a file, a page is not
   return (!ext || SCRIPT.test(ext)) && mime && !TEXT.test(mime) ? "" : "type";
