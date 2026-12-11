@@ -53,6 +53,33 @@ pub struct Relay {
     pub log: Mutex<Vec<String>>,
     /// requests (plain) and tunnels (CONNECT) this relay passed on
     pub served: std::sync::atomic::AtomicUsize,
+    /// the last time the user's proxy itself failed: "proxy-unreachable" | "proxy-auth"
+    refusal: Mutex<Option<(std::time::Instant, &'static str)>>,
+}
+
+/// a download that could not go through the proxy the user set: never direct instead
+pub const UNAVAILABLE: &str = "proxy-unavailable";
+static REQUIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// a user proxy is set: while no relay runs (starting, or it failed to start) clients are refused, not direct
+pub fn set_required(on: bool) {
+    REQUIRED.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn required() -> bool {
+    REQUIRED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// which part failed, from an `open` error: the proxy refused the login, the proxy could not be reached, or
+/// something past the proxy (None)
+fn proxy_failure(e: &str) -> Option<&'static str> {
+    if e.contains("proxy answered 407") || e.starts_with("socks: login refused") || e.starts_with("socks: wants a login") {
+        Some("proxy-auth")
+    } else if e.starts_with("proxy unreachable") {
+        Some("proxy-unreachable")
+    } else {
+        None
+    }
 }
 
 fn random_hex(n: usize) -> String {
@@ -88,6 +115,7 @@ impl Relay {
             active: Default::default(),
             log: Default::default(),
             served: Default::default(),
+            refusal: Default::default(),
         });
         let me = Arc::downgrade(&r);
         tokio::spawn(async move {
@@ -109,6 +137,11 @@ impl Relay {
 
     pub fn set_router(&self, router: Router) {
         *self.router.lock().unwrap_or_else(|p| p.into_inner()) = router;
+    }
+
+    /// the proxy's own failure seen in the last `within` ("proxy-unreachable" | "proxy-auth")
+    pub fn recent_refusal(&self, within: Duration) -> Option<&'static str> {
+        self.refusal.lock().unwrap_or_else(|p| p.into_inner()).filter(|(at, _)| at.elapsed() <= within).map(|(_, c)| c)
     }
 
     pub fn url(&self) -> String {
@@ -208,7 +241,25 @@ impl Relay {
                 }
             }
         }
-        let Some(mut up) = up else { return s.write_all(refuse(&format!("upstream: {last_err}")).as_bytes()).await };
+        let Some(mut up) = up else {
+            // the proxy itself failed: a status the client tells apart (407 = proxy login, 502 = proxy unreachable)
+            let head = match proxy_failure(&last_err) {
+                Some(code) => {
+                    *self.refusal.lock().unwrap_or_else(|p| p.into_inner()) = Some((std::time::Instant::now(), code));
+                    let status = if code == "proxy-auth" { "407 Proxy Authentication Required" } else { "502 Bad Gateway" };
+                    format!(
+                        "HTTP/1.1 {status}
+X-GDM-Refused: {code}
+Content-Length: 0
+Connection: close
+
+"
+                    )
+                }
+                None => refuse(&format!("upstream: {last_err}")),
+            };
+            return s.write_all(head.as_bytes()).await;
+        };
         match plain {
             None => s.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await?,
             Some(path) => {
@@ -302,7 +353,7 @@ impl Relay {
             Route::Http(proxy, auth) => {
                 let authority = ip.to_string(); // "1.2.3.4:443" or "[::1]:443"
                 self.log.lock().unwrap_or_else(|p| p.into_inner()).push(authority.clone());
-                let mut t = conn(proxy.clone()).await?;
+                let mut t = conn(proxy.clone()).await.map_err(|e| format!("proxy unreachable: {e}"))?;
                 let first = match auth {
                     ProxyAuth::Basic(b) => Some(b.clone()),
                     _ => None,
@@ -361,7 +412,7 @@ impl Relay {
                 }
             }
             Route::Socks5(proxy, auth) => {
-                let mut t = conn(proxy.clone()).await?;
+                let mut t = conn(proxy.clone()).await.map_err(|e| format!("proxy unreachable: {e}"))?;
                 let e = |e: std::io::Error| e.to_string();
                 t.write_all(if auth.is_some() { &[5, 1, 2] } else { &[5, 1, 0] }).await.map_err(e)?;
                 let mut m = [0u8; 2];

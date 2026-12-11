@@ -11,7 +11,11 @@
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-close",
-    "allow-snapshot",
+    "allow-list-page",
+    "allow-list-counts",
+    "allow-list-ids",
+    "allow-rows-get",
+    "allow-bulk",
     "allow-tick",
     "allow-settings-get",
     "allow-settings-set",
@@ -68,7 +72,11 @@
     "allow-components-state",
     "allow-components-install",
     "allow-category-pick-dir",
+    "allow-known-types",
     "allow-job-set-url",
-    "allow-job-move"
+    "allow-job-move",
+    "allow-show-main-job",
+    "allow-pick-job-dir",
+    "allow-popup-open"
   ]
 }

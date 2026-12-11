@@ -185,10 +185,33 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let pending = lock(&a.media).remove(&probe.token).unwrap();
     let c = pending.choices[0].clone();
     let name = a.media_job(&pending, &c).await.unwrap();
-    let rows = a.rows(None).unwrap();
+    let rows = a.view_rows(lock(&a.engine.store).list(None, 100).unwrap());
     let r = rows.iter().find(|r| r.row.name == name).unwrap();
     assert!(r.row.state == "complete" || r.row.state == "unprotected");
     eprintln!("HLS result: {name} ({} bytes)", r.row.size.unwrap_or(0));
+
+    // 1b. the saved address expired (403): yt-dlp reads the row's page again and the same format id gets its
+    //     new address; a format that is gone ends in "media-expired" (the parts stay until the row is removed)
+    let expire = |id: &str, format: Option<&str>| {
+        let parts = gdm_app::media::parts_of(&a.engine, id).unwrap();
+        let mut m: serde_json::Value = serde_json::from_slice(&std::fs::read(parts.join("job.json")).unwrap()).unwrap();
+        m["parts"][0]["src"] = serde_json::json!({"kind": "segs", "segs": [{"url": fx.url("/status?code=403"), "key": null}]});
+        if let Some(f) = format {
+            m["parts"][0]["format"] = f.into();
+        }
+        std::fs::write(parts.join("job.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+        parts
+    };
+    let id = a.media_add(&pending, &c).unwrap();
+    let parts = expire(&id, None);
+    a.media_run(&id, &parts, None, Default::default()).await.unwrap();
+    let j = a.engine.job(&id).unwrap();
+    assert!(j.state == "complete" || j.state == "unprotected", "refreshed address: {j:?}");
+    let id = a.media_add(&pending, &c).unwrap();
+    let parts = expire(&id, Some("gone"));
+    assert_eq!(a.media_run(&id, &parts, None, Default::default()).await.unwrap_err(), gdm_core::Fail::Io("media-expired".into()));
+    assert!(parts.join("job.json").is_file());
+    a.remove(&id, false).await.unwrap();
 
     // 2. separate video + audio streams (M-06): engine downloads both, ffmpeg muxes, ffprobe checks
     let json = format!(
@@ -214,6 +237,29 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     assert_eq!(kind("video"), 1, "{streams}");
     assert_eq!(kind("audio"), 1, "{streams}");
     assert!(name.starts_with("Pair test") && (name.ends_with(".mp4") || name.ends_with(".mkv")), "{name}");
+
+    // 2b. a video row is a job: running() counts it (the updater waits), pause keeps its parts, resume finishes
+    //     it and then the parts go; remove deletes them
+    let id = a.media_add(&p, &pair).unwrap();
+    let parts = gdm_app::media::parts_of(&a.engine, &id).unwrap();
+    a.start(&id, gdm_core::Unverified::Ask);
+    assert_eq!(a.running(), 1);
+    a.pause(&id).await;
+    assert_eq!(a.engine.job(&id).unwrap().state, "paused");
+    assert!(parts.join("job.json").is_file(), "pause keeps the parts");
+    a.start(&id, gdm_core::Unverified::Ask);
+    let t = std::time::Instant::now();
+    while a.is_running(&id) {
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "video job did not finish");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let j = a.engine.job(&id).unwrap();
+    assert!(j.state == "complete" || j.state == "unprotected", "{j:?}");
+    assert!(!parts.exists(), "a finished video leaves no parts folder");
+    let id = a.media_add(&p, &pair).unwrap();
+    let parts = gdm_app::media::parts_of(&a.engine, &id).unwrap();
+    a.remove(&id, false).await.unwrap();
+    assert!(!parts.exists() && a.engine.job(&id).is_err(), "remove deletes the row and its parts");
 
     // 3. DASH: yt-dlp reads the .mpd (through the relay), GDM fetches the fragments, ffmpeg muxes
     let probe = a.media_probe(&fx.url("/static/d.mpd")).await.unwrap();

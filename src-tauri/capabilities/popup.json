@@ -1,0 +1,37 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "popup",
+  "description": "v2 small download windows (contract §1): only the dl-* windows, only the commands the capture, progress and complete views need (IDs and plain values), plus their own title bar (drag, minimise, close)",
+  "windows": [
+    "dl-*"
+  ],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-close",
+    "core:window:allow-set-size",
+    "allow-popup-job",
+    "allow-popup-close",
+    "allow-show-main-job",
+    "allow-pick-job-dir",
+    "allow-popup-open",
+    "allow-info-confirm",
+    "allow-info-cancel",
+    "allow-tick",
+    "allow-rows-get",
+    "allow-settings-get",
+    "allow-settings-set",
+    "allow-job-start",
+    "allow-job-pause",
+    "allow-job-remove",
+    "allow-job-open",
+    "allow-job-folder",
+    "allow-job-detail",
+    "allow-queue-list",
+    "allow-queue-put",
+    "allow-job-conns",
+    "allow-job-limit",
+    "allow-job-desc",
+    "allow-job-page"
+  ]
+}

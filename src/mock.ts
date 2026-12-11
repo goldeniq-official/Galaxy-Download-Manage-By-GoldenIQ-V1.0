@@ -1,21 +1,30 @@
 // SPDX-License-Identifier: RPL-1.5
 // Scripted backend for UI tests only (`vite --mode test`); never part of the production bundle.
 // ?scene=states|empty|info|batch|xss|big&onboarded=0|1&lang=km|en&theme=dark|light
+// v2 download window: ?w=dl&mockState=a|b|c (capture, progress, complete)
+// v2 follow-ups: &browsers=0 (no browser said hello) &missing=1 (Open finds no file) &outdated=1 &skipped=N &limit=N
+// scale (docs/v2/scale.md): ?scene=huge&n=1000000 = a million finished rows made up by index, never held in an array
 // G7: &countdown=1 (a queue's shutdown countdown starts) &comp=0 (video components not installed) &refresh=strong|html
-import type { Candidate, Hook, Queue, QState, Row, Settings, SiteLogin, SoundEvent } from "./api";
+import type { Candidate, Hook, ListQ, Queue, QState, Row, Sel, Settings, SiteLogin, SoundEvent } from "./api";
 
 const P = new URLSearchParams(location.search);
 const now = 1_790_000_000;
 const MB = 1024 * 1024;
 
 const cats = [
-  ["general", "ទូទៅ", "General", "", ""],
-  ["compressed", "ឯកសារបង្ហាប់", "Compressed", "Compressed", "zip rar 7z gz"],
-  ["documents", "ឯកសារ", "Documents", "Documents", "pdf doc docx"],
-  ["music", "តន្ត្រី", "Music", "Music", "mp3 wav m4a"],
-  ["programs", "កម្មវិធី", "Programs", "Programs", "exe msi iso"],
-  ["video", "វីដេអូ", "Video", "Video", "mp4 mkv webm"],
-].map(([id, name_km, name_en, sub, exts]) => ({ id, name_km, name_en, sub, exts: exts.split(" ").filter(Boolean), sites: id === "video" ? ["*.lectures.example.edu"] : [], dir: "" }));
+  ["general", "ផ្សេងៗ", "Other", "", "", "folder"],
+  ["compressed", "ឯកសារបង្ហាប់", "Compressed", "Compressed", "zip rar 7z gz", "file-zip"],
+  ["documents", "ឯកសារ", "Documents", "Documents", "pdf doc docx", "file-doc"],
+  ["music", "តន្ត្រី", "Music", "Music", "mp3 wav m4a", "file-audio"],
+  ["programs", "កម្មវិធី", "Programs", "Programs", "exe msi iso", "app-window"],
+  ["video", "វីដេអូ", "Video", "Video", "mp4 mkv webm avi mov flv ts m4v mpg mpeg wmv 3gp ogv vob", "file-video"],
+  ["images", "រូបភាព", "Images", "Images", "jpg jpeg png gif webp svg", "file-image"],
+].map(([id, name_km, name_en, sub, exts, icon]) => ({ id, name_km, name_en, sub, exts: exts.split(" ").filter(Boolean), sites: id === "video" ? ["*.lectures.example.edu"] : [], dir: "", icon }));
+// ?scene=sf: the Smart Folders mockup (a moved Programs folder, a custom folder with a site rule)
+if (P.get("scene") === "sf") {
+  cats[4].dir = "D:\\Software";
+  cats.push({ id: "f-1", name_km: "មេរៀន YouTube", name_en: "YouTube lessons", sub: "YouTube lessons", exts: ["srt"], sites: ["youtube.com"], dir: "", icon: "hash" });
+}
 
 let settings: Settings = {
   lang: P.get("lang") ?? "km",
@@ -26,12 +35,15 @@ let settings: Settings = {
   limit_on: false,
   limit_kbps: 0,
   catch_enabled: true,
+  catch_mode: "all",
   catch_exts: ["zip", "exe", "iso", "mp4"],
   catch_min_kb: 1024,
   catch_skip: ["*.reddit.com/compression-dictionary*"],
   force_key: "ctrl",
   bypass_key: "alt",
   show_info: true,
+  show_progress: true,
+  show_done: true,
   video_button: false,
   clipboard: false,
   update_mode: "auto",
@@ -62,9 +74,13 @@ settings.queues = [
 ];
 if (P.get("scene") === "showcase") settings.queues.pop(); // README shots: English-only queue names
 
-const catOf = (n: string) => {
+/** like the backend's pick_category: a site pattern first, then the type, else Other */
+const catOf = (n: string, url = "") => {
   const e = n.split(".").pop()!.toLowerCase();
-  return cats.find((c) => c.exts.includes(e))?.id ?? "general";
+  const host = /^https?:\/\/([^/]+)/.exec(url)?.[1] ?? "";
+  const site = (p: string) => (p.startsWith("*.") ? host === p.slice(2) || host.endsWith(p.slice(1)) : host === p);
+  const all = settings.categories;
+  return (all.find((c) => c.sites.some(site)) ?? all.find((c) => c.exts.includes(e)))?.id ?? "general";
 };
 const DANGER = ["exe", "msi", "bat", "cmd", "ps1", "js", "vbs", "scr", "lnk"];
 let seq = 0;
@@ -73,7 +89,7 @@ function row(name: string, state: string, size: number | null, done: number, ext
   return {
     id: "m" + ++seq, name, url: `https://dl.example.org/${encodeURIComponent(name)}`, dir: settings.download_dir, state, size, done,
     unverified: false, protection: state === "complete" ? "protected" : null, error_code: null, sha256: state === "complete" ? "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" : null,
-    description: null, created_at: now - seq * 60, finished_at: null, category: catOf(name), dangerous: DANGER.includes(ext), ext, queue: null, qpos: null, retries: 0, ...extra,
+    description: null, created_at: now - seq * 60, finished_at: null, category: catOf(name, extra.url), dangerous: DANGER.includes(ext), ext, queue: null, qpos: null, retries: 0, ...extra,
   };
 }
 
@@ -91,7 +107,20 @@ const XSS = [
   `<textarea autofocus onfocus=window.__xss=1>.zip`, `<select autofocus onfocus=window.__xss=1>.zip`,
 ];
 
+const POP = P.get("w") === "dl" ? (P.get("mockState") ?? "a") : "";
+function popScene(): Row[] {
+  const km = settings.lang === "km" && POP === "a";
+  const name = km ? "សៀវភៅណែនាំ-គណិតវិទ្យា-ថ្នាក់ទី១២.pdf" : "vscode-setup-x64-1.96.2.exe";
+  const size = km ? 18 * MB : 104.6 * MB;
+  const url = km ? "https://moeys.gov.kh/files/" + encodeURIComponent(name) : "https://update.code.visualstudio.com/1.96.2/win32-x64/" + name;
+  const done = POP === "c" ? size : POP === "b" ? 49.2 * MB : km ? 6.1 * MB : 18.4 * MB;
+  const r = row(name, POP === "c" ? "complete" : "downloading", size, done, { url });
+  if (POP === "c") Object.assign(r, { sha256: "a3f1" + "0".repeat(56) + "9c02", finished_at: r.created_at + 11 });
+  return [r];
+}
+
 function scene(): Row[] {
+  if (POP) return popScene();
   switch (P.get("scene")) {
     case "empty":
       return [];
@@ -108,6 +137,20 @@ function scene(): Row[] {
         row("dataset-2026-q3.zip", "paused", 2.4 * 1024 * MB, 900 * MB),
         row("podcast-episode-112.mp3", "paused", 58 * MB, 12 * MB),
       ];
+    case "v2": { // design/mockups/v2/d.png; "Added" is relative to today
+      const at = (min: number) => ({ created_at: Math.floor(Date.now() / 1000) - min * 60 });
+      return [
+        row("vscode-setup-x64-1.96.2.exe", "downloading", 104.6 * MB, 49.2 * MB, at(1)),
+        row("lecture-week-08-1080p.mp4", "downloading", 860 * MB, 542 * MB, at(8)),
+        row("dataset-2026-q3.zip", "paused", 2.4 * 1024 * MB, 760 * MB, at(30)),
+        row("android-studio-2026.1.iso", "queued", 1.2 * 1024 * MB, 0, { queue: "main", qpos: 1, ...at(60) }),
+        row("សៀវភៅណែនាំ-គណិតវិទ្យា-ថ្នាក់ទី១២.pdf", "complete", 18 * MB, 18 * MB, { ...at(1500) }),
+        row("podcast-episode-112.mp3", "complete", 58 * MB, 58 * MB, { ...at(1500) }),
+        row("project-assets-2026.7z", "complete", 410 * MB, 410 * MB, { ...at(4400) }),
+        row("trailer-4k.webm", "complete", 312 * MB, 312 * MB, { ...at(5900) }),
+        row("annual-report-2026.pdf", "failed", 4 * MB, 0, { error_code: "Gone: Gone", ...at(7300) }),
+      ];
+    }
     case "big":
       return Array.from({ length: 10_000 }, (_, i) => row(i % 97 === 0 ? `មេរៀនគណិតវិទ្យា-${i}.pdf` : `setup-tool-${i}.zip`, "complete", 1_000_000 + i, 1_000_000 + i));
     default:
@@ -149,6 +192,14 @@ if (P.get("countdown") === "1") {
   toastsOut.push({ n: 1, kind: "countdown", id: "main", name: "shutdown", dangerous: false });
 }
 if (P.get("videolink") === "1") toastsOut.push({ n: 2, kind: "video-link", id: "", name: "https://video.example.org/watch?v=abc", dangerous: false });
+// the mockups' numbers: 9.2 MB/s while A waits; B at 47 % with 8 connections at 9.8 MB/s
+const POP_FILL = [100, 92, 71, 64, 40, 22, 9, 0];
+function popLive(j: Row) {
+  const total = j.size ?? 0;
+  const part = total / 8;
+  const segs = POP_FILL.map((p, i): [number, number, number] => [i * part, (i + 1) * part, i * part + (part * p) / 100]);
+  return { id: j.id, done: j.done, total, speed: (POP === "b" ? 9.8 : settings.lang === "km" ? 3.4 : 9.2) * MB, conns: 8, segs, resumable: true };
+}
 let refreshPolls = 0;
 let pendingImport = 0;
 const fail = (code: string) => Promise.reject(code); // Tauri rejects with the command's error string
@@ -166,37 +217,116 @@ function batchUrls(b: B, n: number): string[] {
   const a = num ? Number(b.from) : b.from.charCodeAt(0);
   return Array.from({ length: n }, (_, i) => b.pattern.replace("*", num ? String(a + i).padStart(b.width, "0") : String.fromCharCode(a + i)));
 }
-const pending: string[] = P.get("scene") === "info" || P.get("info") === "1" ? [jobs[0].id] : P.get("scene") === "batch" ? jobs.slice(0, 5).map((j) => j.id) : [];
+const pending: string[] = POP === "a" ? [jobs[0].id] : P.get("scene") === "info" || P.get("info") === "1" ? [jobs[0].id] : P.get("scene") === "batch" ? jobs.slice(0, 5).map((j) => j.id) : [];
 let rev = 1;
 const calls: [string, unknown][] = [];
+
+const HUGE = P.get("scene") === "huge" ? Number(P.get("n") ?? 1_000_000) : 0;
+const HEXT = ["mp4", "zip", "exe", "pdf", "mp3"];
+function hugeRow(i: number): Row {
+  const name = i % 100 === 3 ? `ឯកសារមេរៀន-${i}.${HEXT[i % 5]}` : `file-${String(i).padStart(7, "0")}.${HEXT[i % 5]}`;
+  const ext = HEXT[i % 5];
+  return {
+    id: "h" + i, name, url: `https://cdn.example.com/${i}/${encodeURIComponent(name)}`, dir: settings.download_dir, state: "complete", size: 1000 + i, done: 1000 + i,
+    unverified: false, protection: "protected", error_code: null, sha256: null, description: null, created_at: now - i, finished_at: null,
+    category: catOf(name), dangerous: ext === "exe", ext, queue: null, qpos: null, retries: 0,
+  };
+}
+const hugeHits: Record<string, number[]> = {};
+/** the rows of a view in list order: indexes for the huge scene, rows otherwise */
+function listOf(lq: ListQ): { n: number; at: (i: number) => Row } {
+  const q = (lq.q ?? "").toLowerCase();
+  if (HUGE) {
+    if (!q) return { n: HUGE, at: hugeRow };
+    const hits = (hugeHits[q] ??= Array.from({ length: HUGE }, (_, i) => i).filter((i) => hugeRow(i).name.toLowerCase().includes(q)));
+    return { n: hits.length, at: (i) => hugeRow(hits[i]) };
+  }
+  let r = jobs.filter((j) => !q || j.name.toLowerCase().includes(q) || j.url.toLowerCase().includes(q));
+  const done = (j: Row) => j.state === "complete" || j.state === "unprotected";
+  if (lq.view === "done") r = r.filter(done);
+  else if (lq.view === "unfinished") r = r.filter((j) => !done(j));
+  else if (lq.view.startsWith("cat:")) r = r.filter((j) => j.category === lq.view.slice(4));
+  else if (lq.view.startsWith("q:")) r = r.filter((j) => j.queue === lq.view.slice(2)).sort((a, b) => (a.qpos ?? 0) - (b.qpos ?? 0));
+  if (lq.sort && !lq.view.startsWith("q:")) {
+    const key = (j: Row): number | string =>
+      lq.sort === "name" ? j.name.toLowerCase() : lq.sort === "size" ? (j.size ?? -1) : lq.sort === "progress" ? (done(j) ? 2 : j.size ? j.done / j.size : 0) : lq.sort === "added" ? j.created_at : j.state === "downloading" ? 0 : 1;
+    const dir = lq.sort === "speed" || lq.sort === "eta" ? 1 : lq.desc ? -1 : 1;
+    r = [...r].sort((a, b) => {
+      const x = key(a), y = key(b);
+      return (x < y ? -1 : x > y ? 1 : 0) * dir;
+    });
+  }
+  return { n: r.length, at: (i) => r[i] };
+}
+function selOf(sel: Sel): Row[] {
+  if (sel.k === "ids") return sel.ids.flatMap((id) => jobs.find((j) => j.id === id) ?? []);
+  const l = listOf(sel.lq);
+  const out: Row[] = [];
+  for (let i = 0; i < Math.min(l.n, 10_000); i++) if (!sel.except.includes(l.at(i).id)) out.push(l.at(i));
+  return out;
+}
 (window as unknown as { __calls: typeof calls }).__calls = calls;
 
 export async function mock(cmd: string, args: Record<string, unknown>): Promise<unknown> {
   calls.push([cmd, args]);
   await new Promise((r) => setTimeout(r, 25)); // like real IPC: the UI must render before the first answers arrive
-  const q = String(args.q ?? "").toLowerCase();
   switch (cmd) {
     case "settings_get":
       return { ...settings, hooks: { ...hooks } };
     case "settings_set":
       settings = { ...settings, ...(args.patch as Partial<Settings>) };
+      if ((args.patch as Partial<Settings>).categories) {
+        if (settings.categories.length > 64) return fail("too-many");
+        if (settings.categories.some((c) => !c.name_en.trim())) return fail("bad-name");
+        for (const j of jobs) j.category = catOf(j.name, j.url);
+        rev++;
+      }
       return settings;
-    case "snapshot":
-      return { rev, jobs: q ? jobs.filter((j) => j.name.toLowerCase().includes(q) || j.url.toLowerCase().includes(q)) : jobs };
+    case "list_page": {
+      const l = listOf(args.lq as ListQ);
+      const off = Number(args.offset);
+      const rows = Array.from({ length: Math.max(0, Math.min(Number(args.limit), l.n - off)) }, (_, i) => l.at(off + i));
+      return { rev, total: args.count ? l.n : null, rows };
+    }
+    case "list_ids": {
+      const l = listOf(args.lq as ListQ);
+      const off = Number(args.offset);
+      return Array.from({ length: Math.max(0, Math.min(Number(args.limit), l.n - off)) }, (_, i) => l.at(off + i).id);
+    }
+    case "list_counts": {
+      if (HUGE) return { all: HUGE, unfinished: 0, done: HUGE, cats: { video: HUGE / 5, compressed: HUGE / 5, programs: HUGE / 5, documents: HUGE / 5, music: HUGE / 5 } };
+      const c = { all: jobs.length, unfinished: 0, done: 0, cats: {} as Record<string, number> };
+      for (const j of jobs) {
+        if (j.state === "complete" || j.state === "unprotected") c.done++;
+        else c.unfinished++;
+        c.cats[j.category] = (c.cats[j.category] ?? 0) + 1;
+      }
+      return c;
+    }
+    case "rows_get":
+      return (args.ids as string[]).flatMap((id) => (HUGE && id.startsWith("h") ? [hugeRow(Number(id.slice(1)))] : (jobs.find((j) => j.id === id) ?? [])));
+    case "bulk": {
+      const rows = selOf(args.sel as Sel);
+      if (args.action === "remove" || args.action === "removeFile") for (const r of rows) if (jobs.includes(r)) jobs.splice(jobs.indexOf(r), 1);
+      if (args.action === "queue") for (const r of rows) Object.assign(r, { queue: args.queue ?? null, qpos: args.queue ? 99 : null });
+      rev++;
+      const sel = args.sel as Sel;
+      return sel.k === "all" && HUGE ? HUGE - sel.except.length : rows.length;
+    }
     case "tick": {
       const live = jobs
         .filter((j) => j.state === "downloading")
-        .map((j) => ({ id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]] }));
+        .map((j) => (POP ? popLive(j) : { id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]], resumable: true }));
       return {
-        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
+        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), popups: POP ? jobs.map((j) => j.id) : [], nav: null, toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
         update: { state: P.get("update") ?? "idle", version: "0.9.1", security: P.get("update") === "ready", notes_km: null, notes_en: null, error: null },
       };
     }
     case "browsers":
       return [
-        { key: "chrome", name: "Chrome", installed: true, connected: true },
-        { key: "edge", name: "Edge", installed: true, connected: false },
-        { key: "firefox", name: "Firefox", installed: true, connected: false },
+        { key: "chrome", name: "Chrome", installed: true, connected: P.get("browsers") !== "0", available: true },
+        { key: "edge", name: "Edge", installed: true, connected: false, available: true },
+        { key: "firefox", name: "Firefox", installed: true, connected: false, available: false },
       ];
     case "add_extension":
       return args.browser === "firefox" ? null : args.browser === "edge" ? "edge://extensions" : "chrome://extensions";
@@ -204,13 +334,15 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return { fs: "NTFS", free: 120 * 1024 * MB, dir: settings.download_dir };
     case "job_detail": {
       const j = jobs.find((x) => x.id === args.id)!;
-      return { url: j.url, final_url: j.url, referrer: null, dir: j.dir, sha256: j.sha256, segments: [], history: [] };
+      return { url: j.url, final_url: j.url, referrer: null, dir: j.dir, sha256: j.sha256, segments: [], history: [], limit_kbps: Number(P.get("limit") ?? 0) };
     }
     case "info_confirm":
     case "info_cancel":
       pending.splice(0, pending.length, ...pending.filter((p) => p !== args.id));
       return args.id;
     case "add_url": {
+      const dup = jobs.find((j) => j.url === args.url && j.state !== "complete");
+      if (dup) return dup.id;
       const r = row(String(args.url).split("/").pop() || "file", "downloading", 10 * MB, 0, { url: String(args.url) });
       jobs.unshift(r);
       pending.push(r.id);
@@ -229,6 +361,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return settings.queues.map((def) => ({
         def, state: qs(def.id), hook: hooks[def.id] ?? null,
         jobs: jobs.filter((j) => j.queue === def.id).sort((a, b) => (a.qpos ?? 0) - (b.qpos ?? 0)).map((j) => j.id),
+        n: jobs.filter((j) => j.queue === def.id).length,
       }));
     }
     case "queue_put": {
@@ -267,7 +400,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
     case "import_pick":
       pendingImport = 3;
       return {
-        count: 3, has_settings: true,
+        count: 3, has_settings: true, skipped: Number(P.get("skipped") ?? 0),
         sample: [
           { url: "https://dl.example.org/lecture-01.mp4", name: "lecture-01.mp4", referrer: "https://school.example.org/", description: "មេរៀនទី១" },
           { url: "https://dl.example.org/lecture-02.mp4", name: "lecture-02.mp4", referrer: "", description: "" },
@@ -352,13 +485,15 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return { ...comps };
     case "components_install":
       await new Promise((r) => setTimeout(r, 400));
+      if (comps.ytdlp && comps.ffmpeg && P.get("outdated") !== "1") return [];
       comps.ytdlp = comps.ffmpeg = true;
-      return null;
+      return ["yt-dlp"];
     case "media_probe": {
       const u = String(args.url);
       await new Promise((r) => setTimeout(r, 300));
       if (!comps.ytdlp || !comps.ffmpeg) return fail("need-component");
       if (u.includes("drm")) return fail("drm");
+      if (u.includes("outdated")) return fail("ytdlp-outdated");
       if (u.includes("live")) return fail("live");
       if (u.includes("none")) return fail("no-formats");
       return {
@@ -371,6 +506,12 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
         ],
       };
     }
+    case "known_types":
+      return {
+        images: ["avif", "bmp", "cr2", "dng", "exr", "heic", "ico", "jp2", "jxl", "pcx", "psd", "tga", "tif", "tiff", "xcf"],
+        documents: ["csv", "epub", "ipynb", "json", "md", "odt", "rtf", "srt", "txt", "xml"],
+        video: ["m4s", "mxf"],
+      };
     case "category_pick_dir": {
       const dir = args.clear ? "" : "D:\\Lectures";
       settings.categories = settings.categories.map((c) => (c.id === args.id ? { ...c, dir } : c));
@@ -383,6 +524,13 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       rev++;
       return null;
     }
+    case "job_open":
+    case "job_folder":
+      return P.get("missing") === "1" ? fail("missing") : null;
+    case "popup_job":
+      return POP ? jobs[0]?.id ?? null : null;
+    case "pick_job_dir":
+      return "D:\\Setup";
     case "job_move": {
       const j = jobs.find((x) => x.id === args.id);
       if (!j || j.done > 0) return fail("has-progress");

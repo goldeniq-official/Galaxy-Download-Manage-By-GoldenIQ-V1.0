@@ -245,6 +245,9 @@ fn build(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration, ua: Option<
     let tls = tls_config(if h1_only { &[b"http/1.1"] } else { &[b"h2", b"http/1.1"] }).map_err(|e| e.to_string())?;
     let p2 = policy.clone();
     let relay = crate::relay::global();
+    if relay.is_none() && crate::relay::required() {
+        return Err(crate::relay::UNAVAILABLE.into());
+    }
     let ua = ua.filter(|u| !u.trim().is_empty() && u.len() <= 512 && !u.chars().any(|c| c.is_control())).unwrap_or(DEFAULT_UA);
     let mut b = reqwest::Client::builder().tls_backend_preconfigured(tls).no_proxy().user_agent(ua);
     if let Some(r) = &relay {

@@ -62,15 +62,22 @@ pub fn apply(p: &ProxySettings) {
         *last = Some(p.clone());
     }
     match router(p) {
-        None => relay::set_global(None),
+        None => {
+            relay::set_required(false);
+            relay::set_global(None);
+        }
         Some(r) => {
+            // from now on nothing goes direct: until the relay runs, downloads fail with "proxy-unavailable"
+            relay::set_required(true);
             if let Some(cur) = relay::global() {
                 cur.set_router(r);
                 return;
             }
             tauri::async_runtime::spawn(async move {
-                if let Ok(rl) = Relay::start(r).await {
-                    relay::set_global(Some(rl));
+                match Relay::start(r).await {
+                    Ok(rl) => relay::set_global(Some(rl)),
+                    // the next apply (a settings save, the next start) tries again
+                    Err(_) => *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None,
                 }
             });
         }

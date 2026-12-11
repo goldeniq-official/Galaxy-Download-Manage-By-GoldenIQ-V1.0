@@ -107,7 +107,7 @@ fn real(p: &Path) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn known(id: &windows::core::GUID) -> Option<PathBuf> {
+pub(crate) fn known(id: &windows::core::GUID) -> Option<PathBuf> {
     use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
     unsafe {
         let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
@@ -193,10 +193,10 @@ pub async fn serve(
 ) -> Value {
     match cmd {
         "list" => {
-            let rows = app.rows(None).unwrap_or_default();
+            let rows = lock(&app.engine.store).list(None, 20_000).unwrap_or_default();
             let v: Vec<Value> = rows
                 .iter()
-                .map(|r| json!({"id": r.row.id, "name": r.row.name, "state": r.row.state, "size": r.row.size, "done": r.row.done, "url": gdm_core::finalize::clean_url(&r.row.url)}))
+                .map(|r| json!({"id": r.id, "name": r.name, "state": r.state, "size": r.size, "done": r.done, "url": gdm_core::finalize::clean_url(&r.url)}))
                 .collect();
             json!({"ok": true, "jobs": v})
         }
@@ -206,6 +206,12 @@ pub async fn serve(
         },
         "d" => {
             let Some(url) = url else { return json!({"ok": false, "error": "no-url"}) };
+            if let Some(id) = app.unfinished_job(&url) {
+                if !silent {
+                    crate::capture(app, &id);
+                }
+                return json!({"ok": true, "id": id});
+            }
             let target = match dir.as_deref().map(safe_dir) {
                 None => None,
                 Some(Ok(p)) => Some(p),
@@ -229,7 +235,7 @@ pub async fn serve(
                 app.start(&id, gdm_core::Unverified::Ask);
                 if !silent {
                     lock(&app.pending).push(id.clone()); // /n absent: the Download Info dialog, like IDM
-                    crate::show_main(app, true);
+                    crate::capture(app, &id);
                 }
             }
             app.bump();

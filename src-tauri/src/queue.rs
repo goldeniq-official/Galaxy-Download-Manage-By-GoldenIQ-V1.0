@@ -95,9 +95,29 @@ pub struct QState {
     pub deadline: Option<Instant>,
     #[serde(skip)]
     pub last_file: Option<std::path::PathBuf>,
+    /// files of this run that completed: none (all failed) => no power action
+    #[serde(skip)]
+    pub completed: u32,
+    /// failed file -> when the queue may try it again
+    #[serde(skip)]
+    pub retry_at: HashMap<String, Instant>,
 }
 
 pub const COUNTDOWN: Duration = Duration::from_secs(60);
+
+/// wait before the n-th retry of a failed file: base (30 s), x4 (2 min), then x20 (10 min)
+pub fn retry_wait(n: u32, base_ms: u64) -> Duration {
+    Duration::from_millis(
+        base_ms
+            * if n <= 1 {
+                1
+            } else if n == 2 {
+                4
+            } else {
+                20
+            },
+    )
+}
 
 /// power actions go through this so tests record instead of shutting the PC down
 pub type Power = Box<dyn Fn(&str, bool) -> Result<(), String> + Send + Sync>;
@@ -112,11 +132,13 @@ fn needs_user(code: Option<&str>) -> bool {
         let c = c.split(':').next().unwrap_or("");
         matches!(
             c,
-            "NeedsDecision"
+            "User"
+                | "NeedsDecision"
                 | "FileChanged"
                 | "SizeChanged"
                 | "SizeExceeded"
                 | "DiskFull"
+                | "Fat32TooBig"
                 | "Auth"
                 | "Gone"
                 | "Blocked"
@@ -164,6 +186,8 @@ impl App {
             s.deadline = None;
             s.action = None;
             s.next_round = None;
+            s.completed = 0;
+            s.retry_at.clear();
         }
         if def.sync {
             if !def.sync_metered && crate::os::metered() {
@@ -262,27 +286,29 @@ impl App {
             return;
         }
         // 3. keep N files running, in queue order
-        let rows: HashMap<String, gdm_core::store::Row> =
-            self.rows(None).unwrap_or_default().into_iter().map(|r| (r.row.id.clone(), r.row)).collect();
-        let order = lock(&self.engine.store).queue_jobs(&def.id).unwrap_or_default();
-        let mut running = order.iter().filter(|j| self.is_running(j)).count();
+        // only the queue's unfinished rows, in queue order (a finished one is never started again)
+        let order = lock(&self.engine.store).queue_open(&def.id).unwrap_or_default();
+        let mut running = order.iter().filter(|r| self.is_running(&r.id)).count();
         let mut waiting = 0;
-        for j in &order {
-            let Some(r) = rows.get(j) else { continue };
+        for r in &order {
+            let j = &r.id;
             if self.is_running(j) {
                 continue;
             }
-            let startable = match r.state.as_str() {
-                "queued" => true,
-                "paused" => !needs_user(r.error_code.as_deref()),
-                "failed" => r.retries <= def.retries && !needs_user(r.error_code.as_deref()),
-                _ => false,
+            let (startable, due) = match r.state.as_str() {
+                "queued" => (true, true),
+                "paused" => (!needs_user(r.error_code.as_deref()), true),
+                // `retries` counts failures: with retries = 1 a file is tried twice (once + one retry)
+                "failed" => {
+                    (r.retries <= def.retries && !needs_user(r.error_code.as_deref()), st.retry_at.get(j).is_none_or(|t| Instant::now() >= *t))
+                }
+                _ => (false, false),
             };
             if !startable {
                 continue;
             }
             waiting += 1;
-            if running < def.max_active.max(1) && !self.finishing.load(Ordering::SeqCst) && !self.quota_blocked(&def.id) {
+            if due && running < def.max_active.max(1) && !self.finishing.load(Ordering::SeqCst) && !self.quota_blocked(&def.id) {
                 self.start(j, Unverified::Ask);
                 running += 1;
             }
@@ -299,14 +325,21 @@ impl App {
     }
 
     async fn queue_finished(self: &Arc<Self>, def: &Queue) {
-        let last_file = {
+        let (last_file, completed) = {
             let mut qs = lock(&self.qstate);
             let s = qs.entry(def.id.clone()).or_default();
             s.active = false;
             s.gen += 1;
-            s.last_file.clone()
+            (s.last_file.clone(), s.completed)
         };
-        self.push_toast("queue-done", &def.id, &def.name);
+        let left = lock(&self.engine.store).queue_open(&def.id).map_or(0, |v| v.len());
+        // every file of this run failed or waits for the user: no shutdown/sleep over files nobody looked at
+        let skip_action = completed == 0 && left > 0;
+        if skip_action {
+            self.push_toast("queue-needs-you", &def.id, &left.to_string());
+        } else {
+            self.push_toast("queue-done", &def.id, &def.name);
+        }
         self.play("queue");
         if def.run_hook {
             let hook = lock(&self.settings).hooks.get(&def.id).cloned();
@@ -318,7 +351,7 @@ impl App {
             }
         }
         match def.on_done.as_str() {
-            "exit" | "sleep" | "hibernate" | "shutdown" => {
+            "exit" | "sleep" | "hibernate" | "shutdown" if !skip_action => {
                 let mut qs = lock(&self.qstate);
                 let s = qs.entry(def.id.clone()).or_default();
                 let cd = Duration::from_millis(self.countdown_ms.load(Ordering::Relaxed));

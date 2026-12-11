@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: RPL-1.5
 // Engine state -> one sentence + one action (docs/p1/plan-ux.md §2). Colour is never the only signal.
+import type { TFunction } from "i18next";
 import type { Live, Row } from "./api";
 
 export type Tone = "" | "info" | "done" | "warn" | "err";
@@ -49,7 +50,17 @@ export function view(r: Row, live?: Live): View {
   const bar = total ? pct(done, total) : undefined;
   switch (c) {
     case "":
+    case "User":
       return paused ? { key: "paused", tone: "warn", action: "resume", bar, barTone: "warn" } : { key: "failed", tone: "err", action: "retry" };
+    case "Proxy": {
+      const d = detail(r);
+      const k = d.includes("proxy-auth") ? "proxyAuth" : d.includes("proxy-unreachable") ? "proxyUnreachable" : d.includes("proxy-unavailable") ? "proxyUnavailable" : "";
+      return k ? { key: k, tone: "warn", action: "retry", bar, barTone: "warn" } : { key: "failed", tone: "err", action: "retry" };
+    }
+    case "media-expired":
+      return { key: "mediaExpired", tone: "warn", action: "openBrowser", bar, barTone: "warn" };
+    case "media-manifest":
+      return { key: "mediaManifest", tone: "err" };
     case "Recovered":
       return { key: "recovered", tone: "warn", action: "resume", bar, barTone: "warn" };
     case "FileChanged":
@@ -59,6 +70,8 @@ export function view(r: Row, live?: Live): View {
       return detail(r).includes(".part")
         ? { key: "foreignPart", tone: "warn", action: "newName" }
         : { key: "askResume", tone: "warn", action: "fresh", second: "continueRisk", bar, barTone: "warn" };
+    case "Fat32TooBig":
+      return { key: "fat32", tone: "err" };
     case "DiskFull":
       return { key: "diskFull", tone: "err", action: "retry" };
     case "SizeExceeded":
@@ -109,14 +122,15 @@ export function bytes(n: number | null | undefined): string {
 
 export const speed = (bps: number) => (bps > 0 ? `${bytes(bps)}/s` : "—");
 
-export function eta(left: number, bps: number): string {
-  if (!(bps > 0) || left <= 0) return "—";
-  const s = Math.round(left / bps);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const ss = s % 60;
-  return h ? `${h}:${String(m).padStart(2, "0")}:${String(ss).padStart(2, "0")}` : `${m}:${String(ss).padStart(2, "0")}`;
+/** a duration as people say it: 6 s, 4 min, 1 h 20 min (u.* in the locales) */
+export function dur(t: TFunction, sec: number): string {
+  const s = Math.max(1, Math.round(sec));
+  if (s < 60) return t("u.s", { n: s });
+  if (s < 3600) return t("u.min", { n: Math.round(s / 60) });
+  return t("u.h", { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) });
 }
+
+export const eta = (t: TFunction, left: number, bps: number) => (bps > 0 && left > 0 ? dur(t, left / bps) : "·");
 
 export const host = (u: string) => {
   try {

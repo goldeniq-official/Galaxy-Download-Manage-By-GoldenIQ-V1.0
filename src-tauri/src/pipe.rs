@@ -210,20 +210,20 @@ fn link_creds(urls: Vec<String>, cookie: Option<String>, ua: Option<String>) -> 
 pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
     match m {
         Msg::Hello { browser, .. } => {
-            lock(&app.browsers_seen).insert(browser.chars().take(32).collect(), gdm_core::store::now());
+            app.browser_seen(browser.chars().take(32).collect());
             let s = lock(&app.settings).clone();
             json!({"ok": true, "ver": env!("CARGO_PKG_VERSION"), "catch": {
-                "enabled": s.catch_enabled, "exts": s.catch_exts, "min_kb": s.catch_min_kb, "skip": s.catch_skip,
+                "enabled": s.catch_enabled, "mode": s.catch_mode, "exts": s.catch_exts, "min_kb": s.catch_min_kb, "skip": s.catch_skip,
                 "force": s.force_key, "bypass": s.bypass_key, "video": s.video_button }})
         }
         Msg::Status {} => {
-            let rows = app.rows(None).unwrap_or_default();
-            let recent: Vec<Value> =
-                rows.iter().take(5).map(|r| json!({"name": r.row.name, "state": r.row.state, "done": r.row.done, "size": r.row.size})).collect();
+            let rows = lock(&app.engine.store).list(None, 5).unwrap_or_default();
+            let recent: Vec<Value> = rows.iter().map(|r| json!({"name": r.name, "state": r.state, "done": r.done, "size": r.size})).collect();
             json!({"ok": true, "running": app.running(), "recent": recent})
         }
-        Msg::Handoff { hid, url, referrer, name, cookie, ua, .. } => {
+        Msg::Handoff { hid, url, referrer, name, mime, cookie, ua, .. } => {
             let creds = browser_creds(cookie, ua);
+            let name = name.map(|n| gdm_core::name::with_mime_ext(n, mime.as_deref().unwrap_or("")));
             // F06: the new link a refresh ticket waits for (checked before the catch rules: the user asked for it)
             if let Some(job) = app.refresh_take(&url, referrer.as_deref(), creds.clone()) {
                 crate::show_main(app, true);
@@ -238,9 +238,28 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             {
                 let mut m = lock(&app.handoff_jobs);
                 m.retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(600)); // a dup comes within seconds
+
+                // the same handoff again (the reply was lost, the extension retried): the same answer, no second job
+                if let Some(id) = m.get(&hid).map(|(id, _)| id.clone()).filter(|id| app.engine.job(id).is_ok()) {
+                    return json!({"ok": true, "id": id, "started": app.is_running(&id)});
+                }
                 if m.contains_key(&hid) || m.len() >= 1000 || lock(&app.pending).len() >= 200 {
                     return json!({"ok": false, "error": "busy"}); // reused id or too many open proposals
                 }
+            }
+            // a second click on a link GDM already has unfinished: the browser drops its copy (ok + id) and the
+            // existing job's window shows; no handoff mapping, so a later Dup never removes the user's job
+            if let Some(id) = app.unfinished_job(&url) {
+                // clicking it again is how people retry: a stopped or failed copy gets the browser's fresh cookie
+                // and starts again (one waiting in its Download window is left to the user)
+                if !app.is_running(&id) && !lock(&app.pending).contains(&id) {
+                    if !creds.is_empty() {
+                        let _ = app.engine.refresh_apply(&id, &url, creds);
+                    }
+                    app.start(&id, gdm_core::Unverified::Ask);
+                }
+                crate::capture(app, &id);
+                return json!({"ok": true, "id": id, "started": app.is_running(&id)});
             }
             let start = app.handoff_allowed();
             // a click on a LAN-form host (private IP, NAS, router, .local) on a LAN page: allowed like a typed
@@ -254,7 +273,7 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
                     lock(&app.handoff_jobs).insert(hid, (id.clone(), std::time::Instant::now()));
                     if s.show_info || !start {
                         lock(&app.pending).push(id.clone());
-                        crate::show_main(app, true);
+                        crate::capture(app, &id);
                     }
                     json!({"ok": true, "id": id, "started": start})
                 }
@@ -271,7 +290,8 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
         Msg::Cli { cmd, url, dir, name, add_only, silent, quit_after } => {
             crate::cli::serve(app, &cmd, url, dir, name, add_only, silent, quit_after).await
         }
-        Msg::Video { page } => {
+        Msg::Video { page, cookie } => {
+            crate::media::remember_cookie(&page, cookie);
             // never starts anything: the app shows "download this video?" and the quality list on request
             app.push_toast("video-link", "", &page);
             crate::show_main(app, true);
@@ -283,6 +303,9 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             }
             let mut ids = vec![];
             for (u, creds) in link_creds(urls, cookie, ua) {
+                if app.unfinished_job(&u).is_some() {
+                    continue; // already in the list: never put an existing job in Download Info (Cancel would remove it)
+                }
                 if let Ok(id) = app.add_and_start(&u, None, referrer.clone(), creds, false, false) {
                     ids.push(id);
                 }

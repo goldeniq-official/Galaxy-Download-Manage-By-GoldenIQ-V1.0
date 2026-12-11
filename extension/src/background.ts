@@ -2,22 +2,22 @@
 // GDM browser extension background (MV3 service worker on Chrome/Edge, background script on Firefox).
 // It may only PROPOSE a download to GDM: url, referrer, suggested name, size, mime, the cookie of that url.
 // No path, no hook, no auto-start (B-01, B-04). GDM decides and shows its Download Info dialog.
-// B-05/B-06: the browser download is cancelled only after GDM acknowledged (3 s budget); otherwise the
-// browser simply keeps it. If the browser had already finished, GDM is told to drop its copy ("dup").
+// B-05/B-06: the browser download is PAUSED first (a small file would otherwise finish in the browser while
+// GDM is still asked), cancelled only after GDM acknowledged, and resumed in every other case. If the browser
+// had already finished, GDM is told to drop its copy ("dup").
 declare const BUILD: "chrome" | "firefox";
 const HOST = "com.goldeniq.gdm";
 const VER = chrome.runtime.getManifest().version;
 
-interface Catch { enabled: boolean; exts: string[]; min_kb: number; skip: string[]; force: string; bypass: string }
+// mode: "all" = every download that is a file, not a page; "list" = only `exts` (IDM's way; a GDM before v2 sends no mode)
+interface Catch { enabled: boolean; mode?: "all" | "list"; exts: string[]; min_kb: number; skip: string[]; force: string; bypass: string }
 let policy: Catch | null = null; // null = GDM not reachable: catch nothing
 let lastHello = 0;
 let lastError = ""; // "untrusted" = the pipe is served by a GDM that is not the installed one, "offline" = none
 
+const within = <T>(p: Promise<T>, ms: number): Promise<T | null> => Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
 const send = (msg: object, ms = 3000): Promise<Record<string, unknown> | null> =>
-  Promise.race([
-    chrome.runtime.sendNativeMessage(HOST, msg).catch(() => null) as Promise<Record<string, unknown> | null>,
-    new Promise<null>((r) => setTimeout(() => r(null), ms)),
-  ]);
+  within(chrome.runtime.sendNativeMessage(HOST, msg).catch(() => null) as Promise<Record<string, unknown> | null>, ms);
 /** the store updates the extension before the user updates GDM: a GDM older than 0.9.1 refuses the newer
  * fields (unknown fields reject the message, B-01), so it gets the message again without them */
 const sendCompat = async (msg: Record<string, unknown>, ms = 3000) => {
@@ -49,11 +49,15 @@ async function ask(): Promise<Catch | null> {
   policy = r && r.ok ? (r.catch as Catch) : null;
   lastError = policy ? "" : typeof r?.error === "string" ? r.error : "offline";
   await chrome.storage.local.set({ connected: !!policy });
-  // never fail silently (owner 2026-11-14): "!" on the toolbar button while downloads are not caught
-  void chrome.action.setBadgeText({ text: policy ? "" : "!" }).catch(() => {});
+  await badges();
+  return policy;
+}
+
+/** never fail silently (owner 2026-11-14): "!" while downloads are not caught, "↓" after one went to the browser */
+async function badges() {
+  void chrome.action.setBadgeText({ text: lastError ? "!" : notice ? "↓" : "" }).catch(() => {});
   // every open tab: a tab's own text (kept by the browser across worker restarts) would hide the global one
   for (const t of await chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[])) if (t.id != null) badge(t.id);
-  return policy;
 }
 
 // ---- evidence that a URL is a plain GET (C-02) and which modifier the user held (C-04) ----
@@ -114,30 +118,68 @@ async function localSkip(): Promise<{ paused: boolean; sites: string[] }> {
   return { paused: !!s.paused, sites: Array.isArray(s.sites) ? s.sites : [] };
 }
 
-/** C-01/C-02/C-04/C-05: catch only what the user clicked, with a GET, of a listed type and size */
-async function decide(item: chrome.downloads.DownloadItem): Promise<boolean> {
-  const p = await hello();
-  if (!p || !p.enabled || item.incognito || item.byExtensionId) return false;
+const fresh = (e?: Ev) => (e && Date.now() - e.at <= 30_000 ? e : undefined); // stale evidence never steers a later download
+const keyOf = (item: chrome.downloads.DownloadItem) => fresh(seen.get(item.url))?.key ?? fresh(seen.get(item.finalUrl || item.url))?.key;
+// the final URL first: a POST form that redirects (303) to a GET file is a GET by the time the file comes;
+// nothing seen = a plain GET
+const methodOf = (item: chrome.downloads.DownloadItem) => (fresh(seen.get(item.finalUrl || item.url)) ?? fresh(seen.get(item.url)))?.method ?? "GET";
+
+/** why a download is left to the browser, from local facts only (no GDM round trip): "" = ask GDM.
+ * Reasons in SILENT are the user's own choices; the others are shown in the popup (owner: never fail silently). */
+async function early(item: chrome.downloads.DownloadItem, bypass = policy?.bypass ?? "alt"): Promise<string> {
+  if (item.incognito || item.byExtensionId) return "other";
   const url = item.finalUrl || item.url;
-  if (!/^https?:/i.test(url)) return false; // blob:, data:, file:
+  if (!/^https?:/i.test(url)) return "local"; // blob:, data:, file:
   const { paused, sites } = await localSkip();
-  if (paused) return false;
-  const fresh = (e?: Ev) => (e && Date.now() - e.at <= 30_000 ? e : undefined); // stale evidence never steers a later download
-  const ev = fresh(seen.get(item.url)) ?? fresh(seen.get(url));
-  if (ev?.key && ev.key === p.bypass) return false;
-  const method = ev?.method ?? (ev?.click ? "GET" : undefined);
-  if (method && method !== "GET") return false; // POST/PUT: never replayed by GDM
-  const forced = !!ev?.key && ev.key === p.force;
-  if (!method && !forced) return false; // unknown method: leave it to the browser
-  const hp = url.replace(/^https?:\/\//i, "");
+  if (paused) return "paused";
   // "don't catch on this site" is set from the popup for the PAGE's host; the file itself often comes from a
   // CDN host (github.com -> objects.githubusercontent.com), so both hosts count
-  if (sites.includes(hostOf(url)) || (hostOf(item.referrer) && sites.includes(hostOf(item.referrer))) || p.skip.some((s) => glob(s, hp))) return false;
-  if (forced) return true;
-  if (!p.exts.includes(extOf(nameOf(item)))) return false;
+  if (sites.includes(hostOf(url)) || (hostOf(item.referrer) && sites.includes(hostOf(item.referrer)))) return "site";
+  const key = keyOf(item);
+  if (key && key === bypass) return "bypass";
+  return methodOf(item) === "GET" ? "" : "post"; // POST/PUT: never replayed by GDM
+}
+/** the policy rules that need no GDM round trip and no file name from the browser. "" = may be caught */
+function cheap(item: chrome.downloads.DownloadItem, p: Catch, early = false): string {
+  if (p.skip.some((s) => glob(s, (item.finalUrl || item.url).replace(/^https?:\/\//i, "")))) return "skip";
+  const key = keyOf(item);
+  if (key && key === p.force) return "";
   const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
-  if (size > 0) return size >= p.min_kb * 1024;
-  return !/^(text\/|application\/(json|xml|javascript))/i.test(item.mime || "");
+  if (size > 0 && size < p.min_kb * 1024) return "small";
+  // before the pause only the browser's own name counts: a URL ending in .html may still be served as a zip
+  if (early && !item.filename) return "";
+  const ext = extOf(nameOf(item));
+  if (p.mode === "all") return item.filename && PAGE_EXT.test(ext) ? "type" : "";
+  return ext && !SCRIPT.test(ext) && !p.exts.includes(ext) ? "type" : "";
+}
+const SILENT = new Set(["other", "paused", "site", "bypass", "disabled", "skip", "small", "type"]);
+const TEXT = /^(text\/|application\/(json|xml|javascript|ecmascript|xhtml\+xml)|[^;]*\+(json|xml)\b)/i;
+// a server script name says nothing about the file it returns (download.php -> a zip)
+const SCRIPT = /^(php|aspx?|ashx|jsp|cgi|pl|do|action)$/;
+// catch mode "all": a page or a page's own resource (a web API answer) is not a file the user downloads; a
+// "+json"/"+xml" type is a file when its name says what it is (a notebook .ipynb, a map .kml)
+const PAGE = /^(text\/(html|css|javascript|ecmascript|xml|json)|application\/(xhtml\+xml|javascript|ecmascript|x-javascript|json|xml))\s*(;|$)/i;
+const API = /^(text|application)\/[^;]*\+(json|xml)\s*(;|$)/i;
+const PAGE_EXT = /^(html?|xhtml|shtml|css|m?js|json|xml)$/;
+
+/** C-01/C-02/C-04/C-05: catch only what the user clicked, with a GET, of the size, and a file (mode all) or a listed type. "" = catch */
+async function decide(item: chrome.downloads.DownloadItem): Promise<string> {
+  const p = await hello();
+  if (!p) return "offline";
+  if (!p.enabled) return "disabled";
+  const pre = await early(item, p.bypass);
+  if (pre) return pre;
+  const c = cheap(item, p);
+  if (c) return c;
+  const key = keyOf(item);
+  if (key && key === p.force) return "";
+  const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
+  const ext = extOf(nameOf(item));
+  const mime = item.mime || "";
+  if (p.mode === "all") return PAGE.test(mime) || (API.test(mime) && (!ext || SCRIPT.test(ext))) || (!mime && PAGE_EXT.test(ext)) ? "type" : "";
+  if (p.exts.includes(ext)) return size > 0 || !TEXT.test(mime) ? "" : "type";
+  // no type in the name (or a script's): an octet-stream or other binary answer is a file, a page is not
+  return (!ext || SCRIPT.test(ext)) && mime && !TEXT.test(mime) ? "" : "type";
 }
 
 async function cookieFor(url: string, storeId?: string): Promise<string | undefined> {
@@ -161,32 +203,119 @@ async function withName(item: chrome.downloads.DownloadItem): Promise<chrome.dow
   return item;
 }
 
+// ---- state kept across worker restarts (storage.session: this browser session only, ids and file names only) ----
+// handled: B-05, a restarted worker never sends the same download twice. holding: downloads this worker paused
+// and has not settled yet; a worker that died while holding one resumes it on start (never lose both).
+// went: the last 10 downloads left to the browser for a reason that was not the user's own choice.
+type Went = { name: string; why: string; at: number };
 const handled = new Set<number>();
+const holding = new Set<number>();
+let went: Went[] = [];
+let notice = false;
+const session = chrome.storage.session;
+const loaded = session
+  .get(["handled", "holding", "went", "notice"])
+  .then(async (s) => {
+    for (const id of Array.isArray(s.handled) ? (s.handled as number[]) : []) handled.add(id);
+    went = Array.isArray(s.went) ? (s.went as Went[]) : [];
+    notice = !!s.notice;
+    for (const id of Array.isArray(s.holding) ? (s.holding as number[]) : []) await chrome.downloads.resume(id).catch(() => {});
+    await session.set({ holding: [] });
+  })
+  .catch(() => {});
+const save = () => session.set({ handled: [...handled].slice(-500), holding: [...holding], went, notice }).catch(() => {});
+
+const restarting = new Set<string>(); // URLs this worker restarts in the browser: their new download is not caught
+
+/** resume what we paused. A server without Range support can fail the resume: then the browser starts it again
+ * (a GET only; a POST cannot be repeated, so the user is told). Returns the reason to show, "" = resumed */
+async function unpause(item: chrome.downloads.DownloadItem): Promise<string> {
+  await chrome.downloads.resume(item.id).catch(() => {});
+  for (let i = 0; i < 10; i++) {
+    await new Promise((r) => setTimeout(r, 300)); // a failed resume shows as "interrupted" a moment later
+    const [now] = await chrome.downloads.search({ id: item.id }).catch(() => [] as chrome.downloads.DownloadItem[]);
+    if (!now || now.state === "complete") return "";
+    if (now.state === "in_progress" && !now.paused) return "";
+    if (now.state === "interrupted" && !now.canResume) break;
+    await chrome.downloads.resume(item.id).catch(() => {}); // still paused, or interrupted but resumable
+  }
+  // never left paused or interrupted in the browser: start it again (GET only) or tell the user
+  if (methodOf(item) !== "GET") return "lost-resume";
+  await chrome.downloads.cancel(item.id).catch(() => {});
+  const url = item.finalUrl || item.url;
+  restarting.add(url);
+  try {
+    handled.add(await chrome.downloads.download({ url }));
+    return "restarted";
+  } catch {
+    restarting.delete(url);
+    return "lost-resume";
+  }
+}
+
+/** the browser keeps this download: unpause it if we paused it, and say why unless the user chose it */
+async function leave(item: chrome.downloads.DownloadItem, why: string, paused: boolean) {
+  if (paused) why = (await unpause(item)) || why;
+  holding.delete(item.id);
+  if (why && !SILENT.has(why)) {
+    went = [{ name: nameOf(item).slice(0, 200), why, at: Date.now() }, ...went].slice(0, 10);
+    notice = true;
+    void badges();
+  }
+  await save();
+}
+
+const HOLD = 20_000; // the file is safe while paused, so GDM gets longer than the old 3 s to answer
+
 chrome.downloads.onCreated.addListener(async (created) => {
-  if (handled.has(created.id)) return; // B-05: a restarted worker never sends the same download twice
+  await loaded;
+  if (restarting.delete(created.url)) handled.add(created.id); // our own restart after a failed resume
+  if (handled.has(created.id)) return void save();
   handled.add(created.id);
+  // pausing a download GDM will not take is a risk for nothing (a server without Range support may not resume
+  // it), so a fresh policy's cheap rules run first; with no fresh policy it is paused and GDM is asked
+  const p = policy && Date.now() - lastHello < 60_000 ? policy : null;
+  const pre = (await early(created)) || (p ? (p.enabled ? cheap(created, p, true) : "disabled") : "");
+  if (pre) return leave(created, pre, false);
+  // pause BEFORE anything waits on GDM: a small file must not finish in the browser meanwhile
+  try {
+    await chrome.downloads.pause(created.id);
+  } catch {
+    return leave(created, "done", false); // already finished (or not pausable): the browser has it
+  }
+  holding.add(created.id);
+  await save();
   const item = await withName(created);
-  if (!(await decide(item))) return;
+  const why = await decide(item);
+  if (why) return leave(item, why, true);
   const hid = crypto.randomUUID();
   const url = item.finalUrl || item.url;
   const storeId = (item as { cookieStoreId?: string }).cookieStoreId;
-  const r = await sendCompat({ t: "handoff", hid, url, referrer: /^https?:/.test(item.referrer) ? item.referrer : null, name: nameOf(item) || null, size: item.totalBytes > 0 ? item.totalBytes : null, mime: item.mime || null, cookie: (await cookieFor(url, storeId)) ?? null, ua: navigator.userAgent });
+  const msg = { t: "handoff", hid, url, referrer: /^https?:/.test(item.referrer) ? item.referrer : null, name: nameOf(item) || null, size: item.totalBytes > 0 ? item.totalBytes : null, mime: item.mime || null, cookie: (await cookieFor(url, storeId)) ?? null, ua: navigator.userAgent };
+  const end = Date.now() + HOLD;
+  let r = await sendCompat(msg, 8000);
+  // no answer: GDM may have quit or restarted since the cached hello. Ask afresh and send the SAME hid again:
+  // GDM answers a repeated hid with the job it already made, so a slow first answer never makes two jobs
+  if (!r && (await within(hello(true), Math.max(0, end - Date.now())))) r = await sendCompat(msg, Math.max(1000, end - Date.now()));
   if (!r) {
-    // no ack in 3 s: the browser keeps downloading (B-06). A late GDM may still have made the job: withdraw it
+    // B-06: the browser downloads after all. A late GDM may still have made the job: withdraw it
     // (the pipe is serial, so this dup is served after that handoff)
     void send({ t: "dup", hid }, 10_000);
-    return;
+    return leave(item, "noanswer", true);
   }
-  if (!r.ok) return; // GDM refused: the browser keeps it
+  if (!r.ok) return leave(item, "refused", true);
   let cancelled = true;
   try {
     await chrome.downloads.cancel(item.id);
   } catch {
     cancelled = false;
   }
+  holding.delete(item.id);
+  await save();
   const [now] = await chrome.downloads.search({ id: item.id }).catch(() => [] as chrome.downloads.DownloadItem[]);
   // GDM keeps the job unless the browser really finished (or still runs) its own copy: never lose both
   if (now?.state === "complete" || (!cancelled && now?.state !== "interrupted")) {
+    if (now?.state !== "complete") await leave(item, "", true);
     await send({ t: "dup", hid });
     return;
   }
@@ -200,8 +329,13 @@ function menus() {
     chrome.contextMenus.create({ id: "gdm-all", title: chrome.i18n.getMessage("menuAll"), contexts: ["page", "selection"] });
   });
 }
-chrome.runtime.onInstalled.addListener(menus);
-chrome.runtime.onStartup.addListener(menus);
+// hello at once: GDM's Settings › Browsers says "Connected" right after install and after each browser start
+const ready = () => {
+  menus();
+  void hello(true);
+};
+chrome.runtime.onInstalled.addListener(ready);
+chrome.runtime.onStartup.addListener(ready);
 const onYouTube = (u?: string) => BUILD === "chrome" && !!u && /^https?:\/\/([^/]+\.)?youtube\.com\//i.test(u); // M-07
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
@@ -261,7 +395,7 @@ chrome.storage.onChanged.addListener((c) => {
 const badge = (tabId: number) => {
   const n = (players.get(tabId) ?? 0) + (streams.get(tabId)?.length ?? 0);
   // a tab's text overrides the global one: the not-connected "!" wins over a stream count
-  const text = lastError ? "!" : n > 0 ? String(Math.min(n, 99)) : "";
+  const text = lastError ? "!" : n > 0 ? String(Math.min(n, 99)) : notice ? "↓" : "";
   void chrome.action.setBadgeText({ tabId, text }).catch(() => {});
 };
 chrome.webRequest.onBeforeRequest.addListener(
@@ -309,7 +443,14 @@ chrome.runtime.onMessage.addListener((m, sender) => {
     badge(sender.tab.id);
   }
   if (m?.t === "video" && typeof m.page === "string" && /^https?:/i.test(m.page) && m.page.length <= 8192 && !onYouTube(m.page)) {
-    void send({ t: "video", page: m.page }); // GDM opens its own quality flow (yt-dlp in the app, D10)
+    // GDM opens its own quality flow (yt-dlp in the app, D10); the page's own cookie lets members-only and
+    // age-checked videos work. A GDM older than v2 refuses the field, so it gets the message without it
+    const page = m.page as string;
+    void (async () => {
+      const cookie = await cookieFor(page, (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
+      const r = await send({ t: "video", page, ...(cookie ? { cookie } : {}) });
+      if (r?.error === "rejected" && cookie) await send({ t: "video", page });
+    })();
   }
 });
 
@@ -319,7 +460,11 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
   void (async () => {
     const p = await hello(true);
     const st = p ? await send({ t: "status" }) : null;
-    reply({ connected: !!p, error: lastError, policy: p, status: st, streams: typeof m.tab === "number" ? (streams.get(m.tab) ?? []) : [] });
+    await loaded;
+    notice = false; // seen: the popup lists them
+    void save();
+    void badges();
+    reply({ connected: !!p, error: lastError, policy: p, status: st, went, streams: typeof m.tab === "number" ? (streams.get(m.tab) ?? []) : [] });
   })();
   return true;
 });

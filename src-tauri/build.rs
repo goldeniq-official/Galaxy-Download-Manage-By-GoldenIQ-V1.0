@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: RPL-1.5
 // X-01: app commands get permissions (allow-<command>); a window can call only what its capability grants
 const COMMANDS: &[&str] = &[
-    "snapshot",
+    "list_page",
+    "list_counts",
+    "list_ids",
+    "rows_get",
+    "bulk",
     "tick",
     "settings_get",
     "settings_set",
@@ -58,8 +62,14 @@ const COMMANDS: &[&str] = &[
     "components_state",
     "components_install",
     "category_pick_dir",
+    "known_types",
     "job_set_url",
     "job_move",
+    "popup_job",
+    "popup_close",
+    "show_main_job",
+    "pick_job_dir",
+    "popup_open",
 ];
 
 fn main() {

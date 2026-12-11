@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: RPL-1.5
+// The extension's catch decision and onCreated state machine, without a browser: background.ts runs in a node vm
+// with a fake `chrome` (timers 100x faster). node tests/ext-catch.mjs
+import fs from "node:fs";
+import vm from "node:vm";
+import { webcrypto } from "node:crypto";
+import ts from "typescript";
+
+const src = fs.readFileSync(new URL("../extension/src/background.ts", import.meta.url), "utf8");
+const js = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText.replace(/^export \{\};\s*$/m, "");
+let fails = 0;
+const check = (ok, what) => {
+  console.log(`${ok ? "PASS" : "FAIL"} ${what}`);
+  if (!ok) fails++;
+};
+const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+const POL = { enabled: true, exts: ["zip", "exe"], min_kb: 100, skip: [], force: "ctrl", bypass: "alt" };
+
+/** answer(msg, n) gives GDM's reply to the n-th message of that type (undefined = never answers) */
+function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false, resumeFails = false, resumeStuck = false, pol = POL } = {}) {
+  const st = {}; // id -> state the fake browser reports
+  const items = {};
+  const log = [];
+  const ev = () => ({ fns: [], addListener(f) { this.fns.push(f); } });
+  const count = {};
+  const ok = () => Promise.resolve();
+  const chrome = {
+    runtime: {
+      id: "me",
+      getManifest: () => ({ version: "1" }),
+      sendNativeMessage: (_h, m) => {
+        log.push(m.t === "handoff" ? `handoff:${m.hid}` : m.t);
+        count[m.t] = (count[m.t] ?? 0) + 1;
+        const r = m.t === "hello" ? { ok: true, catch: pol } : answer(m, count[m.t]);
+        return r === undefined ? new Promise(() => {}) : Promise.resolve(r);
+      },
+      onMessage: ev(), onInstalled: ev(), onStartup: ev(),
+    },
+    storage: {
+      local: { get: async () => ({}), set: ok },
+      session: { get: async () => ({ ...session }), set: async (v) => Object.assign(session, v) },
+      onChanged: ev(),
+    },
+    action: { setBadgeText: (b) => (log.push(`badge:${b.text}`), ok()) },
+    tabs: { query: async () => [], onRemoved: ev(), onUpdated: ev() },
+    webRequest: { onBeforeRequest: ev() },
+    contextMenus: { onClicked: ev(), removeAll() {}, create() {} },
+    cookies: { getAll: async () => [] },
+    i18n: { getMessage: (k) => k },
+    downloads: {
+      onCreated: ev(),
+      search: async ({ id }) => [{ ...items[id], id, ...(st[id] ?? { state: "in_progress" }) }],
+      pause: (id) => (log.push(`pause:${id}`), pauseFails ? Promise.reject(new Error("done")) : ok()),
+      resume: (id) => (log.push(`resume:${id}`), (st[id] = resumeFails ? { state: "interrupted", canResume: false } : resumeStuck ? { state: "in_progress", paused: true } : { state: "in_progress" }), ok()),
+      cancel: (id) => (log.push(`cancel:${id}`), (st[id] = { state: "interrupted" }), ok()),
+      download: async (o) => (log.push(`download:${o.url}`), 99),
+      erase: (q) => (log.push(`erase:${q.id}`), ok()),
+    },
+  };
+  const ctx = vm.createContext({ chrome, navigator: { userAgent: "UA" }, crypto: webcrypto, URL, console, setTimeout: (f, ms) => setTimeout(f, (ms ?? 0) / 100), BUILD: "chrome" });
+  vm.runInContext(js, ctx);
+  const click = (url, key = null) => chrome.runtime.onMessage.fns[0]({ t: "click", url, key }, { id: "me" });
+  const net = (url, method) => chrome.webRequest.onBeforeRequest.fns[0]({ tabId: 1, url, method });
+  const create = (it) => chrome.downloads.onCreated.fns[0]((items[it.id] = it));
+  return { ctx, log, session, click, net, create };
+}
+const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filename: "a.zip", referrer: "", mime: "application/zip", fileSize: 0, totalBytes: 0, state: "in_progress", incognito: false, ...o });
+
+// ---- decide(): "" = catch, else the reason ----
+{
+  const w = world();
+  const d = (o) => w.ctx.decide(dl(o));
+  check((await d({})) === "", "listed type, method never seen: treated as a GET and caught");
+  w.net("https://h.test/p", "POST");
+  check((await d({ url: "https://h.test/p", finalUrl: "https://h.test/p", filename: "p.zip" })) === "post", "a POST that serves the file: left to the browser");
+  w.net("https://cdn.test/f.zip", "GET");
+  check((await d({ url: "https://h.test/p", finalUrl: "https://cdn.test/f.zip" })) === "", "POST form redirected to a GET file: the final URL decides, caught");
+  check((await d({ filename: "blob", mime: "application/octet-stream" })) === "", "no extension + octet-stream, size unknown: caught");
+  check((await d({ filename: "blob", mime: "application/octet-stream", totalBytes: 50 * 1024 })) === "small", "no extension + octet-stream below the minimum: not caught");
+  check((await d({ filename: "page", mime: "text/html" })) === "type", "no extension + text/html: not caught");
+  check((await d({ filename: "download.php", mime: "application/x-msdownload" })) === "", "script name + binary mime: caught");
+  check((await d({ filename: "doc.pdf", mime: "application/pdf" })) === "type", "a known type not in the list: still not caught");
+  check((await d({ filename: "x.zip", totalBytes: 10 })) === "small", "listed type below the minimum: not caught");
+  check((await d({ url: "blob:https://h.test/1" })) === "local", "blob: left to the browser (shown)");
+  w.click("https://h.test/f/k.pdf", "ctrl");
+  check((await d({ url: "https://h.test/f/k.pdf", filename: "k.pdf", mime: "application/pdf" })) === "", "Ctrl click forces an unlisted type");
+  w.click("https://h.test/f/alt.zip", "alt");
+  check((await d({ url: "https://h.test/f/alt.zip" })) === "bypass", "Alt click: browser");
+}
+
+// ---- catch mode "all" (the default since v2): every file, never a page ----
+{
+  const w = world({ pol: { ...POL, mode: "all" } });
+  const d = (o) => w.ctx.decide(dl(o));
+  for (const [f, mime] of [["report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], ["photo.png", "image/png"], ["linux.torrent", "application/x-bittorrent"], ["model.gguf", "application/octet-stream"], ["w.safetensors", ""], ["nb.ipynb", "application/x-ipynb+json"], ["data.csv", "text/csv"]])
+    check((await d({ filename: f, mime })) === "", `every file: unlisted ${f} caught`);
+  check((await d({ filename: "blob", mime: "application/octet-stream" })) === "", "no extension + octet-stream: caught");
+  check((await d({ filename: "download.php", mime: "application/zip" })) === "", "script name + a file type: caught");
+  for (const [f, mime] of [["page.html", "text/html"], ["page", "text/html; charset=utf-8"], ["download.php", "text/html"], ["app.js", "text/javascript"], ["site.css", "text/css"], ["api", "application/json"], ["feed", "application/rss+xml"], ["x.xhtml", "application/xhtml+xml"], ["data.json", ""], ["x.zip", "text/html"]])
+    check((await d({ filename: f, mime })) === "type", `a page or page resource is not caught: ${f} (${mime || "no mime"})`);
+  check((await d({ filename: "big.iso", mime: "application/octet-stream", totalBytes: 50 * 1024 })) === "small", "below the minimum size: not caught");
+  check((await d({ url: "data:application/zip;base64,AA", filename: "a.zip" })) === "local", "data: left to the browser");
+  check((await d({ url: "blob:https://h.test/1", filename: "a.png", mime: "image/png" })) === "local", "blob: left to the browser");
+  check((await d({ incognito: true })) === "other", "private window: left to the browser");
+  w.click("https://h.test/f/alt.png", "alt");
+  check((await d({ url: "https://h.test/f/alt.png", filename: "alt.png", mime: "image/png" })) === "bypass", "bypass key: browser");
+  w.click("https://h.test/f/page.html", "ctrl");
+  check((await d({ url: "https://h.test/f/page.html", filename: "page.html", mime: "text/html" })) === "", "force key catches even a page");
+  const ws = world({ pol: { ...POL, mode: "all", skip: ["h.test/f/*"] } });
+  check((await ws.ctx.decide(dl({ filename: "a.png", mime: "image/png" }))) === "skip", "GDM's excepted site: not caught");
+  const wl = world({ pol: { ...POL, mode: "list" } });
+  check((await wl.ctx.decide(dl({ filename: "a.png", mime: "image/png" }))) === "type", "mode list keeps IDM's listed-types-only behaviour");
+}
+{
+  const w = world({ pol: { ...POL, mode: "all" } });
+  await w.ctx.hello();
+  await w.create(dl({ id: 2, url: "https://h.test/f/photo.png", filename: "/dl/photo.png", mime: "image/png" }));
+  await w.create(dl({ id: 3, url: "https://h.test/p.html", filename: "/dl/p.html", mime: "text/html" }));
+  await w.create(dl({ id: 4, url: "https://h.test/view.html?f=x", filename: "", mime: "" }));
+  check(w.log.includes("pause:2") && w.log.some((x) => x.startsWith("handoff")), `mode all: an unlisted image is paused and handed to GDM (${w.log.join(" ")})`);
+  check(!w.log.includes("pause:3"), "mode all: the browser's own .html name is left without a pause");
+  check(w.log.includes("pause:4"), "mode all: before the browser names it, a URL ending in .html is not judged");
+}
+
+// ---- onCreated ----
+{
+  const w = world();
+  await w.create(dl({}));
+  const L = w.log;
+  check(L[0] === "pause:1" && L.indexOf("pause:1") < L.findIndex((x) => x.startsWith("handoff")), `paused before GDM is asked (${L.join(" ")})`);
+  check(L.includes("cancel:1") && L.includes("erase:1") && !L.includes("resume:1"), "GDM acked: cancelled and erased, never resumed");
+  check(JSON.stringify(w.session.handled) === "[1]" && JSON.stringify(w.session.holding) === "[]", "handled kept in storage.session, nothing left held");
+  await w.create(dl({}));
+  check(L.filter((x) => x === "pause:1").length === 1, "the same id is never handled twice");
+
+  const w2 = world({ session: { ...w.session } });
+  await w2.create(dl({}));
+  check(w2.log.every((x) => !x.startsWith("pause") && !x.startsWith("handoff")), "a restarted worker does not handle it again");
+}
+{
+  const w = world({ answer: (m) => (m.t === "handoff" ? { ok: false, error: "nope" } : { ok: true }) });
+  await w.create(dl({}));
+  check(w.log.includes("resume:1") && w.session.went?.[0]?.why === "refused" && w.log.includes("badge:↓"), "GDM refused: resumed, reason listed, badge set");
+}
+{
+  const w = world({ answer: (m, n) => (m.t === "handoff" ? (n === 1 ? undefined : { ok: true }) : { ok: true }) });
+  await w.create(dl({}));
+  const hs = w.log.filter((x) => x.startsWith("handoff"));
+  const h2 = w.log.lastIndexOf(hs[1]);
+  check(hs.length === 2 && hs[0] === hs[1] && w.log.lastIndexOf("hello", h2) > w.log.indexOf(hs[0]), `no answer: fresh hello, retried once with the same hid (${w.log.join(" ")})`);
+  check(w.log.includes("cancel:1") && !w.log.includes("resume:1"), "retry acked: browser copy cancelled");
+}
+{
+  const w = world({ answer: (m) => (m.t === "handoff" ? undefined : { ok: true }) });
+  await w.create(dl({}));
+  check(w.log.filter((x) => x.startsWith("handoff")).length === 2 && w.log.includes("resume:1") && w.log.includes("dup") && w.session.went?.[0]?.why === "noanswer", "never answered: resumed, dup sent, reason listed");
+}
+{
+  const w = world({ pauseFails: true });
+  await w.create(dl({}));
+  check(!w.log.some((x) => x.startsWith("handoff")) && w.session.went?.[0]?.why === "done", "already finished (pause fails): left to the browser, reason listed");
+}
+{
+  const w = world();
+  w.click("https://h.test/f/a.zip", "alt");
+  await w.create(dl({}));
+  check(!w.log.some((x) => x.startsWith("pause")) && !w.session.went?.length, "Alt click: never paused, not listed (the user's choice)");
+}
+{
+  const w = world();
+  await w.ctx.hello(); // a fresh policy is known
+  await w.create(dl({ id: 2, totalBytes: 10 }));
+  await w.create(dl({ id: 3, url: "https://h.test/f/doc.pdf", filename: "/dl/doc.pdf", mime: "application/pdf" }));
+  await w.create(dl({ id: 4, url: "https://h.test/get.php?f=1", filename: "", mime: "" }));
+  await w.create(dl({ id: 5, url: "https://h.test/view.html?f=x.zip", filename: "", mime: "" }));
+  check(!w.log.includes("pause:2") && !w.log.includes("pause:3") && !w.session.went?.length, `fresh policy: small or unlisted type left to the browser without a pause, silently (${w.log.join(" ")})`);
+  check(w.log.includes("pause:4"), "a script name may still be a file: paused and GDM asked");
+  check(w.log.includes("pause:5"), "no browser name yet: a URL ending in .html may be a zip, so it is paused, not judged by the URL");
+}
+{
+  const w = world({ resumeFails: true, answer: (m) => (m.t === "handoff" ? { ok: false } : { ok: true }) });
+  await w.create(dl({}));
+  check(w.log.includes("download:https://h.test/f/a.zip") && w.session.went?.[0]?.why === "restarted", `resume failed on a GET: restarted in the browser, listed (${w.log.join(" ")})`);
+  await w.create(dl({ id: 99 }));
+  check(!w.log.includes("pause:99") && w.session.went.length === 1, "the restarted download is left to the browser silently");
+}
+{
+  const w = world({ resumeStuck: true, answer: (m) => (m.t === "handoff" ? { ok: false } : { ok: true }) });
+  await w.create(dl({}));
+  check(w.log.includes("download:https://h.test/f/a.zip") && w.session.went?.[0]?.why === "restarted", `resume left it paused: restarted in the browser, never stranded (${w.log.join(" ")})`);
+}
+{
+  let w;
+  w = world({ resumeFails: true, answer: (m) => (m.t === "handoff" ? (w.net("https://h.test/f/a.zip", "POST"), { ok: false }) : { ok: true }) });
+  await w.create(dl({}));
+  check(!w.log.some((x) => x.startsWith("download")) && w.session.went?.[0]?.why === "lost-resume", "resume failed on a POST: never replayed, the user is told (lost-resume)");
+}
+{
+  const w = world({ session: { holding: [7] } });
+  await tick();
+  check(w.log.includes("resume:7") && JSON.stringify(w.session.holding) === "[]", "a worker that died holding a download resumes it on start");
+}
+
+console.log(fails ? `${fails} FAILED` : "ALL PASS");
+process.exit(fails ? 1 : 0);

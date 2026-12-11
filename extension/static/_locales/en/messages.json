@@ -49,5 +49,32 @@
   },
   "videoStream": {
     "message": "Download this stream"
+  },
+  "went": {
+    "message": "Went to the browser: $1 — $2"
+  },
+  "why_offline": {
+    "message": "GDM is not connected"
+  },
+  "why_local": {
+    "message": "the page made this file itself"
+  },
+  "why_post": {
+    "message": "sent by a form, GDM cannot repeat it"
+  },
+  "why_done": {
+    "message": "it finished before GDM could take it"
+  },
+  "why_noanswer": {
+    "message": "GDM did not answer"
+  },
+  "why_refused": {
+    "message": "GDM refused it"
+  },
+  "why_restarted": {
+    "message": "the server could not continue after the pause, so the browser started it again"
+  },
+  "why_lost_resume": {
+    "message": "the server could not continue after the pause; start it again from the page"
   }
 }

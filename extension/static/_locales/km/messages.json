@@ -49,5 +49,32 @@
   },
   "videoStream": {
     "message": "ទាញយកស្ទ្រីមនេះ"
+  },
+  "went": {
+    "message": "បានទៅ browser: $1: $2។"
+  },
+  "why_offline": {
+    "message": "មិនបានភ្ជាប់ GDM"
+  },
+  "why_local": {
+    "message": "ទំព័រនេះបង្កើតឯកសារនេះដោយខ្លួនឯង"
+  },
+  "why_post": {
+    "message": "ផ្ញើដោយ form ដែល GDM មិនអាចផ្ញើម្ដងទៀតបាន"
+  },
+  "why_done": {
+    "message": "វាទាញចប់មុនពេល GDM អាចយកបាន"
+  },
+  "why_noanswer": {
+    "message": "GDM មិនបានឆ្លើយតប"
+  },
+  "why_refused": {
+    "message": "GDM បដិសេធ"
+  },
+  "why_restarted": {
+    "message": "server មិនអាចបន្តបន្ទាប់ពីផ្អាក ដូច្នេះ browser ចាប់ផ្ដើមវាម្ដងទៀត"
+  },
+  "why_lost_resume": {
+    "message": "server មិនអាចបន្តបន្ទាប់ពីផ្អាក សូមចាប់ផ្ដើមវាម្ដងទៀតពីទំព័រនោះ"
   }
 }

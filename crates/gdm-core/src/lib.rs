@@ -5,6 +5,7 @@
 //! finalise). Every byte offset that reaches SQLite or the sidecar was flushed first (E-04).
 pub use reqwest;
 pub mod failpoint;
+pub mod filetypes;
 pub mod finalize;
 pub mod fsx;
 pub mod grab;
@@ -43,6 +44,8 @@ pub enum Fail {
     SizeExceeded,
     /// not enough free space (E-03, keeps a 1 GB reserve)
     DiskFull,
+    /// the file is 4 GiB or more and the folder is on FAT/FAT32: another folder (or exFAT/NTFS) is needed
+    Fat32TooBig,
     Auth,
     Gone,
     Http(u16),
@@ -60,6 +63,23 @@ pub enum Fail {
     /// junction / symlink / path swap (N-03)
     Reparse(String),
     Io(String),
+    /// the user's proxy: "proxy-unavailable" (GDM's relay is not running), "proxy-unreachable", "proxy-auth".
+    /// Never retried by going direct.
+    Proxy(String),
+}
+
+/// a download through the user's proxy that failed because of the proxy says so, instead of a generic error
+fn proxy_fail(f: Fail) -> Fail {
+    match &f {
+        Fail::Io(m) if m == relay::UNAVAILABLE => Fail::Proxy(m.clone()),
+        Fail::Io(_) | Fail::Timeout | Fail::TooManyRetries(_) | Fail::Http(403 | 407 | 502) => {
+            match relay::global().and_then(|r| r.recent_refusal(std::time::Duration::from_secs(60))) {
+                Some(code) => Fail::Proxy(code.into()),
+                None => f,
+            }
+        }
+        _ => f,
+    }
 }
 
 impl Fail {
@@ -123,7 +143,7 @@ pub struct RefreshCheck {
 pub struct NewJob {
     pub url: String,
     pub dir: PathBuf,
-    /// None => from the URL (Content-Disposition naming happens in the Download Info flow, `name::file_name`)
+    /// None => from the URL, then from the server's first response (`name::server_name`) when the job runs
     pub name: Option<String>,
     pub referrer: Option<String>,
     /// Cookie and/or Authorization (nothing else) for the URL's own origin only (W-01); memory only, never persisted
@@ -273,7 +293,7 @@ impl Engine {
             conns: Default::default(),
         };
         if e.report.restored_from.is_some() || e.report.quarantined.is_some() {
-            e.recover_sidecars()?;
+            e.recover_sidecars(&[])?;
         }
         Ok(e)
     }
@@ -282,12 +302,19 @@ impl Engine {
         self.store.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// scan every known download folder for `*.part.gdm` and re-create jobs the database lost
-    pub fn recover_sidecars(&self) -> Result<Vec<String>, Fail> {
-        let dirs = self.st().dirs().map_err(Fail::Io)?;
+    /// scan every known download folder for `*.part.gdm` and re-create jobs the database lost. `extra`: folders
+    /// the app knows of (download folder, category folders) that a restored backup may not list yet
+    pub fn recover_sidecars(&self, extra: &[PathBuf]) -> Result<Vec<String>, Fail> {
+        let mut dirs = self.st().dirs().map_err(Fail::Io)?;
+        dirs.extend(extra.iter().cloned());
+        let mut seen = std::collections::HashSet::new();
         let mut got = vec![];
         for d in dirs {
             let Ok(dh) = fsx::Dir::open(&d) else { continue };
+            let d = dh.path.clone();
+            if !seen.insert(d.clone()) {
+                continue;
+            }
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
             for ent in rd.flatten() {
                 let leaf = ent.file_name().to_string_lossy().to_string();
@@ -444,13 +471,18 @@ impl Engine {
             return Err(Fail::Io("this job is already running".into()));
         }
         let _guard = RunGuard(self, id.to_string());
-        let r = self.run_inner(id, unverified, limit, live).await;
+        let r = self.run_inner(id, unverified, limit, live).await.map_err(proxy_fail);
         if let Err(f) = &r {
             let state = match f {
                 Fail::Blocked(_) => "blocked",
-                Fail::NeedsDecision(_) | Fail::FileChanged | Fail::SizeChanged | Fail::SizeExceeded | Fail::DiskFull | Fail::Auth | Fail::Gone => {
-                    "paused"
-                }
+                Fail::NeedsDecision(_)
+                | Fail::FileChanged
+                | Fail::SizeChanged
+                | Fail::SizeExceeded
+                | Fail::DiskFull
+                | Fail::Fat32TooBig
+                | Fail::Auth
+                | Fail::Gone => "paused",
                 _ => "failed",
             };
             let _ = self.st().set_state(id, state, Some(&format!("{}: {f}", f.code())));
@@ -492,6 +524,8 @@ impl Engine {
             transfer: Default::default(),
             flushes: 0,
             flush_time: Default::default(),
+            disposition: None,
+            content_type: String::new(),
         };
         Ok(Some(Outcome { path: dir.path.join(&target), name: target, sha256: sha, protection: prot, unverified: job.unverified, transfer }))
     }
@@ -522,12 +556,10 @@ impl Engine {
             }
         }
         let mut job = job;
-        if job.sha256_expected.is_none() && job.done == 0 && self.hash_sidecar.load(std::sync::atomic::Ordering::Relaxed) {
-            if let Some(h) = self.sidecar_hash(&job).await {
-                self.st().conn.execute("UPDATE jobs SET sha256_expected = ?2 WHERE id = ?1", rusqlite::params![id, h]).map_err(s)?;
-                job.sha256_expected = Some(h);
-            }
-        }
+        // not only on the first run: a pause or crash before the lookup's reply must not skip it (SIDECAR_CHECKED)
+        let flags: i64 = self.st().conn.query_row("SELECT flags FROM jobs WHERE id = ?1", [id], |r| r.get(0)).map_err(s)?;
+        let check_sidecar =
+            job.sha256_expected.is_none() && flags & store::SIDECAR_CHECKED == 0 && self.hash_sidecar.load(std::sync::atomic::Ordering::Relaxed);
         let segs = self.st().segments(id).map_err(Fail::Io)?;
         let mut resume = (!segs.is_empty() && job.size.is_some()).then(|| seg::Snapshot {
             epoch: job.epoch,
@@ -617,13 +649,42 @@ impl Engine {
         let rq = seg::Request { url, creds, policy, file: file.clone(), free, resume, limit, checkpoint: &mut cp, live };
         let cfg =
             self.conns.lock().unwrap_or_else(|p| p.into_inner()).for_host(rq.url.host_str().unwrap_or(""), self.cfg.clone(), rq.creds.ua.as_deref());
-        let done = seg::download(rq, cfg).await?;
+        // the `.sha256` check runs beside the download (it is only needed at finalisation), so it no longer delays the
+        // first byte by a whole connection; it holds a connection slot like any connection (per-host limits stay exact)
+        let slots = cfg.slots.clone();
+        let sidecar = async {
+            if !check_sidecar {
+                return Ok(None);
+            }
+            let mut permits = Vec::with_capacity(slots.len());
+            for sl in slots {
+                permits.push(sl.acquire_owned().await.map_err(s)?);
+            }
+            let h = self.sidecar_hash(&job).await;
+            self.st()
+                .conn
+                .execute(
+                    "UPDATE jobs SET sha256_expected = COALESCE(?2, sha256_expected), flags = flags | ?3 WHERE id = ?1",
+                    rusqlite::params![id, h, store::SIDECAR_CHECKED],
+                )
+                .map_err(s)?;
+            Ok::<_, Fail>(h)
+        };
+        let (found, done) = tokio::join!(sidecar, seg::download(rq, cfg));
+        let done = done?;
+        if let Some(h) = found? {
+            job.sha256_expected = Some(h);
+        }
         drop(file); // the writer thread has exited: this was the last handle
         failpoint::hit("before_finalizing");
         self.st().set_state(id, "finalizing", None).map_err(Fail::Io)?;
+        let name = match name::server_name(&job.name, &url::Url::parse(&job.url).map_err(s)?, done.disposition.as_deref(), &done.content_type) {
+            Some(n) => self.claim_name(&job, &dir, &n)?,
+            None => job.name.clone(),
+        };
         let fin = {
-            let (dir, part, name, exp, url, refr, repl) =
-                (&dir, part.clone(), job.name.clone(), job.sha256_expected.clone(), job.url.clone(), job.referrer.clone(), job.replaces.clone());
+            let (dir, part, exp, url, refr, repl) =
+                (&dir, part.clone(), job.sha256_expected.clone(), job.url.clone(), job.referrer.clone(), job.replaces.clone());
             let total = done.total;
             let mut intent = |target: &str, sha: &str| self.st().set_intent(id, target, sha).map_err(Fail::Io);
             tokio::task::block_in_place(|| {
@@ -973,6 +1034,29 @@ impl Engine {
         }
         self.creds.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
         self.st().delete_job(id).map_err(Fail::Io)
+    }
+
+    /// N-04 for a server-given name: the first of "n", "n (1)" ... that no file, .part or other job holds,
+    /// reserved for this job now; none free => the job keeps its own name
+    fn claim_name(&self, job: &store::Job, dir: &fsx::Dir, want: &str) -> Result<String, Fail> {
+        for n in 0..100 {
+            let cand = if n == 0 { want.to_string() } else { name::with_counter(want, n) };
+            if dir.exists(&cand) || dir.exists(&format!("{cand}.part")) || dir.exists(&sidecar::leaf(&cand)) {
+                continue;
+            }
+            let st = self.st();
+            let key = store::name_key(&cand);
+            let p = rusqlite::params![job.dir_id, key, job.id];
+            st.conn.execute("INSERT OR IGNORE INTO names(dir_id, name_key, job_id) VALUES (?1, ?2, ?3)", p).map_err(s)?;
+            let owner: String = st
+                .conn
+                .query_row("SELECT job_id FROM names WHERE dir_id = ?1 AND name_key = ?2", rusqlite::params![job.dir_id, key], |r| r.get(0))
+                .map_err(s)?;
+            if owner == job.id {
+                return Ok(cand);
+            }
+        }
+        Ok(job.name.clone())
     }
 
     /// drop every committed offset of a job (database first, then its sidecar) before its bytes are replaced

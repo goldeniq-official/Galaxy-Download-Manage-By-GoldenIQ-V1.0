@@ -257,4 +257,21 @@ async fn w05_proxy_gets_only_checked_ips_ntlm_on_one_socket_private_refused() {
     relay::set_global(None);
     assert!(matches!(res, Err(gdm_core::Fail::Tls(_))), "self-signed through the proxy: {res:?}");
     assert!(seen.lock().unwrap().connects.iter().any(|(_, a, _)| a == &format!("127.0.0.1:{}", tls.port())), "it did go through the proxy");
+
+    // 7. the proxy itself fails: a clear code, never a silent direct download
+    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().to_string(); // closed again at once
+    let url7 = format!("http://localhost:{port}/file?size=1000&seed=86");
+    let r = via(Route::Http(dead, ProxyAuth::None), &t, &url7).await;
+    assert_eq!(r.unwrap_err(), gdm_core::Fail::Proxy("proxy-unreachable".into()));
+    let p = http_proxy("basic", Arc::new(Mutex::new(Seen::default()))).await;
+    let url8 = format!("http://localhost:{port}/file?size=1000&seed=87");
+    let r = via(Route::Http(p, ProxyAuth::Basic(relay::basic("alice", "wrong"))), &t, &url8).await;
+    assert_eq!(r.unwrap_err(), gdm_core::Fail::Proxy("proxy-auth".into()));
+    // a proxy is set but GDM's relay is not running (it failed to start): refused, not direct
+    relay::set_required(true);
+    fx.clear_log();
+    let r = t.get(&format!("http://localhost:{port}/file?size=1000&seed=88")).await.1;
+    relay::set_required(false);
+    assert_eq!(r.unwrap_err(), gdm_core::Fail::Proxy("proxy-unavailable".into()));
+    assert!(fx.log().is_empty(), "nothing reached the server directly");
 }

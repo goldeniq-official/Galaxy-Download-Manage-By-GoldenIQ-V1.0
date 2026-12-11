@@ -23,9 +23,11 @@ async fn q05_sync_304_reads_nothing_and_changed_replaces_only_own_file() {
     assert_eq!(t.engine.job(&id).unwrap().state, "complete");
 
     // the server's file changed (our recorded validator no longer matches): changed => re-download in place
-    t.engine.store.lock().unwrap().conn.execute("UPDATE jobs SET validator = '\"old\"' WHERE id = ?1", [&id]).unwrap();
+    // the old file's published hash must not be checked against the new file (it would fail HashMismatch forever)
+    t.engine.store.lock().unwrap().conn.execute("UPDATE jobs SET validator = '\"old\"', sha256_expected = 'old-hash' WHERE id = ?1", [&id]).unwrap();
     assert!(t.engine.sync_check(&id).await.unwrap());
     assert_eq!(t.engine.job(&id).unwrap().state, "queued");
+    assert_eq!(t.engine.job(&id).unwrap().sha256_expected, None);
     let o2 = t.engine.run(&id, Unverified::Ask, None).await.unwrap();
     assert_eq!(o2.name, "file", "replaced its own published file, no counter name");
     assert_eq!(t.files(), vec!["file".to_string()]);

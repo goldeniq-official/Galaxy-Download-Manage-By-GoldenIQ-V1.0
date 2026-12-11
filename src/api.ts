@@ -25,16 +25,18 @@ export interface Row {
   qpos: number | null;
   retries: number;
 }
-export interface Live { id: string; done: number; total: number; speed: number; conns: number; segs: [number, number, number][] }
+export interface Live { id: string; done: number; total: number; speed: number; conns: number; segs: [number, number, number][]; resumable: boolean }
 export interface Toast { n: number; kind: string; id: string; name: string; dangerous: boolean }
 export interface UpdateStatus { state: string; version: string | null; security: boolean; notes_km: string | null; notes_en: string | null; error: string | null }
-export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast[]; update: UpdateStatus; banner: string | null; store_build: boolean }
-export interface Category { id: string; name_km: string; name_en: string; sub: string; exts: string[]; sites: string[]; dir: string }
+/** popups: jobs shown in a download window (dl-*), the main window's Info dialog skips them;
+ *  nav: one-shot request for the main window ("add", "settings", "job:<id>") from the tray or a download window */
+export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast[]; update: UpdateStatus; banner: string | null; store_build: boolean; popups: string[]; nav: string | null }
+export interface Category { id: string; name_km: string; name_en: string; sub: string; exts: string[]; sites: string[]; dir: string; icon: string }
 export interface Settings {
   lang: string; theme: string; onboarded: boolean; download_dir: string; max_conns: number; limit_on: boolean; limit_kbps: number;
-  catch_enabled: boolean; catch_exts: string[]; catch_min_kb: number; catch_skip: string[]; force_key: string; bypass_key: string;
+  catch_enabled: boolean; catch_mode: "all" | "list"; catch_exts: string[]; catch_min_kb: number; catch_skip: string[]; force_key: string; bypass_key: string;
   show_info: boolean; video_button: boolean; clipboard: boolean; update_mode: string; update_channel: string; silent: boolean;
-  autostart: boolean; columns: string[]; categories: Category[];
+  autostart: boolean; columns: string[]; categories: Category[]; show_progress: boolean; show_done: boolean;
   queues: Queue[]; total_conns: number; host_limits: HostLimit[]; quota_mb: number; quota_hours: number;
   proxy: Proxy; sounds: Partial<Record<SoundEvent, string>>;
   user_agent: string; site_agents: { host: string; ua: string }[]; hash_sidecar: boolean;
@@ -49,12 +51,19 @@ export interface Queue {
 }
 export interface QState { active: boolean; manual_stop: boolean; key: string | null; gen: number; countdown: number | null; action: string | null }
 export interface Hook { program: string; args: string[] }
-export interface QueueView { def: Queue; state: QState; jobs: string[]; hook: Hook | null }
+/** jobs: the first 1 000 in queue order; n: all of them */
+export interface QueueView { def: Queue; state: QState; jobs: string[]; n: number; hook: Hook | null }
+/** view: all | unfinished | done | cat:<id> | q:<queue id>; sort: name | size | progress | speed | eta | added */
+export interface ListQ { view: string; q: string | null; sort: string | null; desc: boolean }
+export interface Counts { all: number; unfinished: number; done: number; cats: Record<string, number> }
+/** rows a bulk action applies to: the ids picked, or a whole list view but the ones Ctrl+clicked off */
+export type Sel = { k: "ids"; ids: string[] } | { k: "all"; lq: ListQ; except: string[] };
+export type BulkAction = "remove" | "removeFile" | "start" | "pause" | "queue";
 export interface HostLimit { host: string; conns: number }
 export interface Proxy { mode: "none" | "system" | "manual"; http: string; socks: string; bypass: string[]; auth: "none" | "basic" | "windows"; user: string; auth_host: string }
 export type SoundEvent = "complete" | "failed" | "queue";
 export interface ImportItem { url: string; name: string; referrer: string; description: string }
-export interface ImportPreview { count: number; sample: ImportItem[]; has_settings: boolean }
+export interface ImportPreview { count: number; sample: ImportItem[]; has_settings: boolean; skipped: number }
 export interface Batch { pattern: string; from: string; to: string; width: number }
 // F09 site grabber (G9)
 export interface GrabConfig {
@@ -70,11 +79,14 @@ export interface Candidate { url: string; check: RefreshCheck | null; error: str
 export interface SiteLogin { id: string; prefix: string; user: string }
 export interface MediaChoice { label: string; height: number | null; container: string; est_size: number | null }
 export interface Probe { token: string; title: string; choices: MediaChoice[] }
-export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][] }
-export interface Browser { key: string; name: string; installed: boolean; connected: boolean }
+export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][]; limit_kbps: number }
+/** available: GDM can add its extension there today (false = no store item yet: "coming soon") */
+export interface Browser { key: string; name: string; installed: boolean; connected: boolean; available: boolean }
 export interface FolderCheck { fs: string; free: number; dir: string }
 
 type Args = Record<string, unknown>;
+/** the job this download window shows: popup_close frees the window only while it still holds that job */
+let boundJob: string | null = null;
 let backend: ((cmd: string, args: Args) => Promise<unknown>) | null = null;
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -87,14 +99,20 @@ async function call<T>(cmd: string, args: Args = {}): Promise<T> {
 }
 
 export const api = {
-  snapshot: (q: string | null) => call<{ rev: number; jobs: Row[] }>("snapshot", { q }),
+  listPage: (lq: ListQ, offset: number, limit: number, count: boolean) => call<{ rev: number; total: number | null; rows: Row[] }>("list_page", { lq, offset, limit, count }),
+  listCounts: () => call<Counts>("list_counts"),
+  listIds: (lq: ListQ, offset: number, limit: number) => call<string[]>("list_ids", { lq, offset, limit }),
+  rowsGet: (ids: string[]) => call<Row[]>("rows_get", { ids }),
+  /** answers with the number of rows; the work goes on in the background (the list shrinks as it goes) */
+  bulk: (sel: Sel, action: BulkAction, queue: string | null = null) => call<number>("bulk", { sel, action, queue }),
   tick: (toastAfter: number) => call<Tick>("tick", { toastAfter }),
   settingsGet: () => call<Settings>("settings_get"),
   settingsSet: (patch: Partial<Settings>) => call<Settings>("settings_set", { patch }),
   pickDownloadDir: () => call<string | null>("pick_download_dir"),
   folderCheck: () => call<FolderCheck>("folder_check"),
-  addUrl: (url: string) => call<string>("add_url", { url }),
-  infoConfirm: (id: string, name: string | null, category: string | null, later: boolean) => call<string>("info_confirm", { id, name, category, later }),
+  addUrl: (url: string, again = false) => call<string>("add_url", { url, again }),
+  infoConfirm: (id: string, name: string | null, category: string | null, later: boolean, dir: string | null = null) =>
+    call<string>("info_confirm", { id, name, category, later, dir }).then((nid) => ((boundJob = boundJob === id ? nid : boundJob), nid)),
   infoCancel: (id: string) => call<void>("info_cancel", { id }),
   start: (id: string, decision?: "restart" | "continue") => call<void>("job_start", { id, decision: decision ?? null }),
   pause: (id: string) => call<void>("job_pause", { id }),
@@ -142,12 +160,21 @@ export const api = {
   loginDelete: (id: string) => call<void>("login_delete", { id }),
   proxyLoginSet: (host: string, user: string, password: string, windows: boolean) => call<void>("proxy_login_set", { host, user, password, windows }),
   componentsState: () => call<{ ytdlp: boolean; ffmpeg: boolean }>("components_state"),
-  componentsInstall: () => call<void>("components_install"),
+  /** the helpers updated or installed now; empty = already up to date */
+  componentsInstall: () => call<string[]>("components_install"),
   mediaProbe: (url: string) => call<Probe>("media_probe", { url }),
   mediaStart: (token: string, choice: number) => call<void>("media_start", { token, choice }),
   categoryPickDir: (id: string, clear: boolean) => call<string | null>("category_pick_dir", { id, clear }),
+  /** the built-in table's types by smart folder id (read-only) */
+  knownTypes: () => call<Record<string, string[]>>("known_types"),
   jobSetUrl: (id: string, url: string) => call<void>("job_set_url", { id, url }),
   jobMove: (id: string) => call<string | null>("job_move", { id }),
+  // v2 download windows (docs/v2/contract.md §1)
+  popupJob: () => call<string | null>("popup_job").then((id) => ((boundJob = id), id)),
+  popupClose: () => call<void>("popup_close", { id: boundJob }),
+  showMainJob: (id: string) => call<void>("show_main_job", { id }),
+  pickJobDir: (id: string) => call<string | null>("pick_job_dir", { id }),
+  popupOpen: (id: string) => call<void>("popup_open", { id }),
 };
 
 /** a Tauri command error is a plain string code ("drm", "confirm", ...); anything else becomes its message */

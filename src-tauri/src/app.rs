@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: RPL-1.5
 //! App state between the UI, the bridge pipe and gdm-core: settings, categories, running jobs (live progress,
 //! pause = drop the run), the Download Info queue, toasts. Commands address jobs by ID only (X-01, X-02).
+use gdm_core::store::{Counts, ListQ, Row, Store};
 use gdm_core::{limiter, seg::Live, Engine, Fail, NewJob, Unverified};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -27,6 +28,112 @@ pub struct Category {
     /// "remember this folder for the category": an absolute folder chosen in the native picker only
     #[serde(default)]
     pub dir: String,
+    /// one of ICONS ("" = the default for the id)
+    #[serde(default)]
+    pub icon: String,
+}
+
+/// the icons the UI draws for a smart folder (design/mockups/icons.js names)
+pub const ICONS: &[&str] =
+    &["folder", "file-zip", "file-doc", "file-audio", "app-window", "file-video", "file-image", "hash", "globe", "link", "download-simple"];
+pub const MAX_CATEGORIES: usize = 64;
+
+fn default_icon(id: &str) -> &'static str {
+    match id {
+        "compressed" => "file-zip",
+        "documents" => "file-doc",
+        "music" => "file-audio",
+        "programs" => "app-window",
+        "video" => "file-video",
+        "images" => "file-image",
+        _ => "folder",
+    }
+}
+
+fn valid_cat_id(id: &str) -> bool {
+    (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn tidy_name(n: &str) -> Result<String, String> {
+    let n = n.trim();
+    if n.is_empty() || n.chars().count() > 40 || n.chars().any(char::is_control) {
+        return Err("bad-name".into());
+    }
+    Ok(n.to_string())
+}
+
+/// a sub-folder name of the download folder; "" stays "" (sanitize alone would make it "download")
+fn tidy_sub(sub: &str) -> String {
+    if sub.trim().is_empty() {
+        return String::new();
+    }
+    let s = gdm_core::name::sanitize(sub).replace(['\\', '/'], "");
+    if s == "_" {
+        String::new()
+    } else {
+        s
+    }
+}
+
+/// Smart Folders (docs/v2/contract.md §5): ids unique [a-z0-9-]{1,32}, `general` present and first, at most 64,
+/// names 1..40, a type in one folder only (first wins), none in `general`; a folder path is never taken from the
+/// patch (only the native picker sets it), and a new folder's sub-folder is its sanitized name
+pub fn check_categories(cats: Vec<Category>, old: &[Category]) -> Result<Vec<Category>, String> {
+    if cats.len() > MAX_CATEGORIES {
+        return Err("too-many".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut seen_ext = std::collections::HashSet::new();
+    let mut out: Vec<Category> = Vec::with_capacity(cats.len() + 1);
+    for mut c in cats {
+        if !valid_cat_id(&c.id) || !ids.insert(c.id.clone()) {
+            return Err("bad-id".into());
+        }
+        c.name_km = tidy_name(&c.name_km)?;
+        c.name_en = tidy_name(&c.name_en)?;
+        let prev = old.iter().find(|o| o.id == c.id);
+        c.sub = match prev {
+            None if c.id != "general" => tidy_sub(&c.name_en.replace(['/', '\\', ':'], " ")),
+            _ => tidy_sub(&c.sub),
+        };
+        c.dir = prev.map(|o| o.dir.clone()).unwrap_or_default();
+        if !ICONS.contains(&c.icon.as_str()) {
+            c.icon = default_icon(&c.id).into();
+        }
+        let exts = std::mem::take(&mut c.exts);
+        if c.id != "general" {
+            c.exts = exts
+                .iter()
+                .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+                .filter(|e| !e.is_empty() && e.len() <= 16 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+                .filter(|e| seen_ext.insert(e.clone()))
+                .collect();
+        }
+        c.sites = c
+            .sites
+            .iter()
+            .map(|p| p.trim().to_ascii_lowercase())
+            .filter(|p| !p.is_empty() && p.len() <= 253 && !p.contains(['/', ' ']))
+            .take(64)
+            .collect();
+        out.push(c);
+    }
+    match out.iter().position(|c| c.id == "general") {
+        Some(0) => {}
+        Some(i) => {
+            let g = out.remove(i);
+            out.insert(0, g);
+        }
+        None => {
+            if out.len() >= MAX_CATEGORIES {
+                return Err("too-many".into());
+            }
+            let mut g = default_categories().swap_remove(0);
+            g.dir = old.iter().find(|o| o.id == "general").map(|o| o.dir.clone()).unwrap_or_default();
+            out.insert(0, g);
+        }
+    }
+    Ok(out)
 }
 
 fn cat(id: &str, km: &str, en: &str, sub: &str, exts: &str) -> Category {
@@ -38,6 +145,7 @@ fn cat(id: &str, km: &str, en: &str, sub: &str, exts: &str) -> Category {
         exts: exts.split(' ').filter(|s| !s.is_empty()).map(String::from).collect(),
         sites: vec![],
         dir: String::new(),
+        icon: default_icon(id).into(),
     }
 }
 
@@ -48,9 +156,10 @@ fn cat(id: &str, km: &str, en: &str, sub: &str, exts: &str) -> Category {
 /// camera video. Split volumes sort with their archive (name::type_extension: .7z.001, .r00, .z01).
 pub fn default_categories() -> Vec<Category> {
     vec![
-        cat("general", "ទូទៅ", "General", "", ""),
+        cat("general", "ផ្សេងៗ", "Other", "", ""),
         cat("compressed", "ឯកសារបង្ហាប់", "Compressed", "Compressed", CAT_COMPRESSED),
         cat("documents", "ឯកសារ", "Documents", "Documents", CAT_DOCUMENTS),
+        cat("images", "រូបភាព", "Images", "Images", CAT_IMAGES),
         cat("music", "តន្ត្រី", "Music", "Music", CAT_MUSIC),
         cat("programs", "កម្មវិធី", "Programs", "Programs", CAT_PROGRAMS),
         cat("video", "វីដេអូ", "Video", "Video", CAT_VIDEO),
@@ -63,6 +172,31 @@ const CAT_DOCUMENTS: &str = "pdf doc docx ppt pptx pps xls xlsx odt ods odp epub
 const CAT_MUSIC: &str = "mp3 wav wma mpa ram ra aac aif aiff m4a ogg flac opus ape wv dsf dff mka m4b mid midi amr ac3 dts tta";
 const CAT_PROGRAMS: &str = "exe msi msu msix msixbundle appx appxbundle apk xapk apks apkm aab ipa dmg pkg deb rpm appimage flatpakref snap iso img bin esd vhd vhdx vmdk qcow2 ova";
 const CAT_VIDEO: &str = "avi mpg mpe mpeg asf wmv mov qt rm rmvb mp4 m4v flv webm ogv mkv 3gp 3g2 ts m2ts mts vob f4v m2v mxf ogm divx wtv";
+/// 2026-12-11 (owner: every file has a place): images are among the most downloaded types and IDM has no folder for them
+const CAT_IMAGES: &str = "jpg jpeg png gif webp bmp tif tiff svg ico heic heif avif jxl psd raw dng cr2 cr3 nef arw orf rw2 raf";
+
+/// the built-in table's folder for a type (gdm_core::filetypes), except the types a default folder lists: those
+/// belong to the user once shown as chips, so one removed from its folder goes to Other, not back by the table
+pub fn builtin_category(ext: &str) -> Option<&'static str> {
+    static LISTED: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
+    let listed = LISTED
+        .get_or_init(|| [CAT_COMPRESSED, CAT_DOCUMENTS, CAT_IMAGES, CAT_MUSIC, CAT_PROGRAMS, CAT_VIDEO].iter().flat_map(|l| l.split(' ')).collect());
+    if listed.contains(ext) {
+        return None;
+    }
+    gdm_core::name::builtin_category(ext)
+}
+
+/// the types the built-in table knows beyond the folders' own lists, by folder id (Smart Folders "+ N more types")
+pub fn known_types() -> std::collections::BTreeMap<&'static str, Vec<&'static str>> {
+    let mut m = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+    for (e, _) in gdm_core::filetypes::EXT_CATEGORY {
+        if let Some(c) = builtin_category(e) {
+            m.entry(c).or_default().push(e);
+        }
+    }
+    m
+}
 
 /// the defaults before 2026-11-14: a saved list still equal to one of these was never edited, so it gets the
 /// new default (upgrade_defaults); an edited list is the user's and is left alone
@@ -85,6 +219,17 @@ pub fn upgrade_defaults(s: &mut Settings) {
     if same_set(&s.catch_exts, OLD_CATCH_EXTS) {
         s.catch_exts = CATCH_EXTS.split(' ').map(String::from).collect();
     }
+    // settings from before the "every file" policy: a list the user never changed follows the new default
+    if !matches!(s.catch_mode.as_str(), "all" | "list") {
+        s.catch_mode = if same_set(&s.catch_exts, CATCH_EXTS) { "all" } else { "list" }.into();
+    }
+    // the Images folder (2026-12-11) joins older settings once, taking only types no folder of the user lists
+    if !s.categories.iter().any(|c| c.id == "images") && s.categories.len() < MAX_CATEGORIES {
+        let mut img = default_categories().into_iter().find(|c| c.id == "images").unwrap_or_else(|| cat("images", "", "", "", ""));
+        img.exts.retain(|e| !s.categories.iter().any(|c| c.exts.contains(e)));
+        let at = s.categories.iter().position(|c| c.id == "documents").map_or(s.categories.len(), |i| i + 1);
+        s.categories.insert(at, img);
+    }
     let fresh = default_categories();
     for c in &mut s.categories {
         if OLD_CATEGORIES.iter().any(|(id, old)| *id == c.id && same_set(&c.exts, old)) {
@@ -93,6 +238,13 @@ pub fn upgrade_defaults(s: &mut Settings) {
             }
         }
     }
+    // settings saved before 2026-12-11 turned general's "" sub into "download" (sanitize("")): files went to Downloads\download
+    for c in s.categories.iter_mut().filter(|c| c.id == "general" && c.sub == "download") {
+        c.sub.clear();
+    }
+    // a hand-edited or older settings file is repaired the same way a save is (general first, icons, one folder per type)
+    let old = s.categories.clone();
+    s.categories = check_categories(old.clone(), &old).unwrap_or_else(|_| default_categories());
 }
 
 /// what the browser hands to GDM (catch rules, §22): IDM's default "File Types" list (its R0* R1* RAR volumes
@@ -160,6 +312,10 @@ pub struct Settings {
     pub limit_kbps: u64,
     pub catch_enabled: bool,
     pub catch_exts: Vec<String>,
+    /// all = every download that is a file (not a page); list = only the types in catch_exts (IDM's way).
+    /// Missing in older settings ("" here), then set by upgrade_defaults
+    #[serde(default)]
+    pub catch_mode: String,
     pub catch_min_kb: u64,
     /// site patterns never caught (C-01); `*` wildcard
     pub catch_skip: Vec<String>,
@@ -198,6 +354,10 @@ pub struct Settings {
     pub site_logins: Vec<crate::creds::SiteLogin>,
     /// sound per event (complete | failed | queue): "" = off, "system:<alias>" = built-in, else a WAV path
     pub sounds: HashMap<String, String>,
+    /// v2 small windows: after [Download] the capture window becomes the progress view (off: it closes)
+    pub show_progress: bool,
+    /// v2 small windows: the "Download complete" view opens (off: the OS notification only)
+    pub show_done: bool,
 }
 
 impl Default for Settings {
@@ -212,6 +372,7 @@ impl Default for Settings {
             limit_kbps: 0,
             catch_enabled: true,
             catch_exts: CATCH_EXTS.split(' ').map(String::from).collect(),
+            catch_mode: "all".into(),
             catch_min_kb: 1024,
             catch_skip: vec!["*.reddit.com/compression-dictionary*".into()],
             force_key: "ctrl".into(),
@@ -222,7 +383,8 @@ impl Default for Settings {
             update_mode: "auto".into(),
             update_channel: "stable".into(),
             silent: false,
-            autostart: false,
+            // owner 2026-12-10: ready at once like IDM (a cold start measured ~4 s); in the tray, --background
+            autostart: true,
             columns: ["name", "size", "status", "speed", "eta", "added"].map(String::from).to_vec(),
             categories: default_categories(),
             highest_seen: env!("CARGO_PKG_VERSION").into(),
@@ -240,12 +402,62 @@ impl Default for Settings {
             user_agent: String::new(),
             site_agents: vec![],
             hash_sidecar: true,
+            show_progress: true,
+            show_done: true,
         }
     }
 }
 
+/// the user's Downloads folder: Windows' Known Folder (it may have been moved to another drive), on Linux the
+/// XDG download folder (user-dirs.dirs), else ~/Downloads
 pub fn downloads_dir() -> PathBuf {
-    std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\")).join("Downloads")
+    #[cfg(windows)]
+    if let Some(p) = crate::cli::known(&windows::Win32::UI::Shell::FOLDERID_Downloads) {
+        return p;
+    }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).filter(|p| p.is_absolute());
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    if let Some(p) = home.as_deref().and_then(xdg_download_dir) {
+        return p;
+    }
+    home.or_else(|| std::env::current_dir().ok()).unwrap_or_default().join("Downloads")
+}
+
+/// XDG_DOWNLOAD_DIR from the environment or ~/.config/user-dirs.dirs (`XDG_DOWNLOAD_DIR="$HOME/Downloads"`)
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn xdg_download_dir(home: &Path) -> Option<PathBuf> {
+    let from_file = || {
+        let cfg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
+        let text = std::fs::read_to_string(cfg.join("user-dirs.dirs")).ok()?;
+        text.lines().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR=")).map(|v| v.trim().trim_matches('"').to_string())
+    };
+    let v = std::env::var("XDG_DOWNLOAD_DIR").ok().or_else(from_file)?;
+    let p = match v.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None => PathBuf::from(v),
+    };
+    (p.is_absolute() && p != home).then_some(p)
+}
+
+/// the folder a file goes to: a site pattern first (when the address is known), then a folder that lists its
+/// type, then the built-in table's folder if the user still has it, else `general`
+pub fn pick_category<'a>(cats: &'a [Category], name: &str, url: Option<&str>) -> &'a Category {
+    let host = url.and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(String::from));
+    pick_category_kind(cats, &ext_of(name), host.as_deref())
+}
+
+/// pick_category from what it depends on: the site's host, then the user's folders, then the built-in table
+pub fn pick_category_kind<'a>(cats: &'a [Category], e: &str, host: Option<&str>) -> &'a Category {
+    let by_site = host.and_then(|h| cats.iter().find(|c| c.sites.iter().any(|p| gdm_core::host_match(p, h))));
+    let builtin = || builtin_category(e).and_then(|id| cats.iter().find(|c| c.id == id));
+    by_site.or_else(|| cats.iter().find(|c| !e.is_empty() && c.exts.iter().any(|x| x == e))).or_else(builtin).unwrap_or(&cats[0])
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
 }
 
 /// the type a name sorts by (split volumes take their archive's type); danger uses name::dangerous
@@ -316,6 +528,7 @@ pub struct LiveView {
     pub speed: f64,
     pub conns: usize,
     pub segs: Vec<[u64; 3]>,
+    pub resumable: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -325,6 +538,14 @@ pub struct RowView {
     pub category: String,
     pub dangerous: bool,
     pub ext: String,
+}
+
+/// rows a bulk action applies to (Ctrl+A on a million rows is a query, not a million ids)
+#[derive(Deserialize, Clone, Debug)]
+#[serde(tag = "k", rename_all = "lowercase")]
+pub enum Sel {
+    Ids { ids: Vec<String> },
+    All { lq: ListQ, except: Vec<String> },
 }
 
 pub struct App {
@@ -348,6 +569,8 @@ pub struct App {
     pub power: Mutex<crate::queue::Power>,
     /// Q-02 countdown before a power action (60 s; tests shorten it)
     pub countdown_ms: AtomicU64,
+    /// first wait before a queue retries a failed file (30 s, then x4, x20; tests shorten it)
+    pub retry_ms: AtomicU64,
     /// queue speed buckets (queue id -> bucket)
     pub qbuckets: Mutex<HashMap<String, Arc<limiter::Bucket>>>,
     /// jobs whose 401 already led to one Digest attempt
@@ -361,6 +584,15 @@ pub struct App {
     pub refresh: Mutex<HashMap<String, crate::refresh::Candidate>>,
     /// yt-dlp results waiting for the user's quality choice (F07)
     pub media: Mutex<HashMap<String, crate::media::Pending>>,
+    /// read-only connection for the list (ui_store)
+    ui: Mutex<Option<Store>>,
+    /// the smart folders the stored `cat` column was last worked out with
+    cats_applied: Mutex<Option<Vec<Category>>>,
+    /// sidebar numbers and the list revision they belong to
+    counts: Mutex<Option<(u64, Counts)>>,
+    filling: std::sync::atomic::AtomicBool,
+    /// the store's background integrity check (gdm_core::store::CHECK_FAILED = show the banner)
+    pub check: Arc<std::sync::atomic::AtomicU8>,
 }
 
 pub type ImportPending = (Vec<crate::import::Item>, Option<serde_json::Value>);
@@ -390,6 +622,7 @@ impl App {
             .as_ref()
             .map(|p| format!("restored:{}", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
         let banner = banner.or(engine.report.read_only.then(|| "readonly".to_string()));
+        let engine_check = lock(&engine.store).check.clone();
         let app = Arc::new(App {
             engine: Arc::new(engine),
             data: data.to_path_buf(),
@@ -399,7 +632,9 @@ impl App {
             pending: Default::default(),
             toasts: Default::default(),
             toast_n: AtomicU64::new(0),
-            browsers_seen: Default::default(),
+            browsers_seen: Mutex::new(
+                std::fs::read(data.join("browsers.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
+            ),
             handoffs: Default::default(),
             handoff_jobs: Default::default(),
             banner: Mutex::new(banner),
@@ -408,6 +643,7 @@ impl App {
             finishing: Default::default(),
             power: Mutex::new(crate::queue::real_power()),
             countdown_ms: AtomicU64::new(crate::queue::COUNTDOWN.as_millis() as u64),
+            retry_ms: AtomicU64::new(30_000),
             qbuckets: Default::default(),
             digest_tried: Default::default(),
             import_pending: Default::default(),
@@ -415,8 +651,24 @@ impl App {
             quota: Default::default(),
             refresh: Default::default(),
             media: Default::default(),
+            ui: Default::default(),
+            cats_applied: Default::default(),
+            counts: Default::default(),
+            filling: Default::default(),
+            check: engine_check,
         });
         app.apply_limit();
+        // the smart folder of every row (once after the v6 migration: 1M rows take seconds, off the start path)
+        let a = app.clone();
+        std::thread::spawn(move || a.fill_cats(usize::MAX));
+        if app.engine.report.restored_from.is_some() || app.engine.report.quarantined.is_some() {
+            // a backup older than the newest folders lists only some of them: the .part files in the download and
+            // category folders come back too
+            let cats = lock(&app.settings).categories.clone();
+            let mut dirs = vec![PathBuf::from(&lock(&app.settings).download_dir)];
+            dirs.extend(cats.iter().map(|c| app.category_dir(c)));
+            let _ = app.engine.recover_sidecars(&dirs);
+        }
         Ok(app)
     }
 
@@ -440,28 +692,14 @@ impl App {
             cur[k] = v;
         }
         let mut s: Settings = serde_json::from_value(cur).map_err(|e| e.to_string())?;
-        for c in &mut s.categories {
-            c.sub = gdm_core::name::sanitize(&c.sub).replace(['\\', '/'], "");
-            if c.sub == "_" {
-                c.sub.clear();
-            }
-            c.exts =
-                c.exts.iter().map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase()).filter(|e| !e.is_empty() && e.len() <= 16).collect();
-        }
         s.max_conns = s.max_conns.clamp(1, 32);
         {
             let old = lock(&self.settings);
-            s.hooks = old.hooks.clone();
-            for c in &mut s.categories {
-                c.dir = old.categories.iter().find(|o| o.id == c.id).map(|o| o.dir.clone()).unwrap_or_default();
-                c.sites = c
-                    .sites
-                    .iter()
-                    .map(|p| p.trim().to_ascii_lowercase())
-                    .filter(|p| !p.is_empty() && p.len() <= 253 && !p.contains(['/', ' ']))
-                    .take(64)
-                    .collect();
+            if !matches!(s.catch_mode.as_str(), "all" | "list") {
+                s.catch_mode = old.catch_mode.clone();
             }
+            s.hooks = old.hooks.clone();
+            s.categories = check_categories(std::mem::take(&mut s.categories), &old.categories)?;
             s.user_agent = s.user_agent.chars().filter(|c| !c.is_control()).take(512).collect();
             s.site_agents.retain(|a| !a.host.trim().is_empty() && !a.ua.chars().any(|c| c.is_control()) && a.ua.len() <= 512);
             s.site_logins = old.site_logins.clone();
@@ -518,21 +756,26 @@ impl App {
         }
     }
 
+    /// a browser's extension said hello; a new one is written to browsers.json so Settings › Browsers is right
+    /// after a restart (at most 16 names: the name comes from the extension)
+    pub fn browser_seen(&self, browser: String) {
+        let mut m = lock(&self.browsers_seen);
+        if m.insert(browser, gdm_core::store::now()).is_none() && m.len() <= 16 {
+            let _ = std::fs::write(self.data.join("browsers.json"), serde_json::to_vec(&*m).unwrap_or_default());
+        }
+    }
+
     pub fn bump(&self) {
         self.rev.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn category_for(&self, name: &str) -> Category {
-        let e = ext_of(name);
-        let cats = lock(&self.settings).categories.clone();
-        cats.iter().find(|c| !e.is_empty() && c.exts.iter().any(|x| x == &e)).cloned().unwrap_or_else(|| cats[0].clone())
+        pick_category(&lock(&self.settings).categories, name, None).clone()
     }
 
-    /// a site pattern decides first (P1 #19), then the file type
+    /// the smart folder a download goes to by itself: a site pattern decides first (P1 #19), then the file type
     pub fn category_for_url(&self, name: &str, url: &str) -> Category {
-        let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
-        let cats = lock(&self.settings).categories.clone();
-        cats.into_iter().find(|c| c.sites.iter().any(|p| gdm_core::host_match(p, &host))).unwrap_or_else(|| self.category_for(name))
+        pick_category(&lock(&self.settings).categories, name, Some(url)).clone()
     }
 
     pub fn category_dir(&self, c: &Category) -> PathBuf {
@@ -547,15 +790,149 @@ impl App {
         }
     }
 
-    pub fn rows(&self, q: Option<&str>) -> Result<Vec<RowView>, String> {
-        let rows = lock(&self.engine.store).list(q, 20_000)?;
-        Ok(rows
-            .into_iter()
+    /// list rows as the window shows them. The smart folder is worked out from the current settings (a page is
+    /// at most 1 000 rows); the stored `cat` only serves the filters and counts
+    pub fn view_rows(&self, rows: Vec<Row>) -> Vec<RowView> {
+        let cats = lock(&self.settings).categories.clone();
+        rows.into_iter()
             .map(|row| {
-                let c = self.category_for(&row.name);
-                RowView { category: c.id, dangerous: gdm_core::name::dangerous(&row.name), ext: ext_of(&row.name), row }
+                let category = pick_category(&cats, &row.name, Some(&row.url)).id.clone();
+                RowView { category, dangerous: gdm_core::name::dangerous(&row.name), ext: ext_of(&row.name), row }
             })
-            .collect())
+            .collect()
+    }
+
+    /// on the main connection: the read-only one may be busy with a long search, and tick runs on the main thread
+    pub fn rows_by_id(&self, ids: &[String]) -> Result<Vec<RowView>, String> {
+        let rows = lock(&self.engine.store).rows(ids)?;
+        Ok(self.view_rows(rows))
+    }
+
+    /// through the read-only connection: paging and counting never wait for (or hold up) the engine's writes (WAL)
+    pub fn with_ui<T>(&self, f: impl FnOnce(&Store) -> Result<T, String>) -> Result<T, String> {
+        let mut g = lock(&self.ui);
+        if g.is_none() {
+            *g = Some(lock(&self.engine.store).reader()?);
+        }
+        f(g.as_ref().expect("opened above"))
+    }
+
+    /// store the smart folder of rows that have none yet (new jobs, a new name or address), at most `max` rows,
+    /// then, when the smart folders changed, move the rows whose (type, site) now belongs elsewhere. Returns
+    /// whether anything changed.
+    pub fn fill_cats(&self, max: usize) -> Result<bool, String> {
+        // one fill at a time: a page request during the big first fill does not wait for it
+        if self.filling.swap(true, Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let r = self.fill_cats_now(max);
+        self.filling.store(false, Ordering::SeqCst);
+        r
+    }
+
+    fn fill_cat_batches(&self, cats: &[Category], left: &mut usize, changed: &mut bool, bulk: bool) -> Result<(), String> {
+        while *left > 0 {
+            let todo = lock(&self.engine.store).uncategorized((*left).min(500))?;
+            if todo.is_empty() {
+                break;
+            }
+            *left = left.saturating_sub(todo.len());
+            let v: Vec<_> = todo
+                .into_iter()
+                .map(|(rowid, name, url)| {
+                    let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(String::from));
+                    (rowid, ext_of(&name), host, pick_category(cats, &name, Some(&url)).id.clone())
+                })
+                .collect();
+            lock(&self.engine.store).set_cats(&v)?;
+            *changed = true;
+            if bulk {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(())
+    }
+
+    fn fill_cats_now(&self, max: usize) -> Result<bool, String> {
+        let cats = lock(&self.settings).categories.clone();
+        let mut changed = false;
+        let mut left = max;
+        // the first fill after the v6 migration (every row): the sort indexes are built after it, not kept up to date
+        let bulk = max > 50_000 && lock(&self.engine.store).uncategorized_over(50_000)?;
+        if bulk {
+            lock(&self.engine.store).cat_indexes(false)?;
+        }
+        let filled = self.fill_cat_batches(&cats, &mut left, &mut changed, bulk);
+        // the sort indexes come back even when a batch failed, or every later list stays slow
+        if max > 50_000 {
+            lock(&self.engine.store).cat_indexes(true)?;
+        }
+        filled?;
+        if *lock(&self.cats_applied) != Some(cats.clone()) {
+            let kinds = lock(&self.engine.store).kinds()?;
+            let v: Vec<_> = kinds
+                .into_iter()
+                .map(|(ext, host)| {
+                    let id = pick_category_kind(&cats, &ext, host.as_deref()).id.clone();
+                    (ext, host, id)
+                })
+                .collect();
+            changed |= lock(&self.engine.store).recat(&v)? > 0;
+            *lock(&self.cats_applied) = Some(cats);
+        }
+        if changed {
+            self.bump();
+        }
+        Ok(changed)
+    }
+
+    /// the sidebar numbers, computed again only when the list changed
+    pub fn counts(&self) -> Result<Counts, String> {
+        let rev = self.rev.load(Ordering::Relaxed);
+        if let Some((r, c)) = lock(&self.counts).as_ref() {
+            if *r == rev {
+                return Ok(c.clone());
+            }
+        }
+        let c = self.with_ui(|s| s.counts())?;
+        *lock(&self.counts) = Some((rev, c.clone()));
+        Ok(c)
+    }
+
+    /// how many rows a list view holds (the sidebar numbers answer it when there is no search)
+    pub fn count(&self, lq: &ListQ) -> Result<u64, String> {
+        if lq.q.as_deref().is_none_or(|q| q.trim().is_empty()) {
+            let c = self.counts()?;
+            match lq.view.as_str() {
+                "all" | "" => return Ok(c.all),
+                "unfinished" => return Ok(c.unfinished),
+                "done" => return Ok(c.done),
+                v if v.starts_with("cat:") => return Ok(c.cats.get(&v[4..]).copied().unwrap_or(0)),
+                _ => {}
+            }
+        }
+        self.with_ui(|s| s.count(lq))
+    }
+
+    /// (id, state) of a selection: the ids picked, or every row of a list view but the ones Ctrl+clicked off
+    pub fn sel_ids(&self, sel: &Sel) -> Result<Vec<(String, String)>, String> {
+        match sel {
+            Sel::Ids { ids } => Ok(lock(&self.engine.store).rows(ids)?.into_iter().map(|r| (r.id, r.state)).collect()),
+            Sel::All { lq, except } => {
+                let except: std::collections::HashSet<&String> = except.iter().collect();
+                Ok(self.with_ui(|s| s.ids(lq, 0, -1))?.into_iter().filter(|(id, _)| !except.contains(id)).collect())
+            }
+        }
+    }
+
+    /// forget many finished jobs: one transaction per 2 000 rows, the lock let go in between (the engine keeps
+    /// writing) and the list redrawn after each
+    pub fn forget_finished(&self, ids: &[String]) -> Result<(), String> {
+        for chunk in ids.chunks(2000) {
+            lock(&self.engine.store).delete_jobs(chunk)?;
+            self.bump();
+        }
+        Ok(())
     }
 
     pub fn live(&self) -> Vec<LiveView> {
@@ -579,6 +956,7 @@ impl App {
                     speed: c.speed,
                     conns: c.live.conns.load(Ordering::Relaxed),
                     segs: lock(&c.live.segs).clone(),
+                    resumable: c.live.ranged.load(Ordering::Relaxed),
                 }
             })
             .collect()
@@ -607,6 +985,9 @@ impl App {
         if self.finishing.load(Ordering::SeqCst) {
             return;
         }
+        if let Ok(j) = self.engine.job(id) {
+            let _ = std::fs::create_dir_all(&j.dir); // a category folder is made when its first download starts
+        }
         let queue = lock(&self.engine.store).queue_of(id);
         let qb = queue.and_then(|q| lock(&self.qbuckets).get(&q).cloned());
         let mut runs = lock(&self.runs);
@@ -618,7 +999,10 @@ impl App {
         let limit = Arc::new(limiter::JobLimit { job: job_limit.clone(), queue: qb, global: self.engine.global.clone() });
         let (me, id2, l2) = (self.clone(), id.to_string(), live.clone());
         let handle = tauri::async_runtime::spawn(async move {
-            let r = me.engine.run_live(&id2, decision, Some(limit), Some(l2)).await;
+            let r = match crate::media::parts_of(&me.engine, &id2) {
+                Some(parts) => me.media_run(&id2, &parts, Some(limit), l2).await,
+                None => me.engine.run_live(&id2, decision, Some(limit), Some(l2)).await,
+            };
             lock(&me.runs).remove(&id2);
             me.finished(&id2, r);
         });
@@ -652,7 +1036,11 @@ impl App {
             let sync = self.queue_defs().iter().any(|d| d.id == q && d.sync);
             match &r {
                 Ok(o) => {
-                    lock(&self.qstate).entry(q.clone()).or_default().last_file = Some(o.path.clone());
+                    let mut qs = lock(&self.qstate);
+                    let s = qs.entry(q.clone()).or_default();
+                    s.last_file = Some(o.path.clone());
+                    s.completed += 1;
+                    drop(qs);
                     if !sync {
                         let _ = lock(&self.engine.store).set_queue(&[id.to_string()], None);
                         // main queue: done files leave
@@ -661,7 +1049,9 @@ impl App {
                 Err(_) => {
                     let failed = self.engine.job(id).map(|j| j.state == "failed").unwrap_or(false);
                     if failed {
-                        let _ = lock(&self.engine.store).requeue_failed(id);
+                        let n = lock(&self.engine.store).requeue_failed(id).unwrap_or(1);
+                        let wait = crate::queue::retry_wait(n, self.retry_ms.load(Ordering::Relaxed));
+                        lock(&self.qstate).entry(q.clone()).or_default().retry_at.insert(id.to_string(), Instant::now() + wait);
                     }
                 }
             }
@@ -796,10 +1186,23 @@ impl App {
         self.bump();
     }
 
-    pub async fn pause_all(self: &Arc<Self>) {
+    /// a pause the user asked for (button, Pause all, tray, quit): marked "User" so a running queue does not start
+    /// it again by itself; any start clears the mark. Queue stop, quota and update pauses stay plain.
+    pub async fn pause_user(self: &Arc<Self>, id: &str) {
+        self.pause(id).await;
+        if self.engine.job(id).is_ok_and(|j| j.state == "paused" && j.error_code.is_none()) {
+            let _ = lock(&self.engine.store).set_state(id, "paused", Some("User"));
+        }
+    }
+
+    pub async fn pause_all(self: &Arc<Self>, user: bool) {
         let ids: Vec<String> = lock(&self.runs).keys().cloned().collect();
         for id in ids {
-            self.pause(&id).await;
+            if user {
+                self.pause_user(&id).await;
+            } else {
+                self.pause(&id).await;
+            }
         }
     }
 
@@ -815,15 +1218,35 @@ impl App {
         }
     }
 
+    pub fn job_limit(&self, id: &str) -> u64 {
+        lock(&self.runs).get(id).map_or(0, |c| c.job_limit.rate() / 1024)
+    }
+
     pub async fn remove(self: &Arc<Self>, id: &str, delete_file: bool) -> Result<(), String> {
         self.pause(id).await;
         lock(&self.pending).retain(|p| p != id);
+        crate::media::forget(&self.engine, id);
         let r = self.engine.remove(id, delete_file).map_err(|e| e.code());
         self.bump();
         r
     }
 
-    /// add + start (the Download Info flow starts downloading while the dialog is open, like IDM; C-03)
+    /// the newest job for this address that has not finished: a second click or copy of the same link must not
+    /// make a second job (a finished one may be downloaded again)
+    pub fn unfinished_job(&self, url: &str) -> Option<String> {
+        let u = url::Url::parse(url).ok()?.to_string();
+        lock(&self.engine.store)
+            .conn
+            .query_row(
+                "SELECT id FROM jobs WHERE url = ?1 AND state NOT IN ('complete', 'unprotected', 'blocked') ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [&u],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    /// add + start (the Download Info flow starts downloading while the dialog is open, like IDM; C-03). An
+    /// unfinished job for the same address is returned instead of a second one.
     pub fn add_and_start(
         self: &Arc<Self>,
         nj_url: &str,
@@ -834,11 +1257,21 @@ impl App {
         start: bool,
     ) -> Result<String, String> {
         let u = url::Url::parse(nj_url).map_err(|_| "bad-url".to_string())?;
+        if let Some(id) = self.unfinished_job(nj_url) {
+            return Ok(id);
+        }
         let guess = name.clone().unwrap_or_else(|| gdm_core::name::file_name(None, &u));
         let c = self.category_for_url(&guess, nj_url);
         let dir = self.category_dir(&c);
+        // the engine checks the folder (no junction) and the free name now; a folder made only for this check goes
+        // again until the download starts (a copied link must not leave empty category folders behind)
+        let made = !dir.exists();
         std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
-        let id = self.engine.add(NewJob { url: nj_url.into(), dir, name, referrer, creds, sha256: None, typed }).map_err(|e| e.code())?;
+        let id = self.engine.add(NewJob { url: nj_url.into(), dir: dir.clone(), name, referrer, creds, sha256: None, typed });
+        if made && (!start || id.is_err()) {
+            let _ = std::fs::remove_dir(&dir);
+        }
+        let id = id.map_err(|e| e.code())?;
         if start {
             self.start(&id, Unverified::Ask);
         } else {
@@ -892,6 +1325,8 @@ impl App {
             "columns",
             "categories",
             "show_info",
+            "show_progress",
+            "show_done",
             "force_key",
             "bypass_key",
             "queues",
@@ -946,19 +1381,31 @@ impl App {
     }
 
     /// Download Info [Start] with possibly a new name or category: unchanged => keep downloading;
-    /// changed => cancel the prepared job (its .part is deleted) and add it again under the new name/folder
-    pub async fn info_confirm(self: &Arc<Self>, id: &str, name: Option<String>, category: Option<String>, later: bool) -> Result<String, String> {
+    /// changed => cancel the prepared job (its .part is deleted) and add it again under the new name/folder.
+    /// A job that already finished keeps its file: a change is ignored (re-adding downloaded a second copy).
+    /// `dir`: a folder for this job only (already checked by the caller), over the category's folder
+    pub async fn info_confirm(
+        self: &Arc<Self>,
+        id: &str,
+        name: Option<String>,
+        category: Option<String>,
+        later: bool,
+        dir: Option<PathBuf>,
+    ) -> Result<String, String> {
         lock(&self.pending).retain(|p| p != id);
         let j = self.engine.job(id).map_err(|e| e.code())?;
-        let cur_cat = self.category_for(&j.name).id;
+        let cats = lock(&self.settings).categories.clone();
         let name_changed = name.as_deref().is_some_and(|n| gdm_core::name::sanitize(n) != j.name);
-        let cat_changed = category.as_deref().is_some_and(|c| c != cur_cat);
+        // the folder decides, not the id: a type just moved to the chosen folder ("Always put .x in ...") still moves the job
+        let cat_changed = dir.is_none()
+            && category.as_deref().and_then(|c| cats.iter().find(|x| x.id == c)).is_some_and(|c| !same_dir(&self.category_dir(c), &j.dir));
+        let dir_changed = dir.as_ref().is_some_and(|d| !same_dir(d, &j.dir));
+        let finished = matches!(j.state.as_str(), "complete" | "unprotected");
         let mut id = id.to_string();
-        if name_changed || cat_changed {
+        if (name_changed || cat_changed || dir_changed) && !finished {
             let new_name = name.unwrap_or(j.name.clone());
-            let cats = lock(&self.settings).categories.clone();
-            let c = category.and_then(|c| cats.iter().find(|x| x.id == c).cloned()).unwrap_or_else(|| self.category_for(&new_name));
-            let dir = self.category_dir(&c);
+            let c = category.and_then(|c| cats.iter().find(|x| x.id == c).cloned()).unwrap_or_else(|| self.category_for_url(&new_name, &j.url));
+            let dir = dir.unwrap_or_else(|| self.category_dir(&c));
             std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
             // the browser's cookie follows the renamed job; a login is applied again by `start` (never copied)
             let creds: Vec<(String, String)> = self
@@ -967,19 +1414,26 @@ impl App {
                 .into_iter()
                 .filter(|(k, _)| k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("user-agent"))
                 .collect();
-            self.remove(&id, false).await?;
-            id = self
-                .engine
-                .add(NewJob {
-                    url: j.url.clone(),
-                    dir,
-                    name: Some(new_name),
-                    referrer: j.referrer.clone(),
-                    creds,
-                    sha256: None,
-                    typed: j.allow_private.is_some(),
-                })
-                .map_err(|e| e.code())?;
+            // its small window follows the new id; until then the tick's gc must not free it (the old row is gone)
+            crate::popup::hold(&id);
+            let old = id.clone();
+            let added = match self.remove(&id, false).await {
+                Ok(()) => self
+                    .engine
+                    .add(NewJob {
+                        url: j.url.clone(),
+                        dir,
+                        name: Some(new_name),
+                        referrer: j.referrer.clone(),
+                        creds,
+                        sha256: None,
+                        typed: j.allow_private.is_some(),
+                    })
+                    .map_err(|e| e.code()),
+                Err(e) => Err(e),
+            };
+            crate::popup::rebind(&old, added.as_deref().unwrap_or(&old));
+            id = added?;
             if !later {
                 self.start(&id, Unverified::Ask);
             }
@@ -1004,13 +1458,7 @@ impl App {
 
     /// jobs a crash or an update interrupted resume by themselves (§07 Installing: resume after restart)
     pub fn resume_interrupted(self: &Arc<Self>) {
-        let ids: Vec<String> = lock(&self.engine.store)
-            .list(None, 100_000)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| r.state == "downloading" || r.state == "finalizing")
-            .map(|r| r.id)
-            .collect();
+        let ids = lock(&self.engine.store).ids_where("state IN ('downloading', 'finalizing')").unwrap_or_default();
         for id in ids {
             self.start(&id, Unverified::Ask);
         }
@@ -1020,6 +1468,64 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a folder that lists the type > the built-in table (if that folder still exists) > Other
+    #[test]
+    fn builtin_table_only_decides_what_no_folder_lists() {
+        let id = |cats: &[Category], n: &str| pick_category(cats, n, None).id.clone();
+        let mut cats = default_categories();
+        assert_eq!(id(&cats, "photo.jp2"), "images", "not in any list: the table");
+        assert_eq!(id(&cats, "Notebook.IPYNB"), "documents");
+        assert_eq!(id(&cats, "install.ps1"), "programs");
+        assert_eq!(id(&cats, "x.gguf"), "general", "unknown: Other");
+        assert_eq!(id(&cats, "noext"), "general");
+        cats.push(Category { id: "f-1".into(), exts: vec!["jp2".into()], ..cat("f-1", "Mine", "Mine", "Mine", "") });
+        assert_eq!(id(&cats, "photo.jp2"), "f-1", "the user's folder wins");
+        let s = Category { sites: vec!["*.example.com".into()], ..cat("f-2", "Site", "Site", "Site", "") };
+        cats.push(s);
+        assert_eq!(pick_category(&cats, "a.pdf", Some("https://dl.example.com/a.pdf")).id, "f-2", "a site rule wins over everything");
+        cats.retain(|c| c.id != "images");
+        assert_eq!(id(&cats, "photo.avif"), "general", "the table's folder was deleted: Other");
+        cats.iter_mut().find(|c| c.id == "video").unwrap().exts.retain(|e| e != "mkv");
+        assert_eq!(id(&cats, "film.mkv"), "general", "a type taken out of its folder goes to Other, not back by the table");
+        let known = known_types();
+        assert!(known.values().map(Vec::len).sum::<usize>() > 1800 && !known["images"].contains(&"png") && known["images"].contains(&"jp2"));
+        assert!(!known.contains_key("general"));
+    }
+
+    /// Images joins old settings once, only with types no folder of the user lists; catch mode follows an unedited list
+    #[test]
+    fn images_and_catch_mode_migration() {
+        let mut old: serde_json::Value = serde_json::to_value(Settings::default()).unwrap();
+        let o = old.as_object_mut().unwrap();
+        o.remove("catch_mode");
+        let cats: Vec<Category> = {
+            let mut c = default_categories();
+            c.retain(|c| c.id != "images");
+            c.push(Category { exts: vec!["png".into(), "psd".into()], ..cat("f-1", "Art", "Art", "Art", "") });
+            c
+        };
+        o.insert("categories".into(), serde_json::to_value(&cats).unwrap());
+        let mut s: Settings = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(s.catch_mode, "", "missing in an older file");
+        upgrade_defaults(&mut s);
+        assert_eq!(s.catch_mode, "all", "never changed the list: every file");
+        let ids: Vec<&str> = s.categories.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(&ids[..4], ["general", "compressed", "documents", "images"]);
+        let img = &s.categories[3].exts;
+        assert!(img.contains(&"jpg".into()) && !img.contains(&"png".into()) && !img.contains(&"psd".into()), "the user's own folder keeps its types");
+        assert_eq!(s.categories.iter().find(|c| c.id == "f-1").unwrap().exts, ["png", "psd"]);
+        let mut again = s.clone();
+        upgrade_defaults(&mut again);
+        assert_eq!(again.categories, s.categories, "once");
+
+        old["catch_exts"] = serde_json::json!(["zip", "exe"]);
+        let mut s: Settings = serde_json::from_value(old).unwrap();
+        upgrade_defaults(&mut s);
+        assert_eq!(s.catch_mode, "list", "an edited list: the user keeps listed types only");
+        assert_eq!(Settings::default().catch_mode, "all");
+        assert!(Settings::default().categories.iter().any(|c| c.id == "images" && c.icon == "file-image"));
+    }
 
     /// lists still at the old defaults get the new ones; a list the user edited is never touched; twice = once
     #[test]
@@ -1056,6 +1562,84 @@ mod tests {
             );
         }
     }
+    /// Smart Folders (contract §5): the save rules
+    #[test]
+    fn smart_folders_validation() {
+        let old = default_categories();
+        let ok = |c: Vec<Category>| check_categories(c, &old);
+        let ids = |c: &[Category]| c.iter().map(|x| x.id.clone()).collect::<Vec<_>>();
+        // the defaults pass unchanged: no type in two folders, every icon known
+        assert_eq!(ok(old.clone()).unwrap(), old);
+        // duplicate or malformed ids are refused
+        let mut dup = old.clone();
+        dup.push(dup[1].clone());
+        assert_eq!(ok(dup), Err("bad-id".into()));
+        for bad in ["", "Video", "a b", "../x", &"x".repeat(33)] {
+            let mut c = old.clone();
+            c[2].id = bad.into();
+            assert_eq!(ok(c), Err("bad-id".into()), "{bad:?}");
+        }
+        // general missing comes back first; general moved goes back first
+        let r = ok(old[1..].to_vec()).unwrap();
+        assert_eq!(r[0].id, "general");
+        assert_eq!(r.len(), old.len());
+        let mut moved = old.clone();
+        moved.rotate_left(1);
+        assert_eq!(ids(&ok(moved).unwrap()), ids(&old));
+        // a type lives in one folder: the first wins; ".MKV" is "mkv"; junk and general's types are dropped
+        let mut two = old.clone();
+        two[0].exts = vec!["pdf".into()];
+        two[4].exts.push(".MKV".into()); // programs, before video
+        two[4].exts.push("a b".into());
+        let r = ok(two).unwrap();
+        assert!(r[0].exts.is_empty(), "nothing is added to Other");
+        assert!(r[4].exts.contains(&"mkv".into()) && !r[4].exts.contains(&"a b".into()));
+        assert!(!r[5].exts.contains(&"mkv".into()), "moved, not in two folders");
+        // at most 64 folders
+        let mut many = old.clone();
+        for i in 0..(MAX_CATEGORIES + 1 - old.len()) {
+            many.push(Category { id: format!("f-{i}"), ..cat("x", "x", "x", "", "") });
+        }
+        assert_eq!(ok(many.clone()), Err("too-many".into()));
+        many.pop();
+        assert_eq!(ok(many).unwrap().len(), MAX_CATEGORIES);
+        // names 1..40 characters, no control characters
+        for bad in ["", "   ", "a\nb", &"ក".repeat(41)] {
+            let mut c = old.clone();
+            c[3].name_km = bad.into();
+            assert_eq!(ok(c), Err("bad-name".into()), "{bad:?}");
+        }
+        // a new folder: sub from its name, icon checked, folder path never from the patch; an old one keeps its path
+        let mut olds = old.clone();
+        olds[5].dir = r"D:\Films".into();
+        let mut c = olds.clone();
+        c[5].dir = String::new();
+        c.push(Category {
+            id: "lessons".into(),
+            name_km: "មេរៀន".into(),
+            name_en: "Lessons: week/1".into(),
+            sub: "x".into(),
+            dir: r"C:\Windows".into(),
+            icon: "bomb".into(),
+            ..cat("x", "x", "x", "", "srt")
+        });
+        let r = check_categories(c, &olds).unwrap();
+        let n = r.last().unwrap();
+        assert_eq!((n.sub.as_str(), n.dir.as_str(), n.icon.as_str()), ("Lessons  week 1", "", "folder"));
+        assert_eq!(r[5].dir, r"D:\Films");
+        assert_eq!(r[0].sub, "", "Other stays the download folder itself");
+        // an old file without icons gets the default per id
+        let v: Category =
+            serde_json::from_value(serde_json::json!({"id": "music", "name_km": "a", "name_en": "a", "sub": "Music", "exts": []})).unwrap();
+        assert_eq!(check_categories(vec![v], &[]).unwrap()[1].icon, "file-audio");
+        // the auto pick: site first, then type, else Other
+        let mut s = old.clone();
+        s[1].sites = vec!["*.example.com".into()];
+        assert_eq!(pick_category(&s, "a.mp4", Some("https://dl.example.com/a.mp4")).id, "compressed");
+        assert_eq!(pick_category(&s, "a.mp4", Some("https://other.org/a.mp4")).id, "video");
+        assert_eq!(pick_category(&s, "a.xyz", None).id, "general");
+    }
+
     /// X-02: a made-up id resolves to nothing (commands look paths up by id, never take them from the UI)
     #[test]
     fn x02_fake_job_id_refused_and_settings_survive_damage() {
@@ -1074,22 +1658,27 @@ mod tests {
         assert_eq!(app.category_for("setup.EXE").id, "programs");
         assert_eq!(app.category_for("a.tar.gz").id, "compressed");
         assert_eq!(app.category_for("noext").id, "general");
-        // defaults that touch privacy or interruption (J2.3, D5, §22): off / Khmer / automatic updates
+        assert!(downloads_dir().is_absolute(), "never a relative Downloads folder");
+        // defaults that touch privacy or interruption (J2.3, D5, §22): off / Khmer / automatic updates. Autostart
+        // is on (owner 2026-12-10: IDM-like instant open; a cold start measured ~4 s), in the tray
         {
             let s = lock(&app.settings);
-            assert!(!s.video_button && !s.clipboard && !s.autostart && !s.silent && s.show_info && s.catch_enabled);
+            assert!(!s.video_button && !s.clipboard && s.autostart && !s.silent && s.show_info && s.catch_enabled);
+            assert!(s.show_progress && s.show_done, "v2 small windows on by default");
             assert_eq!(
                 (s.update_mode.as_str(), s.max_conns, s.catch_min_kb, s.force_key.as_str(), s.bypass_key.as_str()),
                 ("auto", 8, 1024, "ctrl", "alt")
             );
-            assert_eq!(s.categories.len(), 6);
+            assert_eq!(s.categories.len(), 7, "six of IDM plus Images");
         }
         // settings persist across a restart
         lock(&app.settings).lang = "en".into();
         lock(&app.settings).limit_kbps = 321;
         app.save_settings().unwrap();
+        app.browser_seen("edge".into());
         drop(app);
         let again = App::open(&d).unwrap();
+        assert!(lock(&again.browsers_seen).contains_key("edge"), "a browser that said hello is remembered");
         let s2 = lock(&again.settings).clone();
         assert_eq!((s2.lang.as_str(), s2.limit_kbps), ("en", 321));
         // Q-01: settings_set never sets a hook, a download path or a sound path
@@ -1098,6 +1687,7 @@ mod tests {
             "queues": [{"id": "../x", "on_done": "format c:"}, {"id": "main", "on_done": "rm"}]});
         let m = again.merge_settings(p).unwrap();
         assert!(m.hooks.is_empty());
+        assert!(!again.merge_settings(serde_json::json!({"show_progress": false})).unwrap().show_progress);
         assert_ne!(m.download_dir, r"C:\Windows");
         assert_eq!(m.sounds.get("complete").map(String::as_str), Some(""), "a WAV path from the UI is dropped");
         assert_eq!(m.sounds.get("failed").map(String::as_str), Some(""), "only the 3 built-in sounds");
@@ -1105,11 +1695,11 @@ mod tests {
         assert_eq!(m.queues.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), vec!["main", "sync"]);
         assert_eq!(m.queues[0].on_done, "none");
         // a restored backup keeps only low-risk keys and disarms queue actions
-        let b = serde_json::json!({"lang": "en", "autostart": true, "clipboard": true, "update_mode": "off", "catch_skip": ["*"],
+        let b = serde_json::json!({"lang": "en", "autostart": false, "show_done": false, "clipboard": true, "update_mode": "off", "catch_skip": ["*"],
             "queues": [{"id": "main", "on_done": "shutdown", "force": true, "wake": true, "run_hook": true, "schedule": {"enabled": true, "start": "02:00", "days": 127}}]});
         let r = again.restore_settings(b).unwrap();
         assert_eq!(r.lang, "en");
-        assert!(!r.autostart && !r.clipboard && r.update_mode == "auto" && r.catch_skip.len() == 1);
+        assert!(r.autostart && !r.clipboard && r.update_mode == "auto" && r.catch_skip.len() == 1 && !r.show_done);
         let q = &r.queues[0];
         assert!(q.on_done == "none" && !q.force && !q.wake && !q.run_hook && !q.schedule.enabled && q.schedule.start.as_deref() == Some("02:00"));
         drop(again);

@@ -1,38 +1,31 @@
 {
   "app": "Galaxy Download Manager",
   "nav": {
-    "all": "All",
-    "active": "Downloading",
+    "all": "All downloads",
     "unfinished": "Unfinished",
-    "done": "Complete",
+    "done": "Finished",
     "cats": "Categories",
     "settings": "Settings",
     "queues": "Queues"
   },
   "title": {
     "all": "All downloads",
-    "active": "Downloading",
     "unfinished": "Unfinished",
-    "done": "Complete"
+    "done": "Finished"
   },
   "search": "Search name or link",
-  "add": "Add",
   "resumeAll": "Resume all",
   "pauseAll": "Pause all",
   "cols": {
     "name": "Name",
     "size": "Size",
-    "status": "Status",
     "speed": "Speed",
     "eta": "Time left",
     "added": "Added",
-    "type": "Type",
-    "menu": "Columns",
-    "left": "Move “{{c}}” left",
-    "right": "Move “{{c}}” right",
-    "hint": "Click to sort · right-click for columns"
+    "hint": "Click to sort",
+    "progress": "Progress"
   },
-  "empty": "Drop a link here or press “Add”",
+  "empty": "No downloads yet. Press Ctrl+V to paste a link, drop one here, or click Add link.",
   "noMatch": "Nothing found",
   "st": {
     "downloading": "Downloading {{p}}%",
@@ -61,7 +54,13 @@
     "hashMismatch": "Verification failed · file not saved",
     "reparse": "This folder cannot be used (junction or link)",
     "badRange": "The server sent wrong data · stopped to protect the file",
-    "failed": "Failed"
+    "failed": "Failed",
+    "fat32": "Files of 4 GB or more can't be saved on a FAT32 drive. Choose another folder.",
+    "proxyUnavailable": "GDM's proxy link is not running · downloads wait, they never go without the proxy",
+    "proxyUnreachable": "Your proxy does not answer · check Settings › Network",
+    "proxyAuth": "Your proxy refused the login · check its user and password in Settings › Network",
+    "mediaExpired": "This video link expired, open the page again",
+    "mediaManifest": "This download's working files were changed; remove it and download again"
   },
   "act": {
     "open": "Open",
@@ -79,7 +78,6 @@
     "remove": "Remove from list",
     "removeFile": "Delete file to Recycle Bin",
     "newName": "Download under a new name",
-    "info": "Details",
     "findVideo": "Find video on this page",
     "removeDone": "Remove all completed from the list"
   },
@@ -91,7 +89,6 @@
   },
   "d": {
     "title": "Details",
-    "speed": "Speed",
     "left": "Time left",
     "conns": "Connections",
     "folder": "Folder",
@@ -100,9 +97,7 @@
     "shaWait": "Computed when complete",
     "desc": "Note",
     "limit": "Speed limit for this file (KB/s, 0 = none)",
-    "none": "Select a download",
     "close": "Close",
-    "queue": "Queue",
     "connsLess": "Fewer connections",
     "connsMore": "More connections"
   },
@@ -151,11 +146,19 @@
     "chooseQuality": "Choose quality",
     "dismiss": "Dismiss",
     "video-link": "Download this video?",
-    "grabbed": "Added from the site grabber"
+    "grabbed": "Added from the site grabber",
+    "busy": "All four download windows are open",
+    "show": "Show",
+    "missing": "This file was moved or deleted",
+    "helperCurrent": "Video helper is up to date",
+    "helperUpdated": "Video helper updated",
+    "queue-needs-you_one": "1 file in {{q}} needs you",
+    "queue-needs-you_other": "{{count}} files in {{q}} need you"
   },
   "banner": {
     "restored": "The list was restored from backup {{name}} · downloads found on disk were recovered",
     "readonly": "This list comes from a newer GDM · opened read-only",
+    "damaged": "The download list failed its check · restart GDM to restore the last good backup",
     "pipe": "Browsers cannot reach GDM: another program took GDM's pipe name",
     "updReady": "Update {{v}} is ready · installs when GDM is idle",
     "updSecurity": "Includes security fixes",
@@ -164,22 +167,22 @@
     "updGet": "Get update",
     "updFailed": "Update failed",
     "updRetry": "Try again",
-    "updGithub": "Get it from GitHub"
+    "updGithub": "Get it from GitHub",
+    "noExt": "Downloads are not being caught yet: add the GDM extension to your browser",
+    "noExtGo": "Add extension"
   },
   "foot": {
-    "speed": "Total speed",
     "limitOn": "Speed limit: {{v}}",
     "limitOff": "Speed limit: off",
-    "items": "{{n}} items"
+    "items": "{{n}} items",
+    "total": "Total",
+    "hint": "double-click: open a finished file, or show progress"
   },
   "set": {
     "general": "General",
     "downloads": "Downloads",
     "browsers": "Browsers",
-    "update": "Updates",
-    "privacy": "Privacy",
     "about": "About GDM",
-    "look": "Appearance",
     "lang": "Language",
     "langS": "Language of every screen",
     "theme": "Theme",
@@ -210,7 +213,7 @@
     "force": "Force GDM",
     "bypass": "Let the browser download",
     "video": "Video button on web pages",
-    "videoS": "Off by default · arrives in P2",
+    "videoS": "Off by default",
     "installExt": "Install extension",
     "unpacked": "Paste {{page}} in the address bar (copied) › turn on “Developer mode” › drag the “extension” folder GDM opened onto that page",
     "connected": "Connected",
@@ -237,7 +240,6 @@
     "supportS": "GDM is free for everyone, including businesses, schools and government. Support is voluntary: it unlocks no feature and gives no priority in support or feature decisions.",
     "supportScan": "Scan this KHQR with your banking app.",
     "supportNone": "The KHQR image is not in this build yet.",
-    "connection": "Connection",
     "total": "Connections for all downloads",
     "totalS": "Default 48",
     "hosts": "Limits per server",
@@ -254,7 +256,6 @@
     "proxy": "Proxy",
     "logins": "Site logins",
     "sounds": "Sounds",
-    "videoSec": "Video",
     "sites": "Sites that always go here (*.example.com)",
     "catDir": "Choose folder",
     "sidecar": "Check the .sha256 file published next to a download",
@@ -275,7 +276,27 @@
       "installing": "Installing…",
       "failed": "Update failed",
       "store": ""
-    }
+    },
+    "network": "Network",
+    "advanced": "Advanced",
+    "soundsOn": "Play sounds",
+    "soundsOnS": "When a download completes or fails, and when a queue finishes",
+    "showProgress": "Show download progress window",
+    "showProgressS": "After Download, the small window shows the progress; off = it closes",
+    "showDone": "Show “Download complete” window",
+    "showDoneS": "Off = only a Windows notification",
+    "queuesS": "Start and stop times, days, what to do when done",
+    "open": "Open",
+    "catchWhat": "What to catch",
+    "soon": "Coming soon",
+    "helperUpdate": "Update video helper",
+    "sf": "Smart folders",
+    "sfS": "Which file types and websites go to which folder",
+    "catchMode": "Catch",
+    "catchAll": "Every file",
+    "catchList": "Only these types",
+    "catchAllS": "Every download that is a file goes to GDM. Web pages stay in the browser.",
+    "catchListS": "Only the file types listed below go to GDM."
   },
   "ob": {
     "step": "Step {{n}} of 3",
@@ -286,7 +307,7 @@
     "tip": "{{force}} + click = force GDM · {{bypass}} + click = let the browser download. Keys can be changed in Settings.",
     "t3": "Choices that touch your privacy",
     "p3": "Each one can be changed later.",
-    "videoS": "A small button over videos on web pages (arrives in P2)",
+    "videoS": "A small button over videos on web pages",
     "clipS": "Catch links you copy (only file types GDM catches; never passwords)",
     "updS": "Check daily and install when GDM is idle",
     "fsWarn": "This folder is not NTFS ({{fs}}) · Windows cannot warn when you open programs downloaded from the internet",
@@ -304,7 +325,6 @@
     "stop": "Stop queue",
     "running": "Running",
     "stopped": "Stopped",
-    "addTo": "Add to queue",
     "removeFrom": "Remove from queue",
     "refresh": "Refresh download address",
     "menu": "Download actions"
@@ -315,8 +335,7 @@
     "video": "Add video",
     "import": "Import",
     "export": "Export",
-    "scheduler": "Scheduler",
-    "grab": "Run site grabber"
+    "scheduler": "Scheduler"
   },
   "batch": {
     "title": "Add batch download",
@@ -349,7 +368,8 @@
       "bad-json": "This file is not a GDM export",
       "too-many": "The file holds too many downloads (at most 100,000 at a time)",
       "nothing": "No downloads found in this file"
-    }
+    },
+    "skipped": "{{n}} lines skipped"
   },
   "ref": {
     "title": "Refresh download address",
@@ -382,7 +402,8 @@
       "live": "Live streams are not supported in this version.",
       "no-formats": "No downloadable video was found on this page.",
       "need-component": "Video download needs two free programs first.",
-      "bad-url": "Not a valid link"
+      "bad-url": "Not a valid link",
+      "ytdlp-outdated": "This site changed; update the video helper"
     },
     "notice": "Video downloads use the free helpers yt-dlp and FFmpeg (~200 MB, once, signature-checked). Only download what you have the right to; DRM-protected video is never downloaded.",
     "install": "Set up the video helpers (~200 MB)",
@@ -592,5 +613,111 @@
   "win": {
     "min": "Minimise",
     "max": "Maximise / restore"
+  },
+  "tb": {
+    "add": "Add link",
+    "resume": "Resume",
+    "pause": "Pause",
+    "delete": "Delete",
+    "grab": "Grabber"
+  },
+  "list": {
+    "done": "Done",
+    "error": "Error",
+    "today": "Today {{t}}",
+    "yesterday": "Yesterday"
+  },
+  "rm": {
+    "copy": "Copy link",
+    "delete": "Delete",
+    "deleteFile": "Delete with file",
+    "more": "More",
+    "addTo": "Add to {{q}}"
+  },
+  "u": {
+    "s": "{{n}} s",
+    "min": "{{n}} min",
+    "h": "{{h}} h {{m}} min"
+  },
+  "pop": {
+    "titleA": "Download file",
+    "titleC": "Download complete",
+    "live": "Already downloading while you choose",
+    "saveTo": "Save to",
+    "change": "Change",
+    "moreA": "More: link, rename, queue, connections, note",
+    "moreB": "More: connections, speed limit, note, SHA-256, link",
+    "queue": "Queue for Later",
+    "later": "Later",
+    "download": "Download",
+    "of": "{{a}} of {{b}}",
+    "left": "{{t}} left",
+    "resume": "Resume",
+    "yes": "Yes",
+    "no": "No",
+    "limit": "Speed limit",
+    "none": "None",
+    "showDone": "Show when done",
+    "hide": "Hide",
+    "back": "Back",
+    "cancelAsk": "This download stops and leaves the list.",
+    "cancelYes": "Cancel download",
+    "in": "{{size}} in {{t}} · average {{v}}",
+    "checked": "Complete and checked: SHA-256 {{h}}",
+    "scanned": "Checked by your antivirus: no threat found",
+    "danger": "This is a program (.{{ext}}). Open it only if you trust where it came from.",
+    "openAnyway": "Open anyway",
+    "showMain": "Show in GDM",
+    "gone": "This download is no longer in the list.",
+    "smart": "Smart folder",
+    "choose": "Choose folder",
+    "whyExt": "GDM picked \"{{auto}}\" by itself because .{{ext}} files go there. You changed it to \"{{to}}\".",
+    "whySite": "GDM picked \"{{auto}}\" by itself because of the website {{host}}. You changed it to \"{{to}}\".",
+    "whyNone": "No smart folder takes .{{ext}}, so GDM picked \"{{auto}}\". You changed it to \"{{to}}\".",
+    "learn": "Always put .{{ext}} files in \"{{to}}\""
+  },
+  "sf": {
+    "title": "Smart folders",
+    "manage": "Manage smart folders",
+    "new": "New smart folder",
+    "sub": "Each file goes to its own folder by itself, by file type or by website.",
+    "other": "Other",
+    "otherS": "Files no smart folder takes",
+    "change": "Change folder",
+    "reset": "Default folder",
+    "resetS": "Back to the folder inside Downloads",
+    "menu": "Folder options",
+    "rename": "Rename",
+    "delete": "Delete",
+    "addType": "Add type",
+    "addTypeSite": "Add type or site",
+    "enterAdd": "Enter to add",
+    "moreN": "+ {{n}} more",
+    "remove": "Remove {{x}}",
+    "moved": "{{x}} moved here from \"{{from}}\".",
+    "deleted": "\"{{name}}\" deleted. Its types now go to Other.",
+    "undo": "Undo",
+    "bad": "\"{{x}}\" is not a file type or a website.",
+    "name": "Name",
+    "icon": "Icon",
+    "folder": "Folder",
+    "inDownloads": "In Downloads",
+    "pick": "Choose folder",
+    "pickAfter": "You choose the folder after Create.",
+    "types": "File types and websites",
+    "typesHint": "srt, ass or youtube.com",
+    "create": "Create",
+    "e": {
+      "bad-name": "A name needs 1 to 40 characters.",
+      "too-many": "You can have at most 64 smart folders.",
+      "bad-id": "This change could not be saved."
+    },
+    "known": "+ {{n}} more types known",
+    "knownView": "View",
+    "knownTitle": "Types known for {{name}}",
+    "knownS": "GDM puts these types in this folder by itself when no folder lists them. Add a type to any folder to choose its place.",
+    "knownFind": "Find a type",
+    "knownNone": "No type matches.",
+    "knownClose": "Close"
   }
 }

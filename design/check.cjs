@@ -42,6 +42,68 @@ function rulesProbe(allowHcBorders) {
   return [...new Set(bad)];
 }
 
+// --- one centre line per row (owner 2026-12-11) --------------------------------
+// In every visible flex row with align-items:center, each item's optical centre is within `tol` px of the line's
+// centre. Optical centre: for text, the middle of the script's body glyph ("x" for Latin and mono, "ក" for Khmer)
+// placed on the run's real baseline (a zero-size marker); for an item without text (icon, field), its box centre.
+// Wrapping rows are split into lines; absolute/fixed children are skipped. Returns "row > item ±Npx" strings.
+function alignProbe(opt) {
+  const { scope, tol = 1 } = opt || {};
+  const bad = [];
+  const cv = document.createElement("canvas").getContext("2d");
+  const name = el => el.tagName.toLowerCase() + (typeof el.className === "string" && el.className.trim() ? "." + el.className.trim().split(/\s+/).join(".") : "");
+  const visible = el => { const c = getComputedStyle(el); return c.display !== "none" && c.visibility !== "hidden" && c.position !== "absolute" && c.position !== "fixed"; };
+  function textCentre(t) {
+    const el = t.parentElement, c = getComputedStyle(el);
+    // the marker shares the run's line (a bare run in a flex row is its own anonymous item: wrap it for the moment)
+    const w = document.createElement("span"), mk = document.createElement("span");
+    mk.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline;padding:0;margin:0";
+    t.replaceWith(w); w.append(t, mk);
+    const base = mk.getBoundingClientRect().bottom;
+    w.replaceWith(t);
+    cv.font = `${c.fontStyle} ${c.fontWeight} ${c.fontSize} ${c.fontFamily}`;
+    const m = cv.measureText(/[\u1780-\u17ff]/.test(t.textContent) ? "ក" : "x");
+    return base - (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
+  }
+  const firstText = el => { const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: n => n.textContent.trim() && n.parentElement.closest("svg") == null ? 1 : 3 }); return w.nextNode(); };
+  for (const row of document.querySelectorAll(scope || "body *")) {
+    const cs = getComputedStyle(row);
+    if (!/flex/.test(cs.display) || !/^row/.test(cs.flexDirection) || cs.alignItems !== "center" || row.closest("[inert]") || cs.visibility === "hidden") continue;
+    const rr = row.getBoundingClientRect();
+    if (!rr.width || !rr.height) continue;
+    const items = [];
+    for (const n of row.childNodes) {
+      if (n.nodeType === 1) {
+        if (!visible(n) || getComputedStyle(n).display === "contents") continue;
+        const r = n.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+        let t = n.tagName === "INPUT" ? null : firstText(n);
+        // a block of several lines (name over path) is centred as a box
+        if (t && r.height > 1.4 * (parseFloat(getComputedStyle(t.parentElement).lineHeight) || 20)) t = null;
+        items.push({ top: r.top, bottom: r.bottom, c: t ? textCentre(t) : (r.top + r.bottom) / 2, label: name(n) });
+      } else if (n.nodeType === 3 && n.textContent.trim()) {
+        const rg = document.createRange(); rg.selectNodeContents(n); const r = rg.getBoundingClientRect();
+        if (r.width) items.push({ top: r.top, bottom: r.bottom, c: textCentre(n), label: JSON.stringify(n.textContent.trim().slice(0, 16)) });
+      }
+    }
+    if (items.length < 2 && cs.flexWrap === "nowrap" && !items.some(i => i.label.startsWith('"'))) continue;
+    const lines = [];
+    for (const it of items) {
+      const l = lines.find(l => it.top < l.bottom - 2 && it.bottom > l.top + 2);
+      if (l) { l.items.push(it); l.top = Math.min(l.top, it.top); l.bottom = Math.max(l.bottom, it.bottom); } else lines.push({ top: it.top, bottom: it.bottom, items: [it] });
+    }
+    const pt = rr.top + parseFloat(cs.paddingTop), pb = rr.bottom - parseFloat(cs.paddingBottom);
+    for (const l of lines) {
+      const mid = lines.length === 1 ? (pt + pb) / 2 : (l.top + l.bottom) / 2;
+      for (const it of l.items) {
+        const d = it.c - mid;
+        if (Math.abs(d) > tol) bad.push(`${name(row)} > ${it.label} ${d > 0 ? "+" : ""}${d.toFixed(1)}px`);
+      }
+    }
+  }
+  return [...new Set(bad)];
+}
+
 // --- horizontal overflow / offscreen (DOM) ----------------------------------
 function layoutProbe() {
   const out = { hClip: [], ellipsis: 0, offscreen: [] };
@@ -96,18 +158,22 @@ async function clipRun(page, diffPage) {
   const dpr = await page.evaluate(() => devicePixelRatio);
   const vp = page.viewportSize(), out = [];
   for (const it of items) {
-    const moved = await page.evaluate(it => { const r = document.querySelector(`[data-ck="${it.i}"]`).getBoundingClientRect(); return Math.abs(r.top - it.y) > .5 || Math.abs(r.height - it.h) > .5; }, it);
+    // a live list re-renders while it is measured: an element that went away is skipped, not a failure
+    const moved = await page.evaluate(it => { const e = document.querySelector(`[data-ck="${it.i}"]`); if (!e) return null; const r = e.getBoundingClientRect(); return Math.abs(r.top - it.y) > .5 || Math.abs(r.height - it.h) > .5; }, it);
+    if (moved === null) continue;
     if (moved) { out.push({ id: it.id, text: it.text, clipped: "geometry changed when unclipped" }); continue; }
     const pad = Math.ceil(it.fs);
     const y0 = Math.max(0, Math.floor(Math.min(it.top, it.y) - pad)), y1 = Math.min(vp.height, Math.ceil(Math.max(it.bottom, it.y + it.h) + pad));
     const x0 = Math.max(0, Math.floor(it.x)), x1 = Math.min(vp.width, Math.ceil(it.x + it.w));
     if (x1 - x0 < 1 || y1 - y0 < 1) continue;
     const clip = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
-    await page.evaluate(i => { document.body.dataset.solo = ""; document.querySelector(`[data-ck="${i}"]`).dataset.meas = ""; }, it.i);
+    const there = await page.evaluate(i => { const e = document.querySelector(`[data-ck="${i}"]`); if (!e) return false; document.body.dataset.solo = ""; e.dataset.meas = ""; return true; }, it.i);
+    if (!there) continue;
     const a = (await page.screenshot({ clip })).toString("base64");
-    await page.evaluate(i => document.querySelector(`[data-ck="${i}"]`).setAttribute("data-hide", ""), it.i);
+    await page.evaluate(i => document.querySelector(`[data-ck="${i}"]`)?.setAttribute("data-hide", ""), it.i);
     const b = (await page.screenshot({ clip })).toString("base64");
-    await page.evaluate(i => { const e = document.querySelector(`[data-ck="${i}"]`); e.removeAttribute("data-hide"); delete e.dataset.meas; delete document.body.dataset.solo; }, it.i);
+    const kept = await page.evaluate(i => { const e = document.querySelector(`[data-ck="${i}"]`); delete document.body.dataset.solo; if (!e) return false; e.removeAttribute("data-hide"); delete e.dataset.meas; return true; }, it.i);
+    if (!kept) continue;
     const rows = await diffPage.evaluate(async ([a, b]) => {
       const load = async s => { const i = await createImageBitmap(await (await fetch("data:image/png;base64," + s)).blob()); const c = new OffscreenCanvas(i.width, i.height); const x = c.getContext("2d"); x.drawImage(i, 0, 0); return x.getImageData(0, 0, i.width, i.height); };
       const A = await load(a), B = await load(b), rows = [];
@@ -225,7 +291,7 @@ async function selfTest(browser, base) {
   return { expect, rules, clips, focus: focus.map(f => ({ label: f.label, ok: f.ok, px3: f.px3, need: f.need })) };
 }
 
-module.exports = { rulesProbe, layoutProbe, clipRun, fontRun, focusRun };
+module.exports = { rulesProbe, layoutProbe, alignProbe, clipRun, fontRun, focusRun };
 if (require.main === module) (async () => {
   const { chromium } = require("playwright-core");
   await new Promise(r => server.listen(0, "127.0.0.1", r));
