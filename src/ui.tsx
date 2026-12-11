@@ -66,7 +66,7 @@ export function TitleBar({ title = "Galaxy Download Manager", min = true, max = 
   const { t } = useTranslation();
   return (
     <header className="hdr" data-tauri-drag-region>
-      <img src="/gdm-icon-256.png" alt="" width={16} height={16} />
+      <img src="/gdm-icon-256.png" alt="" width={22} height={22} />
       <b data-tip-overflow data-tip={title}>{title}</b>
       <span className="sp" data-tauri-drag-region />
       <div className="wctl">

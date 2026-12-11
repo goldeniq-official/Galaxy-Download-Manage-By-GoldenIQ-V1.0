@@ -56,10 +56,12 @@ The popup uses the existing 500 ms `tick` poll and `snapshot` (same as main). No
 
 ## 3. One look
 
-- Radius scale, used everywhere, no other values: `--r-win: 12px` (windows, menus, modals),
-  `--r-box: 10px` (panels inside a window, file tiles), `--r-ctl: 8px` (buttons, fields, chips, nav items,
-  table rows, menu items, segmented tabs, toggles' track), `--r-xs: 4px` (checkbox, kbd, progress bars,
-  segments, 22 px file icons). No `999px` pills.
+- Radius: the v1 look is kept (owner 2026-12-11: "keep the original flavour, fix only what did not fit"). `--r-win: 20px`
+  (modals, cards, toasts), `--r-box: 14px` (menus, tips, panels inside a window), `--r-ctl: 12px` (every button,
+  field, chip, nav item, table row and menu item: one value, the mismatch the owner reported), `--r-xs: 4px` (checkbox,
+  kbd, file-type tags, scrollbars). Pills (`--r-pill`) only for the owner's signature shapes: title-bar window
+  buttons, segmented tabs, toggles, status banners, the speed chip and progress bars; round (50%) icon buttons; the main panel's
+  24 px shell curve (`--r-shell`, top-left).
 - Owner rule 8: no glow, no outline, border, ring or keyline; state by fill/brightness only.
 - Khmer and English for every new string (`src/locales/{en,km}.json`).
 

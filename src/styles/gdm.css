@@ -38,7 +38,7 @@ select.sel option { background: var(--shell); color: var(--tx-1); }
 .wide-fld { margin-top: 4px; }
 
 /* notices live in the fixed-height footer (one slot), so the list never moves when one appears */
-.banner { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto; height: 26px; padding: 0 4px 0 10px; border-radius: var(--r-ctl); background: var(--accent-wash); color: var(--tx-2); font-size: 12px; }
+.banner { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto; height: 26px; padding: 0 4px 0 10px; border-radius: var(--r-pill); background: var(--accent-wash); color: var(--tx-2); font-size: 12px; }
 .banner > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .banner .act { margin: 0; white-space: nowrap; }
 .banner .ico { color: var(--accent); }
@@ -78,7 +78,7 @@ span.bar { display: block; }
 /* ---------- G7: menus, queues, dialogs, countdown (rule 8: fill only) ---------- */
 .rail { overflow-y: auto; scrollbar-width: none; }
 .mscrim { position: fixed; inset: 0; z-index: var(--z-menu); }
-.menu { position: fixed; z-index: var(--z-menu); min-width: 220px; max-width: min(360px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; padding: 4px; border-radius: var(--r-win); background: var(--glass-pop); backdrop-filter: var(--blur-chip); box-shadow: var(--shadow-card); display: flex; flex-direction: column; }
+.menu { position: fixed; z-index: var(--z-menu); min-width: 220px; max-width: min(360px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; padding: 4px; border-radius: var(--r-box); background: var(--glass-pop); backdrop-filter: var(--blur-chip); box-shadow: var(--shadow-card); display: flex; flex-direction: column; }
 .menu > div + div, .menu > div + .mi, .menu > .mi + div { margin-top: 4px; }
 .mhead { font-size: 11.5px; color: var(--tx-muted); padding: 6px 10px 2px; }
 .mi { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 10px; border-radius: var(--r-ctl); background: transparent; color: var(--tx-1); cursor: pointer; text-align: start; line-height: 1.6; }
@@ -172,17 +172,19 @@ span.bar { display: block; }
 /* on the selected row's blue wash the muted grey drops under 4.5:1: one step brighter there */
 .setnav .nav { color: var(--tx-3); } .setnav .nav.is-selected { color: var(--tx-1); }
 
-/* ---------- title bar (v2 mockups): 36 px, drag region, 16 px logo + window name, plain window buttons ---------- */
-.hdr { flex: none; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 14px; background: var(--shell); position: relative; z-index: var(--z-titlebar); user-select: none; font-size: 12px; color: var(--tx-3); }
+/* ---------- title bar (Mazer AppHeader, the owner's own look; restored 2026-12-11): drag region, logo + name, one glass
+   pill of round window buttons. The pill and the round buttons are the one deliberate exception to the four radii. ---------- */
+.hdr { flex: none; height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px; background: var(--shell); position: relative; z-index: var(--z-titlebar); user-select: none; }
 .hdr > img, .hdr > b { pointer-events: none; }
-.hdr > b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.hdr > b { font-size: 13px; font-weight: 700; color: var(--tx-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .hdr > .sp { flex: 1; align-self: stretch; }
-.wctl { display: flex; align-items: center; gap: 2px; }
-.wctl > button { width: 30px; height: 26px; border-radius: var(--r-ctl); display: grid; place-items: center; background: transparent; color: var(--tx-muted); cursor: pointer; transition: background-color var(--motion-hover) var(--ease-out), color var(--motion-hover) var(--ease-out); }
-.wctl > button:hover { background: var(--chip-hover); color: var(--tx-1); }
+.wctl { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 3px; border-radius: var(--r-pill); background: var(--glass-chip); backdrop-filter: var(--blur-chip); }
+.wctl > button { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: transparent; color: var(--tx-3); cursor: pointer; transition: background-color var(--motion-hover) var(--ease-out), color var(--motion-hover) var(--ease-out); }
+.wctl > button:hover { background: var(--glass-chip-hover); color: var(--tx-1); }
 .wctl > button.close:hover { background: #ef4444; color: #fff; }
-.wctl .ico { width: 13px; height: 13px; }
-/* glass chips: the toolbar's secondary buttons and round chips are frosted like Mazer's */
+.wctl .ico { width: 15px; height: 15px; }
+.wctl > button:nth-child(2) .ico { width: 13px; height: 13px; }
+
 .btn-s, .chip { background: var(--glass-chip); backdrop-filter: var(--blur-chip); }
 .btn-s:hover, .chip:hover { background: var(--glass-chip-hover); }
 @media (max-width: 479px) { #root > .hdr > b { display: none; } }
@@ -220,7 +222,7 @@ span.bar { display: block; }
 /* ---------- Mazer components, one by one ---------- */
 /* tabs: the sliding capsule (Mazer .wardrobe-tabs-slider), the chosen tab's own fill is the capsule */
 .tabs { position: relative; isolation: isolate; }
-.tabs-cap { position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: var(--r-ctl); background: var(--accent-grad); z-index: 0; pointer-events: none; transition: transform 220ms var(--ease-in-out), width 220ms var(--ease-in-out); }
+.tabs-cap { position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: var(--r-pill); background: var(--accent-grad); z-index: 0; pointer-events: none; transition: transform 220ms var(--ease-in-out), width 220ms var(--ease-in-out); }
 .tab { position: relative; z-index: 1; transition: color 150ms var(--ease-out); }
 .tab[aria-checked="true"] { background: transparent; color: #fff; }
 @media (forced-colors: active) { .tabs-cap { display: none; } }

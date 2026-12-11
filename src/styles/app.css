@@ -26,7 +26,7 @@ html, body { height: 100%; overflow: hidden; }
 }
 
 /* sunken content column */
-.main { background: var(--sunk); box-shadow: var(--shadow-sunk); display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 0; position: relative; }
+.main { background: var(--sunk); border-start-start-radius: var(--r-shell); box-shadow: var(--shadow-sunk); display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 0; position: relative; }
 .top { display: flex; align-items: center; gap: 6px; padding: 10px 12px; }
 .search { display: flex; align-items: center; gap: 8px; width: 240px; min-height: 34px; padding: 0 12px; background: var(--field); border-radius: var(--r-ctl); color: var(--tx-muted); transition: background var(--motion-hover); }
 .search input { background: transparent; flex: 1; min-width: 0; caret-color: var(--accent); color: var(--tx-1); line-height: 1.6; padding: 6px 0; }
@@ -41,7 +41,7 @@ html, body { height: 100%; overflow: hidden; }
 .btn-s:hover { background: var(--chip-hover); }
 .btn-g { background: transparent; color: var(--tx-3); font-weight: 600; }
 .btn-g:hover { background: var(--chip); }
-.chip { width: 34px; height: 34px; border-radius: var(--r-ctl); display: grid; place-items: center; background: var(--chip); color: var(--tx-3); cursor: pointer; transition: background var(--motion-hover); flex: none; }
+.chip { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--chip); color: var(--tx-3); cursor: pointer; transition: background var(--motion-hover); flex: none; }
 .chip:hover { background: var(--chip-hover); color: var(--tx-1); }
 
 /* list (v2 d.png): dense 34 px rows, six fixed columns, one line each */
@@ -72,7 +72,7 @@ html, body { height: 100%; overflow: hidden; }
 .st { font-size: 12px; min-width: 0; padding: 6px 0; }
 .st .tx { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .st.warn .tx { color: var(--warn); } .st.err .tx { color: var(--err); } .st.done .tx { color: var(--done); } .st.info .tx { color: var(--accent); }
-.bar { height: 4px; border-radius: var(--r-xs); background: var(--track); overflow: hidden; }
+.bar { height: 4px; border-radius: var(--r-pill); background: var(--track); overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .bar.warn > i { background: var(--warn); } .bar.done > i { background: var(--done); } .bar.err { background: var(--err-wash); }
 .num { font-family: var(--f-mono), var(--f-khmer), monospace; font-size: 11.5px; color: var(--tx-3); white-space: nowrap; }
@@ -81,10 +81,10 @@ html, body { height: 100%; overflow: hidden; }
 
 .foot { display: flex; align-items: center; gap: 14px; height: 32px; padding: 0 14px; font-size: 12px; color: var(--tx-muted); background: var(--shell); }
 .foot .sp { flex: 1; }
-.pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: var(--r-ctl); background: var(--chip); color: var(--tx-3); cursor: pointer; white-space: nowrap; }
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: var(--r-pill); background: var(--chip); color: var(--tx-3); cursor: pointer; white-space: nowrap; }
 .pill:hover { background: var(--chip-hover); }
 
-.card { background: var(--card-a); border-radius: var(--r-box); box-shadow: var(--shadow-card); padding: 16px; }
+.card { background: var(--card-a); border-radius: var(--r-win); box-shadow: var(--shadow-card); padding: 16px; }
 .step { display: inline-flex; align-items: center; gap: 4px; }
 .step button { width: 26px; height: 26px; border-radius: var(--r-ctl); background: var(--chip); color: var(--tx-2); cursor: pointer; display: grid; place-items: center; }
 .step button:hover { background: var(--chip-hover); }
@@ -127,16 +127,16 @@ html, body { height: 100%; overflow: hidden; }
 .opt .t b { display: block; font-weight: 600; color: var(--tx-1); }
 .opt .t small { display: block; font-size: 11.5px; color: var(--tx-muted); }
 .card.list-card { padding: 4px 0; }
-.toggle { width: 40px; height: 24px; border-radius: var(--r-ctl); background: var(--track); position: relative; cursor: pointer; flex: none; transition: background var(--motion-quick); }
-.toggle::after { content: ""; position: absolute; top: 4px; inset-inline-start: 4px; width: 16px; height: 16px; border-radius: var(--r-xs); background: #fff; transition: transform var(--motion-quick) var(--ease-out); }
+.toggle { width: 40px; height: 24px; border-radius: var(--r-pill); background: var(--track); position: relative; cursor: pointer; flex: none; transition: background var(--motion-quick); }
+.toggle::after { content: ""; position: absolute; top: 4px; inset-inline-start: 4px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform var(--motion-quick) var(--ease-out); }
 :root[data-theme="light"] .toggle::after { background: #ffffff; }
 :root[data-theme="light"] .toggle[aria-checked="false"]::after { background: #5b6478; }
 .toggle[aria-checked="true"] { background: var(--accent-grad); }
 .toggle[aria-checked="true"]::after { transform: translateX(16px); }
 html[dir="rtl"] .toggle[aria-checked="true"]::after { transform: translateX(-16px); }
 .toggle.fx:focus-visible::after { background: var(--on-focus-strong); }
-.tabs { display: inline-flex; background: var(--chip); border-radius: var(--r-ctl); padding: 3px; gap: 2px; flex: none; }
-.tab { padding: 4px 14px; border-radius: var(--r-ctl); background: transparent; cursor: pointer; color: var(--tx-3); font-weight: 600; white-space: nowrap; line-height: 1.6; }
+.tabs { display: inline-flex; background: var(--chip); border-radius: var(--r-pill); padding: 3px; gap: 2px; flex: none; }
+.tab { padding: 4px 14px; border-radius: var(--r-pill); background: transparent; cursor: pointer; color: var(--tx-3); font-weight: 600; white-space: nowrap; line-height: 1.6; }
 .tab:hover { color: var(--tx-1); }
 .tab[aria-selected="true"] { background: var(--accent-grad); color: #fff; }
 .in.short { width: 200px; flex: none; }
