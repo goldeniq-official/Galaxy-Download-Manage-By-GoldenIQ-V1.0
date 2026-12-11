@@ -1690,9 +1690,12 @@ GDM cannot open its data and will close.
             }
             // GDM writes the browsers' native-messaging entries itself on every start (idempotent): macOS / Linux
             // have no per-user installer step, and on Windows a failed NSIS step (it ignores the exit code) was never
-            // repaired, so no browser could reach GDM. A debug bridge refuses to register (main.rs).
+            // repaired, so no browser could reach GDM. A debug bridge refuses to register (main.rs). A run on a
+            // GDM_DATA folder (tests, a second copy) leaves the browsers pointing at the installed copy.
             let bridge = format!("gdm-bridge{}", std::env::consts::EXE_SUFFIX);
-            if let Some(b) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(&bridge))) {
+            if let Some(b) =
+                std::env::current_exe().ok().filter(|_| std::env::var_os("GDM_DATA").is_none()).and_then(|e| e.parent().map(|d| d.join(&bridge)))
+            {
                 let mut c = std::process::Command::new(b);
                 c.arg("register").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
                 #[cfg(windows)]
