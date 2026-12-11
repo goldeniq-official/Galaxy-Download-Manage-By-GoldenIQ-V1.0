@@ -73,7 +73,7 @@ GDM is a young project and we want to be transparent about that. The repository 
 
 As of 11 December 2026 the release installers were downloaded 39 times (Windows 12, macOS 11, Linux 16), and installed copies checked for updates 51 times (the in-app update check reads latest.json from the release). Download counts are visible on the release page and through the GitHub API.
 
-GDM has an official website in English and Khmer with a download page, a privacy policy and a code signing policy: https://gdm.goldeniq.app (https://gdm.goldeniq.app/code-signing-policy). It is one of very few desktop download managers with a full Khmer interface and is aimed first at users in Cambodia, where unsigned installers are blocked by SmartScreen and antivirus warnings. Signed releases would let these users install it safely.
+GDM has an official website in English and Khmer with a download page, a privacy policy and a code signing policy: https://gdm.goldeniq.app (https://gdm.goldeniq.app/code-signing-policy). It is one of very few desktop download managers with a full Khmer interface and is aimed first at users in Cambodia, where unsigned installers trigger SmartScreen and antivirus warnings. Signed releases would let these users install it safely.
 
 The project is maintained by one developer who is author, reviewer and approver. We are happy to provide any further information.
 ```
