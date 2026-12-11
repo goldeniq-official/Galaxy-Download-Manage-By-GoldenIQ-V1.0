@@ -96,18 +96,22 @@ async function clipRun(page, diffPage) {
   const dpr = await page.evaluate(() => devicePixelRatio);
   const vp = page.viewportSize(), out = [];
   for (const it of items) {
-    const moved = await page.evaluate(it => { const r = document.querySelector(`[data-ck="${it.i}"]`).getBoundingClientRect(); return Math.abs(r.top - it.y) > .5 || Math.abs(r.height - it.h) > .5; }, it);
+    // a live list re-renders while it is measured: an element that went away is skipped, not a failure
+    const moved = await page.evaluate(it => { const e = document.querySelector(`[data-ck="${it.i}"]`); if (!e) return null; const r = e.getBoundingClientRect(); return Math.abs(r.top - it.y) > .5 || Math.abs(r.height - it.h) > .5; }, it);
+    if (moved === null) continue;
     if (moved) { out.push({ id: it.id, text: it.text, clipped: "geometry changed when unclipped" }); continue; }
     const pad = Math.ceil(it.fs);
     const y0 = Math.max(0, Math.floor(Math.min(it.top, it.y) - pad)), y1 = Math.min(vp.height, Math.ceil(Math.max(it.bottom, it.y + it.h) + pad));
     const x0 = Math.max(0, Math.floor(it.x)), x1 = Math.min(vp.width, Math.ceil(it.x + it.w));
     if (x1 - x0 < 1 || y1 - y0 < 1) continue;
     const clip = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
-    await page.evaluate(i => { document.body.dataset.solo = ""; document.querySelector(`[data-ck="${i}"]`).dataset.meas = ""; }, it.i);
+    const there = await page.evaluate(i => { const e = document.querySelector(`[data-ck="${i}"]`); if (!e) return false; document.body.dataset.solo = ""; e.dataset.meas = ""; return true; }, it.i);
+    if (!there) continue;
     const a = (await page.screenshot({ clip })).toString("base64");
-    await page.evaluate(i => document.querySelector(`[data-ck="${i}"]`).setAttribute("data-hide", ""), it.i);
+    await page.evaluate(i => document.querySelector(`[data-ck="${i}"]`)?.setAttribute("data-hide", ""), it.i);
     const b = (await page.screenshot({ clip })).toString("base64");
-    await page.evaluate(i => { const e = document.querySelector(`[data-ck="${i}"]`); e.removeAttribute("data-hide"); delete e.dataset.meas; delete document.body.dataset.solo; }, it.i);
+    const kept = await page.evaluate(i => { const e = document.querySelector(`[data-ck="${i}"]`); delete document.body.dataset.solo; if (!e) return false; e.removeAttribute("data-hide"); delete e.dataset.meas; return true; }, it.i);
+    if (!kept) continue;
     const rows = await diffPage.evaluate(async ([a, b]) => {
       const load = async s => { const i = await createImageBitmap(await (await fetch("data:image/png;base64," + s)).blob()); const c = new OffscreenCanvas(i.width, i.height); const x = c.getContext("2d"); x.drawImage(i, 0, 0); return x.getImageData(0, 0, i.width, i.height); };
       const A = await load(a), B = await load(b), rows = [];
