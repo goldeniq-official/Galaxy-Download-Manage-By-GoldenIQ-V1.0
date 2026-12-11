@@ -44,7 +44,8 @@ impl App {
 
     /// is this limit exhausted right now (the queue scheduler does not start its files)
     pub fn quota_blocked(&self, key: &str) -> bool {
-        lock(&self.quota).held.contains_key(key) || (!key.is_empty() && lock(&self.quota).held.contains_key(""))
+        let q = lock(&self.quota); // one guard: a second lock() in the same expression waits for the first forever
+        q.held.contains_key(key) || (!key.is_empty() && q.held.contains_key(""))
     }
 
     /// once a second: count new bytes, pause what went over, resume what a new period freed

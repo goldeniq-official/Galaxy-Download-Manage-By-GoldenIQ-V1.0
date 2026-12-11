@@ -379,17 +379,15 @@ fn queue_list(app: A) -> Vec<QueueView> {
     let hooks = lock(&app.settings).hooks.clone();
     app.queue_defs()
         .into_iter()
-        .map(|d| QueueView {
-            jobs: lock(&app.engine.store)
-                .ids(&ListQ { view: format!("q:{}", d.id), ..Default::default() }, 0, QUEUE_IDS)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect(),
-            n: lock(&app.engine.store).count(&ListQ { view: format!("q:{}", d.id), ..Default::default() }).unwrap_or(0),
-            state: st.get(&d.id).cloned().unwrap_or_default(),
-            hook: hooks.get(&d.id).cloned(),
-            def: d,
+        .map(|d| {
+            let q = ListQ { view: format!("q:{}", d.id), ..Default::default() };
+            // one guard for both reads: two lock() temporaries in one expression wait for each other forever
+            let (jobs, n) = {
+                let store = lock(&app.engine.store);
+                let jobs = store.ids(&q, 0, QUEUE_IDS).unwrap_or_default().into_iter().map(|(id, _)| id).collect();
+                (jobs, store.count(&q).unwrap_or(0))
+            };
+            QueueView { jobs, n, state: st.get(&d.id).cloned().unwrap_or_default(), hook: hooks.get(&d.id).cloned(), def: d }
         })
         .collect()
 }
@@ -1675,8 +1673,9 @@ GDM cannot open its data and will close.
             let _ = HANDLE.set(h.clone());
             notifier(h.clone(), &app);
             // a new install starts with Windows (default on): the Run entry is written once, here; later only
-            // when the switch changes (apply_settings)
-            if fresh && !cfg!(debug_assertions) && lock(&app.settings).autostart {
+            // when the switch changes (apply_settings). A run on a GDM_DATA folder (tests, a second copy) never
+            // takes the real install's Run entry
+            if fresh && !cfg!(debug_assertions) && std::env::var_os("GDM_DATA").is_none() && lock(&app.settings).autostart {
                 #[cfg(windows)]
                 let r = os::set_autostart(true);
                 #[cfg(unix)]
