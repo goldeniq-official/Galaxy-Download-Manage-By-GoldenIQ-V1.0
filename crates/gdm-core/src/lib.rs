@@ -555,7 +555,10 @@ impl Engine {
             }
         }
         let mut job = job;
-        let check_sidecar = job.sha256_expected.is_none() && job.done == 0 && self.hash_sidecar.load(std::sync::atomic::Ordering::Relaxed);
+        // not only on the first run: a pause or crash before the lookup's reply must not skip it (SIDECAR_CHECKED)
+        let flags: i64 = self.st().conn.query_row("SELECT flags FROM jobs WHERE id = ?1", [id], |r| r.get(0)).map_err(s)?;
+        let check_sidecar =
+            job.sha256_expected.is_none() && flags & store::SIDECAR_CHECKED == 0 && self.hash_sidecar.load(std::sync::atomic::Ordering::Relaxed);
         let segs = self.st().segments(id).map_err(Fail::Io)?;
         let mut resume = (!segs.is_empty() && job.size.is_some()).then(|| seg::Snapshot {
             epoch: job.epoch,
@@ -656,9 +659,15 @@ impl Engine {
             for sl in slots {
                 permits.push(sl.acquire_owned().await.map_err(s)?);
             }
-            let Some(h) = self.sidecar_hash(&job).await else { return Ok(None) };
-            self.st().conn.execute("UPDATE jobs SET sha256_expected = ?2 WHERE id = ?1", rusqlite::params![id, h]).map_err(s)?;
-            Ok::<_, Fail>(Some(h))
+            let h = self.sidecar_hash(&job).await;
+            self.st()
+                .conn
+                .execute(
+                    "UPDATE jobs SET sha256_expected = COALESCE(?2, sha256_expected), flags = flags | ?3 WHERE id = ?1",
+                    rusqlite::params![id, h, store::SIDECAR_CHECKED],
+                )
+                .map_err(s)?;
+            Ok::<_, Fail>(h)
         };
         let (found, done) = tokio::join!(sidecar, seg::download(rq, cfg));
         let done = done?;

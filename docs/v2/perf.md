@@ -46,6 +46,11 @@ read in the same process 0.17 s). That gate is the AV rule (N-05), not GDM code.
 2. **`.sha256` check beside the download** (lib.rs): it was a whole extra connection + request before the probe
    (P1 #10); it now runs concurrently, holds one connection slot like any connection (per-host limits stay
    exact), and its result is stored as soon as it arrives. It is only used at finalisation, so nothing else moves.
+   It can no longer be skipped: `jobs.flags` bit `SIDECAR_CHECKED` is set only when the lookup finished (found
+   or not); a pause or crash before its reply leaves it unset and the next run looks again (the old rule "first
+   run only, done == 0" would have skipped it once the download ran first). A run reaches finalisation only after
+   the lookup finished, so no file gets its final name with the check pending. A sync re-download clears the bit.
+   Test: `g7_p1rows::p1_10_sha256_sidecar_survives_a_pause_before_its_reply` (fails with the old rule).
 
 ## Tried and dropped (measured)
 
@@ -67,7 +72,7 @@ read in the same process 0.17 s). That gate is the AV rule (N-05), not GDM code.
 - gdm-media (src-tauri/src/media.rs, owner R): starts at its full connection count over 10 MiB units in order,
   no ramp: the fix does not apply.
 
-## Not done (would need an owner decision)
+## Decided not to do (lead, 2026-12-11)
 
-- A shared HTTP client per host across jobs (saves a TLS handshake per small file in a batch).
-- Fewer file fragments on HDDs (larger writer chunks cost memory: 4 MiB x 32 connections).
+- No HTTP client shared across jobs: per-job policy and credential isolation matters more than one TLS handshake.
+- No larger writer chunks for fewer HDD fragments (memory: 4 MiB x 32 connections).

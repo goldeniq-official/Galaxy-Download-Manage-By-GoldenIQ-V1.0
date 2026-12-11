@@ -64,6 +64,10 @@ const MIGRATIONS: &[&str] = &[
 ];
 pub const SCHEMA: i64 = MIGRATIONS.len() as i64;
 
+/// `jobs.flags` bit: the `<url>.sha256` lookup finished (found or not). Unset = it still has to run before the file
+/// may be published (a pause or crash before its reply leaves it unset)
+pub const SIDECAR_CHECKED: i64 = 1;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
     pub id: String,
@@ -571,7 +575,7 @@ impl Store {
         let tx = self.conn.transaction().map_err(err)?;
         tx.execute(
             "UPDATE jobs SET replaces = file_id, state = 'queued', target = NULL, sha256 = NULL, file_id = NULL, done = 0, epoch = epoch + 1,
-                    protection = NULL, error_code = NULL, finished_at = NULL, sha256_expected = NULL WHERE id = ?1 AND state IN ('complete', 'unprotected')",
+                    protection = NULL, error_code = NULL, finished_at = NULL, sha256_expected = NULL, flags = flags & ~1 WHERE id = ?1 AND state IN ('complete', 'unprotected')",
             params![id],
         )
         .map_err(err)?;
