@@ -102,8 +102,12 @@ if (!ok) {
 console.log(`PASS WebView2 DevTools port open after ${((Date.now() - t0) / 1000).toFixed(1)} s (${route} route)`);
 if (route === "registry") await cleanReg();
 const browser = await chromium.connectOverCDP("http://127.0.0.1:9339");
-// the main window (skip DevTools pages)
-const page = browser.contexts()[0].pages().find((p) => !p.url().startsWith("devtools"));
+// the main window, once loaded: skip DevTools / blank pages and v2's small download windows (?w=dl, kept ready in a pool)
+let page;
+for (let i = 0; i < 40 && !page; i++) {
+  page = browser.contexts()[0].pages().find((p) => /^https?:\/\/tauri\.localhost\//.test(p.url()) && !/[?&]w=/.test(p.url()));
+  if (!page) await new Promise((r) => setTimeout(r, 250));
+}
 check(!!page, `WebView2 page found (${page?.url()})`);
 await page.setViewportSize({ width: 1280, height: 760 }).catch(() => {});
 if (MODE) {

@@ -453,11 +453,15 @@ pub fn pick_category_kind<'a>(cats: &'a [Category], e: &str, host: Option<&str>)
     by_site.or_else(|| cats.iter().find(|c| !e.is_empty() && c.exts.iter().any(|x| x == e))).or_else(builtin).unwrap_or(&cats[0])
 }
 
+/// a folder that may not exist yet (created when the download starts) compares by its nearest existing parent,
+/// so macOS /var vs /private/var (a symlink) or a junction still match
 fn same_dir(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => a == b,
+    fn canon(p: &Path) -> PathBuf {
+        p.ancestors()
+            .find_map(|up| std::fs::canonicalize(up).ok().map(|c| c.join(p.strip_prefix(up).unwrap_or(Path::new("")))))
+            .unwrap_or_else(|| p.to_path_buf())
     }
+    canon(a) == canon(b)
 }
 
 /// the type a name sorts by (split volumes take their archive's type); danger uses name::dangerous

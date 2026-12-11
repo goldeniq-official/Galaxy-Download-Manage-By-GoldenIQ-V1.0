@@ -45,6 +45,9 @@ function talk(msgs, origin = ORIGIN, raw = null) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** v2 Smart Folders: a download lands in its type's folder under `dl` (Documents, Programs, ...) */
+const find = (name, dir = dl) =>
+  fs.readdirSync(dir, { withFileTypes: true }).reduce((hit, e) => hit || (e.isDirectory() ? find(name, path.join(dir, e.name)) : e.name === name ? path.join(dir, e.name) : null), null);
 
 // B-01: an unknown caller is refused before anything happens
 check((await talk([], "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/")).code === 1, "B-01 unknown extension origin: exit 1, no pipe");
@@ -70,23 +73,24 @@ check(bad.out[0]?.ok === false, "B-01 handoff with a dir field: rejected");
 const url = "https://www.rfc-editor.org/rfc/rfc9110.txt";
 const r = await talk([{ t: "handoff", hid: "pub1", url, referrer: "https://www.rfc-editor.org/", name: "rfc9110.txt", size: null, mime: "text/plain", cookie: null }]);
 check(r.out[0]?.ok === true && r.out[0]?.started === true, "handoff of a public URL acknowledged and started");
-let got = false;
+let got = null;
 for (let i = 0; i < 120 && !got; i++) {
   await sleep(500);
-  got = fs.existsSync(path.join(dl, "rfc9110.txt"));
+  got = find("rfc9110.txt");
 }
-check(got, "file published in the download folder");
+check(got === path.join(dl, "Documents", "rfc9110.txt"), `file published in its Smart Folder (Documents): ${got}`);
 if (got) {
-  const z = spawnSync("powershell", ["-NoProfile", "-Command", `Get-Content -LiteralPath '${path.join(dl, "rfc9110.txt")}' -Stream Zone.Identifier`], { encoding: "utf8" });
+  const z = spawnSync("powershell", ["-NoProfile", "-Command", `Get-Content -LiteralPath '${got}' -Stream Zone.Identifier`], { encoding: "utf8" });
   check(/ZoneId=3/.test(z.stdout), "Mark-of-the-Web ZoneId=3 on the published file");
-  check(!fs.readdirSync(dl).some((f) => f.endsWith(".part") || f.endsWith(".part.gdm")), "no .part / sidecar left");
+  check(!find("rfc9110.txt.part") && !find("rfc9110.txt.part.gdm"), "no .part / sidecar left");
 }
 
 // W-02: a private host from the browser is never fetched without the user's yes
 const priv = await talk([{ t: "handoff", hid: "priv1", url: `${fx}/file?size=1048576&seed=3`, referrer: null, name: "lan.bin", size: null, mime: null, cookie: null }]);
 check(priv.out[0]?.ok === true, "handoff to a LAN host acknowledged (the engine decides)");
 await sleep(1500);
-check(!fs.existsSync(path.join(dl, "lan.bin")), "W-02 private host from the browser: not downloaded without asking");
+const lanPart = find("lan.bin.part"); // the job may wait for the yes with an empty .part, never a byte
+check(!find("lan.bin") && (!lanPart || fs.statSync(lanPart).size === 0), "W-02 private host from the browser: not downloaded without asking");
 
 // B-05: the browser finished first -> GDM drops its copy
 const d1 = await talk([{ t: "handoff", hid: "dup1", url: `${fx}/file?size=1048576&seed=4`, referrer: null, name: "dup.bin", size: null, mime: null, cookie: null }]);
@@ -98,7 +102,9 @@ check(!st.out[0]?.recent?.some((x) => x.name === "dup.bin"), "B-05 duplicate job
 // council G6: a reused handoff id is refused (no silent remapping of an open proposal)
 const re1 = await talk([{ t: "handoff", hid: "same1", url: `${fx}/file?size=1024&seed=7`, referrer: null, name: "same.bin", size: null, mime: null, cookie: null }]);
 const re2 = await talk([{ t: "handoff", hid: "same1", url: `${fx}/file?size=1024&seed=8`, referrer: null, name: "same2.bin", size: null, mime: null, cookie: null }]);
-check(re1.out[0]?.ok === true && re2.out[0]?.ok === false, "reused handoff id refused");
+const re3 = await talk([{ t: "handoff", hid: "same1", url: `${fx}/file?size=1024&seed=7`, referrer: null, name: "same.bin", size: null, mime: null, cookie: null }]);
+check(re1.out[0]?.ok === true && re2.out[0]?.ok === false, "reused handoff id for another link refused");
+check(re3.out[0]?.ok === true && re3.out[0]?.id === re1.out[0]?.id, "the same handoff retried (lost reply): the same job, no second one");
 
 // P1 #15: "download all links" lands as a selection list (nothing starts by itself)
 const ln = await talk([{ t: "links", urls: [`${fx}/file?size=10&seed=1`, `${fx}/file?size=10&seed=2`, `${fx}/file?size=10&seed=3`], referrer: null }]);

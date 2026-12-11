@@ -39,6 +39,10 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant 5: zbus 5 of tauri-plugin-notification / single-instance on Linux" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names 4: zbus 5 of tauri-plugin-notification / single-instance on Linux" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5: zbus 5 of tauri-plugin-notification / single-instance on Linux" },
+  # 2026-12-11: "unmaintained" notices, no vulnerability, no safe upgrade. chrono runs the scheduler (sched.rs, queue.rs);
+  # chrono-tz is a dev-dependency (DST test). Re-check when a maintained successor (e.g. jiff) is chosen.
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained: scheduler date maths, no advisory against its code" },
+  { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained: dev-dependency of the scheduler DST test only" },
 ]
 
 [bans]

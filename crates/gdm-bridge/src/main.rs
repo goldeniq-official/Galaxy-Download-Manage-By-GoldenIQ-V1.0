@@ -49,13 +49,7 @@ fn host(origin: String) -> i32 {
                 if r.as_ref().is_err_and(|e| e.starts_with("no GDM")) && !launched && !matches!(msg, Msg::Status {}) {
                     // B-06: GDM is installed but not running: start it in the tray, then retry (< 3 s ack budget)
                     launched = true;
-                    // never hand GDM our stdio: stdout is the browser's native messaging channel
-                    let _ = std::process::Command::new(&exe)
-                        .arg("--background")
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn();
+                    launch(&exe);
                     // a cold start (first download after boot, autostart turned off) takes several seconds:
                     // 2.5 s lost that download to the browser. Waiting is harmless: the browser keeps downloading
                     // until GDM acknowledges (the extension's hello waits 20 s)
@@ -100,6 +94,47 @@ const KEYS: &[(&str, bool)] = &[
     (r"Software\Waterfox\NativeMessagingHosts", true),
     (r"Software\Floorp\NativeMessagingHosts", true),
 ];
+
+/// GDM outlives this bridge, so it gets none of our handles: never our stdio (stdout is the browser's native
+/// messaging channel), and on Windows nothing else either. std's spawn passes every inheritable handle, and a GDM
+/// started from the browser then held the browser's pipes open for its whole life.
+#[cfg(windows)]
+fn launch(exe: &std::path::Path) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{CreateProcessW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW};
+    let mut cmd: Vec<u16> = format!("\"{}\" --background", exe.display()).encode_utf16().chain([0]).collect();
+    let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut pi = PROCESS_INFORMATION::default();
+    let app = HSTRING::from(exe.as_os_str());
+    unsafe {
+        let made = CreateProcessW(
+            &app,
+            Some(windows::core::PWSTR(cmd.as_mut_ptr())),
+            None,
+            None,
+            false, // bInheritHandles
+            PROCESS_CREATION_FLAGS(0),
+            None,
+            None,
+            &si,
+            &mut pi,
+        );
+        if made.is_ok() {
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn launch(exe: &std::path::Path) {
+    let _ = std::process::Command::new(exe)
+        .arg("--background")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
 
 #[cfg(windows)]
 fn nmh_dir() -> PathBuf {

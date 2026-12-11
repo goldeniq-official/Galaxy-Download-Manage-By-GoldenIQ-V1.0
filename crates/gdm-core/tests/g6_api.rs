@@ -68,7 +68,7 @@ async fn remove_deletes_own_part_and_recycles_finished_file() {
     let a = Fixture::start("127.0.0.1:0").await;
     let t = engine("g6r", quick());
     // unfinished: .part + sidecar go away, the row too
-    let id = t.engine.add(t.job(&a.url(&format!("/file?size={}&seed=63&rate=4000000", 32 * MIB)))).unwrap();
+    let id = t.engine.add(t.job(&a.url(&format!("/file?size={}&seed=63&trate=4000000", 32 * MIB)))).unwrap();
     let _ = tokio::time::timeout(Duration::from_millis(3000), t.engine.run(&id, Unverified::Ask, None)).await;
     t.engine.stopped(&id).unwrap();
     assert!(t.files().iter().any(|f| f.ends_with(".part")));

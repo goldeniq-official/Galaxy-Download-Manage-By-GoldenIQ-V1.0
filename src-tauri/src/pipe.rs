@@ -239,8 +239,10 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
                 let mut m = lock(&app.handoff_jobs);
                 m.retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(600)); // a dup comes within seconds
 
-                // the same handoff again (the reply was lost, the extension retried): the same answer, no second job
-                if let Some(id) = m.get(&hid).map(|(id, _)| id.clone()).filter(|id| app.engine.job(id).is_ok()) {
+                // the same handoff again (the reply was lost, the extension retried): the same answer, no second job.
+                // Only for the same link: a reused id for another link is refused below, or the browser would drop a
+                // download GDM never took
+                if let Some(id) = m.get(&hid).map(|(id, _)| id.clone()).filter(|id| app.engine.job(id).is_ok_and(|j| j.url == url)) {
                     return json!({"ok": true, "id": id, "started": app.is_running(&id)});
                 }
                 if m.contains_key(&hid) || m.len() >= 1000 || lock(&app.pending).len() >= 200 {
