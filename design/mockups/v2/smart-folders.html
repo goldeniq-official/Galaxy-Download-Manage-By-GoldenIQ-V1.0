@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GDM v2 flow</title>
+<base href="../../">
+<link rel="stylesheet" href="tokens.css">
+<script src="mockups/icons.js"></script>
+<style>
+  :root { --r-win: 12px; --r-box: 10px; --r-ctl: 8px; --r-xs: 4px; }
+  body { padding: 40px; background: #10141f; min-height: 100vh; }
+  .shot { display: inline-block; padding: 36px; margin: 0 24px 24px 0; vertical-align: top;
+    background: linear-gradient(135deg, #1b2a4a 0%, #0f1728 55%, #1a1430 100%); border-radius: 0; }
+  .ico { width: 16px; height: 16px; fill: currentColor; flex: none; }
+  .win { background: var(--shell); border-radius: var(--r-win); box-shadow: var(--shadow-modal); overflow: hidden; color: var(--tx-2); }
+  .tb { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 6px 0 14px; background: var(--sunk); font-size: 12px; color: var(--tx-3); }
+  .tb img { width: 16px; height: 16px; }
+  .tb .sp { flex: 1; }
+  .tb .wb { width: 30px; height: 26px; display: grid; place-items: center; border-radius: var(--r-ctl); color: var(--tx-muted); }
+  .tb .wb .ico { width: 13px; height: 13px; }
+  .pad { padding: 16px 18px 18px; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .col { display: flex; flex-direction: column; gap: 4px; }
+  .tile { width: 44px; height: 44px; border-radius: var(--r-box); display: grid; place-items: center; flex: none; }
+  .tile .ico { width: 24px; height: 24px; }
+  .t-prog { background: rgba(61,155,255,.16); color: #6cb4ff; }
+  .t-zip { background: rgba(245,165,36,.16); color: #f5b84a; }
+  .t-vid { background: rgba(167,139,250,.18); color: #b9a3ff; }
+  .t-doc { background: rgba(56,189,248,.15); color: #5ccbfa; }
+  .t-aud { background: rgba(52,211,153,.15); color: #5fe0ad; }
+  .name { font-size: 15px; font-weight: 600; color: var(--tx-1); }
+  .meta { font-size: 12px; color: var(--tx-muted); }
+  .mono { font-family: var(--f-mono); font-size: 12px; }
+  .live { margin-top: 14px; padding: 9px 12px; border-radius: var(--r-box); background: var(--row); font-size: 12px; color: var(--tx-3); }
+  .live b { color: var(--tx-1); font-weight: 600; }
+  .bar { height: 4px; border-radius: var(--r-xs); background: var(--track); overflow: hidden; margin-top: 7px; }
+  .bar > i { display: block; height: 100%; background: var(--accent); border-radius: var(--r-xs); }
+  .bar.done > i { background: var(--done); }
+  .bar.paused > i { background: var(--warn); }
+  .field { margin-top: 12px; }
+  .lab { font-size: 11px; color: var(--tx-muted); margin-bottom: 5px; font-weight: 500; }
+  .in { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 6px 0 12px; border-radius: var(--r-ctl); background: var(--field); color: var(--tx-1); font-size: 13px; }
+  .in .grow { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: var(--r-ctl); background: var(--chip); font-size: 12px; color: var(--tx-2); }
+  .btn { white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 16px; border-radius: var(--r-ctl); background: var(--chip); color: var(--tx-1); font-size: 13px; font-weight: 600; }
+  .btn.ghost { background: transparent; color: var(--tx-3); }
+  .btn.pri { background: var(--accent-grad); color: #fff; }
+  .btn.ok { background: var(--ok-grad); color: #0b1400; }
+  .btn.sm { height: 28px; padding: 0 10px; font-size: 12px; }
+  .acts { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+  .acts .sp { flex: 1; }
+  .more { margin-top: 12px; font-size: 12px; color: var(--tx-muted); display: flex; align-items: center; gap: 6px; }
+  .chk { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--tx-3); }
+  .chk i { width: 16px; height: 16px; border-radius: var(--r-xs); background: var(--chip); display: grid; place-items: center; }
+  .chk i.on { background: var(--accent-grad); }
+  .chk i.on .ico { width: 11px; height: 11px; color: #fff; }
+  .kbd { font-family: var(--f-mono); font-size: 10px; color: var(--tx-muted); background: var(--chip); padding: 1px 5px; border-radius: var(--r-xs); margin-left: 4px; }
+  .big { font-size: 30px; font-weight: 700; color: var(--tx-1); line-height: 1; }
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; margin-top: 14px; font-size: 12px; }
+  .stats div { display: flex; justify-content: space-between; color: var(--tx-muted); }
+  .stats b { color: var(--tx-1); font-weight: 500; font-family: var(--f-mono); }
+  .segs { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; margin-top: 10px; }
+  .segs i { height: 6px; border-radius: var(--r-xs); background: var(--seg-idle); position: relative; overflow: hidden; }
+  .segs i::after { content: ""; position: absolute; inset: 0; width: var(--p); background: var(--accent); border-radius: var(--r-xs); }
+  .safe { display: flex; flex-direction: column; gap: 7px; margin-top: 14px; padding: 12px; border-radius: var(--r-box); background: var(--row); font-size: 12px; color: var(--tx-3); }
+  .safe .row .ico { color: var(--done); }
+  /* main window */
+  .main { width: 1120px; }
+  .mbody { display: grid; grid-template-columns: 196px 1fr; height: 600px; }
+  .side { background: var(--sunk); padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+  .side .h { font-size: 11px; color: var(--tx-muted); padding: 12px 10px 4px; }
+  .nav { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--tx-3); }
+  .nav .n { margin-left: auto; font-size: 11px; color: var(--tx-muted); font-family: var(--f-mono); }
+  .nav.sel { background: var(--accent-wash); color: var(--tx-1); }
+  .nav.sub { padding-left: 30px; height: 28px; font-size: 12px; }
+  .tool { display: flex; align-items: center; gap: 6px; padding: 10px 12px; }
+  .tool .sep { width: 1px; height: 22px; background: var(--chip); margin: 0 4px; }
+  .search { display: flex; align-items: center; gap: 8px; height: 34px; width: 240px; padding: 0 12px; border-radius: var(--r-ctl); background: var(--field); color: var(--tx-ph); font-size: 12px; margin-left: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { white-space: nowrap; text-align: left; font-weight: 500; font-size: 11px; color: var(--tx-muted); padding: 6px 10px; }
+  td { padding: 0 10px; height: 34px; color: var(--tx-2); white-space: nowrap; }
+  tr.r td:first-child { border-radius: var(--r-ctl) 0 0 var(--r-ctl); } tr.r td:last-child { border-radius: 0 var(--r-ctl) var(--r-ctl) 0; }
+  tr.sel td { background: var(--accent-wash); color: var(--tx-1); }
+  td .fi { display: inline-flex; vertical-align: middle; width: 22px; height: 22px; border-radius: var(--r-xs); align-items: center; justify-content: center; margin-right: 8px; }
+  td .fi .ico { width: 14px; height: 14px; }
+  .pc { display: flex; align-items: center; gap: 8px; width: 150px; }
+  .pc .bar { flex: 1; margin: 0; }
+  .pc span { width: 34px; text-align: right; font-family: var(--f-mono); font-size: 11px; }
+  .st-done { color: var(--done); } .st-pause { color: var(--warn); } .st-err { color: var(--err); } .st-q { color: var(--tx-muted); }
+  .num { font-family: var(--f-mono); font-size: 11.5px; color: var(--tx-3); }
+  .status { display: flex; align-items: center; gap: 14px; height: 32px; padding: 0 14px; font-size: 12px; color: var(--tx-muted); background: var(--sunk); }
+  .status b { color: var(--tx-1); font-weight: 500; font-family: var(--f-mono); }
+  /* tray */
+  .menu { width: 260px; padding: 4px; border-radius: var(--r-win); background: var(--shell); box-shadow: var(--shadow-modal); font-size: 13px; }
+  .mi { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--tx-2); }
+  .mi .k { margin-left: auto; font-size: 11px; color: var(--tx-muted); }
+  .mi.hot { background: var(--chip-hover); color: var(--tx-1); }
+  .msep { height: 1px; background: var(--chip); margin: 5px 8px; }
+  .mhead { padding: 8px 10px 6px; font-size: 12px; color: var(--tx-muted); }
+  .cap { font-size: 12px; color: #8ea2c8; margin: 0 0 10px; font-weight: 500; }
+  html:lang(km) .cap { font-family: var(--f-khmer); }
+</style>
+<style>
+.sfcard{background:var(--row);border-radius:var(--r-box);padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.sfcard.dim{opacity:.85}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.ext{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 6px 0 10px;border-radius:var(--r-ctl);background:var(--chip);font-family:var(--f-mono);font-size:12px;color:var(--tx-1)}
+.ext i{font-style:normal;color:var(--tx-muted);width:16px;text-align:center}
+.ext.site{background:rgba(61,155,255,.16)}
+.ext.more{padding:0 10px;color:var(--tx-muted);font-family:var(--f-khmer)}
+.addext{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:var(--r-ctl);background:transparent;color:var(--accent);font-size:12px}
+.addin{display:inline-flex;align-items:center;gap:10px;height:26px;padding:0 10px;border-radius:var(--r-ctl);background:var(--field-focus)}
+.note{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--tx-3)}
+.note b{color:var(--accent);font-weight:600}
+.wb2{width:24px;height:24px;display:inline-grid;place-items:center;border-radius:var(--r-ctl);color:var(--tx-muted)}
+.wb2 .ico{width:14px;height:14px}
+.seg{display:inline-flex;background:var(--chip);border-radius:var(--r-ctl);padding:2px;font-size:12px}
+.seg span{padding:4px 10px;border-radius:6px;color:var(--tx-3)}
+.seg span.on{background:var(--accent-grad);color:#fff}
+.win.main{width:1120px}
+</style>
+</head>
+<body>
+<div class="shot" id="sf" lang="km">
+  <div class="cap">ថតឆ្លាត (Smart Folders): ឯកសារចូលថតត្រឹមត្រូវដោយខ្លួនឯង</div>
+  <div class="win main">
+    <div class="tb"><img src="../logo/gdm-icon-256.png"><span>Galaxy Download Manager</span><span class="sp"></span><span class="wb" data-i="minus"></span><span class="wb" data-i="square"></span><span class="wb" data-i="x"></span></div>
+    <div class="mbody">
+      <div class="side">
+        <div class="nav"><span data-i="list-bullets"></span>ការទាញយកទាំងអស់<span class="n">9</span></div>
+        <div class="nav sub"><span data-i="download-simple"></span>មិនទាន់ចប់<span class="n">4</span></div>
+        <div class="nav sub"><span data-i="check-circle"></span>បានចប់<span class="n">5</span></div>
+        <div class="h" style="display:flex;align-items:center">ថតឆ្លាត<span style="flex:1"></span><span class="wb2" data-i="gear-six"></span><span class="wb2" data-i="plus"></span></div>
+        <div class="nav sel"><span data-i="folder"></span>គ្រប់គ្រងថតឆ្លាត</div>
+        <div class="nav"><span data-i="app-window"></span>កម្មវិធី<span class="n">2</span></div>
+        <div class="nav"><span data-i="file-zip"></span>ឯកសារបង្ហាប់<span class="n">2</span></div>
+        <div class="nav"><span data-i="file-video"></span>វីដេអូ<span class="n">2</span></div>
+        <div class="nav"><span data-i="file-audio"></span>តន្ត្រី<span class="n">1</span></div>
+        <div class="nav"><span data-i="file-doc"></span>ឯកសារ<span class="n">2</span></div>
+        <div class="nav"><span data-i="hash"></span>មេរៀន YouTube<span class="n">3</span></div>
+        <div style="flex:1"></div>
+        <div class="nav"><span data-i="gear-six"></span>ការកំណត់</div>
+      </div>
+      <div style="display:flex;flex-direction:column;min-width:0;padding:16px 18px;gap:12px;overflow:hidden">
+        <div class="row"><div class="col" style="flex:1"><div class="name" style="font-size:18px">ថតឆ្លាត</div><div class="meta">ឯកសារនីមួយៗចូលថតរបស់វាដោយខ្លួនឯង តាមប្រភេទឯកសារ ឬតាមគេហទំព័រ។</div></div><span class="btn pri"><span data-i="plus"></span>ថតឆ្លាតថ្មី</span></div>
+        <div class="sfcard">
+          <div class="row"><div class="tile t-vid" style="width:36px;height:36px" data-i="file-video"></div><div class="col" style="flex:1"><div class="name">វីដេអូ</div><div class="meta mono">C:\Users\you\Downloads\Video</div></div><span class="btn sm"><span data-i="folder-open"></span>ប្ដូរថត</span><span class="btn sm ghost">⋯</span></div>
+          <div class="chips"><span class="ext">mp4<i>×</i></span><span class="ext">mkv<i>×</i></span><span class="ext">webm<i>×</i></span><span class="ext">avi<i>×</i></span><span class="ext">mov<i>×</i></span><span class="ext">flv<i>×</i></span><span class="ext">ts<i>×</i></span><span class="ext more">+ 21 ទៀត</span><span class="addext"><span data-i="plus"></span>បន្ថែមប្រភេទ</span></div>
+        </div>
+        <div class="sfcard">
+          <div class="row"><div class="tile t-prog" style="width:36px;height:36px" data-i="app-window"></div><div class="col" style="flex:1"><div class="name">កម្មវិធី</div><div class="meta mono">D:\Software</div></div><span class="btn sm"><span data-i="folder-open"></span>ប្ដូរថត</span><span class="btn sm ghost">⋯</span></div>
+          <div class="chips"><span class="ext">exe<i>×</i></span><span class="ext">msi<i>×</i></span><span class="ext">apk<i>×</i></span><span class="ext">iso<i>×</i></span><span class="ext">dmg<i>×</i></span><span class="addin"><span class="mono">.xapk</span><span class="meta">Enter ដើម្បីបន្ថែម</span></span></div>
+          <div class="note"><span data-i="info"></span>.iso ត្រូវបានផ្លាស់ពី "ឯកសារបង្ហាប់" មកទីនេះ។ <b>មិនធ្វើវិញ</b></div>
+        </div>
+        <div class="sfcard">
+          <div class="row"><div class="tile t-doc" style="width:36px;height:36px" data-i="hash"></div><div class="col" style="flex:1"><div class="name">មេរៀន YouTube</div><div class="meta mono">C:\Users\you\Downloads\មេរៀន</div></div><span class="btn sm"><span data-i="folder-open"></span>ប្ដូរថត</span><span class="btn sm ghost">⋯</span></div>
+          <div class="chips"><span class="ext site">youtube.com<i>×</i></span><span class="ext">srt<i>×</i></span><span class="addext"><span data-i="plus"></span>បន្ថែមប្រភេទ ឬគេហទំព័រ</span></div>
+        </div>
+        <div class="sfcard dim">
+          <div class="row"><div class="tile" style="width:36px;height:36px;background:var(--chip)" data-i="folder"></div><div class="col" style="flex:1"><div class="name">ផ្សេងៗ</div><div class="meta">ឯកសារដែលមិនស្ថិតក្នុងថតឆ្លាតណាមួយ · C:\Users\you\Downloads</div></div><span class="btn sm"><span data-i="folder-open"></span>ប្ដូរថត</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="shot" id="sfa" lang="km">
+  <div class="cap">ពេលចុចទាញយក: ថតឆ្លាតរើសខ្លួនឯង · ប្ដូរបាន · ឬជ្រើសថតខ្លួនឯង</div>
+  <div class="win" style="width:520px">
+    <div class="tb"><img src="../logo/gdm-icon-256.png"><span>ទាញយកឯកសារ</span><span class="sp"></span><span class="wb" data-i="minus"></span><span class="wb" data-i="x"></span></div>
+    <div class="pad">
+      <div class="row"><div class="tile t-vid" data-i="file-video"></div><div class="col" style="min-width:0;flex:1"><div class="name">lecture-week-08-1080p.mkv</div><div class="meta">860 MB · cdn.example.edu · HTTPS</div></div></div>
+      <div class="live"><div class="row"><span style="color:var(--accent)" data-i="lightning"></span><span>កំពុងទាញយករួចហើយ ខណៈអ្នកជ្រើសរើស · <b>42 MB</b> · <b>8.1 MB/s</b></span></div><div class="bar"><i style="width:5%"></i></div></div>
+      <div class="field">
+        <div class="row" style="justify-content:space-between"><div class="lab" style="margin:0">រក្សាទុកក្នុង</div><div class="seg"><span class="on">ថតឆ្លាត</span><span>ជ្រើសថតខ្លួនឯង</span></div></div>
+        <div class="in" style="margin-top:6px"><span style="color:#5fe0ad" data-i="file-audio"></span><span class="grow"><b style="font-weight:600">តន្ត្រី</b> <span class="meta mono">C:\Users\you\Downloads\Music</span></span><span class="btn sm">ប្ដូរ<span data-i="caret-down"></span></span></div>
+        <div class="meta" style="margin-top:6px">GDM ជ្រើស "វីដេអូ" ដោយខ្លួនឯង ព្រោះ .mkv ជាវីដេអូ។ អ្នកប្ដូរទៅ "តន្ត្រី"។</div>
+        <div class="chk" style="margin-top:8px"><i></i>ដាក់ឯកសារ .mkv ក្នុង "តន្ត្រី" ជានិច្ច</div>
+      </div>
+      <div class="more"><span data-i="caret-down"></span>បន្ថែម៖ តំណ ប្ដូរឈ្មោះ ជួរ ការតភ្ជាប់ កំណត់ចំណាំ</div>
+      <div class="acts"><span class="sp"></span><span class="btn ghost">បោះបង់</span><span class="btn">ពេលក្រោយ</span><span class="btn pri">ទាញយក</span></div>
+    </div>
+  </div>
+</div>
+<script>
+const ic = n => `<svg class="ico" viewBox="0 0 256 256" aria-hidden="true">${PH[n]}</svg>`;
+document.querySelectorAll('[data-i]').forEach(e => e.insertAdjacentHTML('afterbegin', ic(e.dataset.i)));
+document.querySelectorAll('[data-i2]').forEach(e => e.insertAdjacentHTML('afterbegin', ic(e.dataset.i2)));
+</script>
+</body>
+</html>

@@ -74,3 +74,30 @@ The popup uses the existing 500 ms `tick` poll and `snapshot` (same as main). No
 | F (engine file support) | `crates/gdm-core/**` except `store.rs`, `crates/gdm-media/**` |
 
 A change outside your area: write it in your report instead of making it.
+
+## 5. Smart Folders (owner request 2026-12-11, name chosen by the lead: "Smart Folders" / "ថតឆ្លាត")
+
+Owner: a place, very easy to find, to see and edit every file-type rule (exe → Programs ...): add a type to a
+folder, remove a type so it belongs to no folder, change a folder's location away from Downloads, create new
+folders with their own types, full control. When a download is caught, the folder choice splits into "Smart
+folder" (default, picked automatically) and "Choose folder". Mockups: design/mockups/v2/smart-folders*.png.
+
+- It is the existing `categories` model, renamed in the UI (no second system). `general` stays first and
+  is shown as "Other / ផ្សេងៗ" (files no smart folder takes); it cannot be deleted; types cannot be added
+  to it (it takes whatever is not in another folder).
+- Sidebar: section "Smart Folders" with a manage (gear) and a new (+) button; entry "Manage smart folders"
+  opens the manager view in the main window's content area (not Settings). Settings › Downloads keeps one
+  link to it instead of the old table.
+- Manager: one card per folder: icon, name (rename inline), folder path + Change folder (native picker,
+  category_pick_dir) + Reset to default (clear), file types as chips with × (remove → the type now goes
+  to Other), "+ Add type" input (accepts "mkv", ".mkv", "mkv, mp4"), site rules as chips in the same row,
+  ⋯ menu: Rename, Delete (custom folders only; its types go to Other). A type lives in ONE folder: adding it
+  to another moves it and shows "moved from X · Undo". "New smart folder": name, icon from a fixed set,
+  folder (default Downloads\<name>), types.
+- Capture window A: segmented "Smart folder | Choose folder". Smart folder: the auto-picked folder with a
+  dropdown of all smart folders; when the user picks a different one, a checkbox (off by default) "Always
+  put .<ext> files in <folder>" which, if ticked at Download, moves that type to that folder. Choose folder:
+  the existing per-job picker.
+- Backend validation (settings merge): ids unique and [a-z0-9-]{1,32}; general first and present; at most
+  64 folders; names 1..40 chars; an extension in at most one folder (first wins on save); sub sanitized as
+  today; dir only via the native picker (as today). New custom folders get sub = sanitized name.
