@@ -830,6 +830,29 @@ impl App {
         r
     }
 
+    fn fill_cat_batches(&self, cats: &[Category], left: &mut usize, changed: &mut bool, bulk: bool) -> Result<(), String> {
+        while *left > 0 {
+            let todo = lock(&self.engine.store).uncategorized((*left).min(500))?;
+            if todo.is_empty() {
+                break;
+            }
+            *left = left.saturating_sub(todo.len());
+            let v: Vec<_> = todo
+                .into_iter()
+                .map(|(rowid, name, url)| {
+                    let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(String::from));
+                    (rowid, ext_of(&name), host, pick_category(cats, &name, Some(&url)).id.clone())
+                })
+                .collect();
+            lock(&self.engine.store).set_cats(&v)?;
+            *changed = true;
+            if bulk {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(())
+    }
+
     fn fill_cats_now(&self, max: usize) -> Result<bool, String> {
         let cats = lock(&self.settings).categories.clone();
         let mut changed = false;
@@ -839,29 +862,12 @@ impl App {
         if bulk {
             lock(&self.engine.store).cat_indexes(false)?;
         }
-        while left > 0 {
-            // small batches with a pause: the engine (checkpoints, states) gets the database between them
-            let todo = lock(&self.engine.store).uncategorized(left.min(500))?;
-            if todo.is_empty() {
-                break;
-            }
-            left = left.saturating_sub(todo.len());
-            let v: Vec<_> = todo
-                .into_iter()
-                .map(|(rowid, name, url)| {
-                    let host = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(String::from));
-                    (rowid, ext_of(&name), host, pick_category(&cats, &name, Some(&url)).id.clone())
-                })
-                .collect();
-            lock(&self.engine.store).set_cats(&v)?;
-            changed = true;
-            if bulk {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
+        let filled = self.fill_cat_batches(&cats, &mut left, &mut changed, bulk);
+        // the sort indexes come back even when a batch failed, or every later list stays slow
         if max > 50_000 {
             lock(&self.engine.store).cat_indexes(true)?;
         }
+        filled?;
         if *lock(&self.cats_applied) != Some(cats.clone()) {
             let kinds = lock(&self.engine.store).kinds()?;
             let v: Vec<_> = kinds

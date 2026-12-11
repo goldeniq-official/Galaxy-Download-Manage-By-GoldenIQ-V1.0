@@ -132,8 +132,8 @@ struct Page {
 /// main thread, on the read-only connection
 #[tauri::command]
 async fn list_page(app: A<'_>, lq: ListQ, offset: usize, limit: usize, count: bool) -> R<Page> {
-    let rev = app.rev.load(std::sync::atomic::Ordering::Relaxed);
     let _ = app.fill_cats(2000); // new rows get their smart folder before the view filters by it
+    let rev = app.rev.load(std::sync::atomic::Ordering::Relaxed); // after the fill: never older than the rows
     let rows = app.with_ui(|s| s.page(&lq, offset, limit.min(1000)))?;
     let total = if count { Some(app.count(&lq)?) } else { None };
     Ok(Page { rev, total, rows: app.view_rows(rows) })
