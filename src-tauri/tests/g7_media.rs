@@ -185,7 +185,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let pending = lock(&a.media).remove(&probe.token).unwrap();
     let c = pending.choices[0].clone();
     let name = a.media_job(&pending, &c).await.unwrap();
-    let rows = a.rows(None).unwrap();
+    let rows = a.view_rows(lock(&a.engine.store).list(None, 100).unwrap());
     let r = rows.iter().find(|r| r.row.name == name).unwrap();
     assert!(r.row.state == "complete" || r.row.state == "unprotected");
     eprintln!("HLS result: {name} ({} bytes)", r.row.size.unwrap_or(0));

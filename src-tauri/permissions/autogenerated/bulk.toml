@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bulk"
+description = "Enables the bulk command without any pre-configured scope."
+commands.allow = ["bulk"]
+
+[[permission]]
+identifier = "deny-bulk"
+description = "Denies the bulk command without any pre-configured scope."
+commands.deny = ["bulk"]

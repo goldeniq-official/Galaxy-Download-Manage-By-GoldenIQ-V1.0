@@ -117,7 +117,9 @@ test("a download can be removed from its right-click menu, and all completed one
   await page.locator(".menu .mi", { hasText: /^Delete$/ }).click();
   await expect.poll(async () => (await calls(page, "job_remove")).length).toBe(1);
   await tasks(page, 5);
-  await expect.poll(async () => (await calls(page, "job_remove")).length).toBeGreaterThan(1);
+  // Delete completed: one query selection of the Finished view, batched in SQL (docs/v2/scale.md)
+  await expect.poll(async () => (await calls(page, "bulk")).length).toBe(1);
+  expect((await calls(page, "bulk"))[0]).toMatchObject({ action: "remove", sel: { k: "all", lq: { view: "done", q: null }, except: [] } });
   expect(done).toBeGreaterThan(0);
 });
 
@@ -621,13 +623,17 @@ test("v2 list: Ctrl+click, Shift+click and Ctrl+A select; Delete and the toolbar
   await rows.nth(5).click({ modifiers: ["Shift"] });
   await expect(page.locator(".row.is-selected")).toHaveCount(4);
   await page.locator(".top .tb", { hasText: "Delete" }).click();
-  await expect.poll(async () => (await calls(page, "job_remove")).length).toBe(4);
+  // several rows: one bulk call (it asks once before throwing away downloaded parts)
+  await expect.poll(async () => (await calls(page, "bulk")).length).toBe(1);
+  expect((await calls(page, "bulk"))[0]).toMatchObject({ action: "remove", sel: { k: "ids" } });
+  expect(((await calls(page, "bulk"))[0].sel as { ids: string[] }).ids).toHaveLength(4);
   await rows.nth(0).click();
   await page.keyboard.press("Control+a");
   const n = await rows.count();
   await expect(page.locator(".row.is-selected")).toHaveCount(n);
   await page.keyboard.press("Delete");
-  await expect.poll(async () => (await calls(page, "job_remove")).length).toBe(4 + n);
+  await expect.poll(async () => (await calls(page, "bulk")).length).toBe(2);
+  expect((await calls(page, "bulk"))[1]).toMatchObject({ action: "remove", sel: { k: "all", except: [] } });
 });
 
 test("v2 list: double-click opens a finished file, any other download opens its window", async ({ page }) => {

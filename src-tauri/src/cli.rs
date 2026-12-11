@@ -193,10 +193,10 @@ pub async fn serve(
 ) -> Value {
     match cmd {
         "list" => {
-            let rows = app.rows(None).unwrap_or_default();
+            let rows = lock(&app.engine.store).list(None, 20_000).unwrap_or_default();
             let v: Vec<Value> = rows
                 .iter()
-                .map(|r| json!({"id": r.row.id, "name": r.row.name, "state": r.row.state, "size": r.row.size, "done": r.row.done, "url": gdm_core::finalize::clean_url(&r.row.url)}))
+                .map(|r| json!({"id": r.id, "name": r.name, "state": r.state, "size": r.size, "done": r.done, "url": gdm_core::finalize::clean_url(&r.url)}))
                 .collect();
             json!({"ok": true, "jobs": v})
         }

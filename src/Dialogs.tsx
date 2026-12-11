@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { api, errText, type Batch, type BatchPreview, type Candidate, type ImportPreview, type Probe, type Queue } from "./api";
-import { useStore } from "./store";
+import { useRow, useStore } from "./store";
 import { bytes } from "./status";
 import { ErrLine, Icon, Modal } from "./ui";
 import { GrabberDialog } from "./Grabber";
@@ -233,7 +233,7 @@ function ImportDialog({ pv }: { pv: ImportPreview }) {
 
 function RefreshDialog({ id }: { id: string }) {
   const { t } = useTranslation();
-  const job = useStore((s) => s.jobs.find((j) => j.id === id));
+  const job = useRow(id) ?? undefined;
   const [c, setC] = useState<Candidate | null>(null);
   const [paste, setPaste] = useState("");
   const [err, setErr] = useState("");
@@ -341,7 +341,7 @@ function RefreshDialog({ id }: { id: string }) {
 /** Properties: a new address for a stopped download (P1 #26); the validator is checked on the next run */
 function UrlDialog({ id }: { id: string }) {
   const { t } = useTranslation();
-  const job = useStore((s) => s.jobs.find((j) => j.id === id));
+  const job = useRow(id) ?? undefined;
   const [url, setUrl] = useState(job?.url ?? "");
   const [err, setErr] = useState("");
   const go = async () => {

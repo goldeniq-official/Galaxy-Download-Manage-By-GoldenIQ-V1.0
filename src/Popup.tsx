@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { api, errText, inTauri, type Detail, type Row } from "./api";
-import { useStore } from "./store";
+import { useRow, useStore } from "./store";
 import { bytes, dur, eta, host, isActive, isDone, speed, view } from "./status";
 import { catIcon, catTone, ftClass, ftIcon, Icon, Menu, Tabs, TitleBar, type MenuGroup } from "./ui";
 import { catName, readable } from "./App";
@@ -65,13 +65,13 @@ export default function Popup() {
     };
   }, []);
   const ticked = useStore((s) => !!s.tick);
-  const row = useStore((s) => s.jobs.find((j) => j.id === id) ?? s.tick?.pending.find((j) => j.id === id));
+  const row = useRow(id);
   const pending = useStore((s) => !!id && !!s.tick?.pending.some((p) => p.id === id));
   const pct = useStore((s) => {
     const l = id ? s.live[id] : undefined;
     return l && l.total ? Math.floor((l.done / l.total) * 100) : null;
   });
-  const k = id === undefined || !ticked ? "" : !row ? "gone" : pending ? "a" : isDone(row) ? "c" : "b";
+  const k = id === undefined || !ticked || (id && row === undefined) ? "" : !row ? "gone" : pending ? "a" : isDone(row) ? "c" : "b";
   useFit(k);
   if (!k) return <div id="pop" className="pop" />;
   const close = () => void api.popupClose();

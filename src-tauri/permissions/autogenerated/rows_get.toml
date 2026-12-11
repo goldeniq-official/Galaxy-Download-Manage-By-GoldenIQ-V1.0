@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rows-get"
+description = "Enables the rows_get command without any pre-configured scope."
+commands.allow = ["rows_get"]
+
+[[permission]]
+identifier = "deny-rows-get"
+description = "Denies the rows_get command without any pre-configured scope."
+commands.deny = ["rows_get"]

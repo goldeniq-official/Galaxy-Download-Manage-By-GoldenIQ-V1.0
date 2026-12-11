@@ -158,6 +158,7 @@
   "banner": {
     "restored": "The list was restored from backup {{name}} · downloads found on disk were recovered",
     "readonly": "This list comes from a newer GDM · opened read-only",
+    "damaged": "The download list failed its check · restart GDM to restore the last good backup",
     "pipe": "Browsers cannot reach GDM: another program took GDM's pipe name",
     "updReady": "Update {{v}} is ready · installs when GDM is idle",
     "updSecurity": "Includes security fixes",

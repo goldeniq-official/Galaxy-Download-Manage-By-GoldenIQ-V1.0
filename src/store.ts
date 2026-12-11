@@ -1,23 +1,36 @@
 // SPDX-License-Identifier: RPL-1.5
-// App state (Zustand). One poll every 500 ms (`tick`: live progress, Info queue, toasts, update state);
-// the full list is fetched again only when its revision changes or the search text changes.
+// App state (Zustand). One poll every 500 ms (`tick`: live progress, Info queue, toasts, update state).
+// The list is never held whole (docs/v2/scale.md): pages of PAGE rows around what is on screen, fetched again when
+// the list's revision changes; the sidebar numbers come from one SQL GROUP BY. Rows outside the list (a download
+// window's own job, a dialog's job, a queue's file names) are kept in `rowsById`.
+import { useEffect } from "react";
 import { create } from "zustand";
-import { api, type ImportPreview, type Live, type QueueView, type Row, type Settings, type Tick, type Toast } from "./api";
+import { api, type Counts, type ImportPreview, type ListQ, type Live, type QueueView, type Row, type Sel, type Settings, type Tick, type Toast } from "./api";
 import i18n from "./i18n";
 
 export type Nav = "all" | "unfinished" | "done" | "smart" | `cat:${string}` | `q:${string}`;
 /** the one G7 dialog open at a time */
 export type Dlg = { k: "batch" } | { k: "video"; url?: string } | { k: "import"; pv: ImportPreview } | { k: "refresh"; id: string } | { k: "url"; id: string } | { k: "grab" };
 
+export const PAGE = 200;
+/** the list on screen: pages by number, each with the list generation it was fetched at */
+export interface List { key: string; gen: number; total: number; pages: Record<number, { gen: number; rows: Row[] }> }
+
 interface S {
   settings: Settings | null;
-  jobs: Row[];
+  list: List;
+  /** first and last row index on screen */
+  view: [number, number];
+  counts: Counts | null;
+  rowsById: Record<string, Row>;
   live: Record<string, Live>;
   rev: number;
   q: string;
   nav: Nav;
-  /** selected rows (Ctrl/Shift+click, Ctrl+A); cur = the row with keyboard focus and the Shift+click anchor */
+  /** selected rows (Ctrl/Shift+click); with `selAll` (Ctrl+A) every row of the list is selected and `sel` holds the
+   *  ones Ctrl+clicked off. cur = the row with keyboard focus and the Shift+click anchor */
   sel: Set<string>;
+  selAll: boolean;
   cur: string | null;
   /** a row to scroll into view once (tick nav "job:<id>") */
   reveal: string | null;
@@ -37,9 +50,15 @@ interface S {
   setQ: (q: string) => void;
   setNav: (n: Nav) => void;
   setSel: (ids: string[], cur?: string | null) => void;
+  setView: (a: number, b: number) => void;
+  /** fetch the missing or out-of-date pages around the view */
+  fill: () => Promise<void>;
+  /** rows by id into rowsById (a download window's job, a dialog's job, queue file names) */
+  want: (ids: string[]) => Promise<void>;
   setAdding: (b: boolean) => void;
   dismiss: (n: number) => void;
   saveSettings: (p: Partial<Settings>) => Promise<void>;
+  /** the list changed (rev): pages, numbers and rowsById are fetched again */
   refresh: () => Promise<void>;
   refreshQueues: () => Promise<void>;
   setDlg: (d: Dlg | null) => void;
@@ -49,15 +68,20 @@ interface S {
 }
 
 let lastToast = 0;
+let qTimer: ReturnType<typeof setTimeout> | undefined;
 
 export const useStore = create<S>((set, get) => ({
   settings: null,
-  jobs: [],
+  list: { key: "", gen: 0, total: -1, pages: {} },
+  view: [0, 50],
+  counts: null,
+  rowsById: {},
   live: {},
   rev: -1,
   q: "",
   nav: "all",
   sel: new Set(),
+  selAll: false,
   cur: null,
   reveal: null,
   toasts: [],
@@ -72,10 +96,67 @@ export const useStore = create<S>((set, get) => ({
   sfNew: false,
   setQ: (q) => {
     set({ q });
-    void get().refresh();
+    // typing: one search when the keys stop (a common word on a million rows takes a few hundred ms)
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => void get().fill(), 150);
   },
-  setNav: (nav) => set({ nav }),
-  setSel: (ids, cur) => set({ sel: new Set(ids), cur: cur === undefined ? (ids[ids.length - 1] ?? null) : cur }),
+  setNav: (nav) => {
+    set({ nav });
+    void get().fill();
+  },
+  setSel: (ids, cur) => set({ sel: new Set(ids), selAll: false, cur: cur === undefined ? (ids[ids.length - 1] ?? null) : cur }),
+  setView: (a, b) => {
+    const [x, y] = get().view;
+    if (x === a && y === b) return;
+    set({ view: [a, b] });
+    void get().fill();
+  },
+  fill: async () => {
+    const st = get();
+    if (!st.settings) return;
+    const lq = listQ(st);
+    const key = JSON.stringify(lq);
+    let list = st.list;
+    // another view, search or sort: start again (a query selection belongs to the view it was made in)
+    if (list.key !== key) {
+      list = { key, gen: list.gen, total: -1, pages: {} };
+      set({ list, ...(st.selAll ? { selAll: false, sel: new Set<string>() } : {}) });
+    }
+    const [a, b] = st.view;
+    const first = Math.max(0, Math.floor((a - PAGE / 2) / PAGE));
+    const last = Math.floor((b + PAGE / 2) / PAGE);
+    const need = [];
+    for (let p = first; p <= last; p++) if ((list.pages[p]?.gen ?? -1) < list.gen && !inflight.has(`${key}#${list.gen}#${p}`)) need.push(p);
+    if (list.total < 0 && !need.includes(first)) need.unshift(first);
+    await Promise.all(
+      need.map(async (p, i) => {
+        const tag = `${key}#${list.gen}#${p}`;
+        inflight.add(tag);
+        try {
+          const r = await api.listPage(lq, p * PAGE, PAGE, i === 0 && (list.total < 0 || (list.pages[p]?.gen ?? -1) < list.gen));
+          const cur = get().list;
+          if (cur.key !== key || cur.gen !== list.gen) return;
+          const pages = { ...cur.pages, [p]: { gen: list.gen, rows: r.rows } };
+          // only the pages near the view stay in memory
+          for (const k of Object.keys(pages).map(Number)) if (k < first - 4 || k > last + 4) delete pages[k];
+          set({ list: { ...cur, pages, total: r.total ?? cur.total } });
+        } finally {
+          inflight.delete(tag);
+        }
+      }),
+    );
+  },
+  want: async (ids) => {
+    const miss = ids.filter((id) => id && !(id in get().rowsById)).slice(0, 1000);
+    if (!miss.length) return;
+    const got = await api.rowsGet(miss);
+    const rowsById = { ...get().rowsById };
+    for (const id of miss) delete rowsById[id];
+    for (const r of got) rowsById[r.id] = r;
+    // a gone id is remembered as gone (no row), so it is not asked for again every render
+    for (const id of miss) if (!rowsById[id]) rowsById[id] = null as unknown as Row;
+    set({ rowsById });
+  },
   setAdding: (adding) => set({ adding }),
   dismiss: (n) => set({ toasts: get().toasts.filter((t) => t.n !== n) }),
   saveSettings: async (p) => {
@@ -84,8 +165,14 @@ export const useStore = create<S>((set, get) => ({
     applyLook(s);
   },
   refresh: async () => {
-    const r = await api.snapshot(get().q || null);
-    set({ jobs: r.jobs, rev: r.rev });
+    const st = get();
+    set({ list: { ...st.list, gen: st.list.gen + 1 } });
+    const known = Object.keys(st.rowsById);
+    if (known.length) {
+      set({ rowsById: {} });
+      await get().want(known);
+    }
+    await get().fill();
   },
   refreshQueues: async () => set({ queues: await api.queueList() }),
   setDlg: (dlg) => set({ dlg }),
@@ -108,9 +195,11 @@ export async function boot() {
     const cur = useStore.getState().settings;
     if (cur) applyLook(cur);
   });
-  await useStore.getState().refresh();
-  await useStore.getState().refreshQueues();
+  const main = new URLSearchParams(location.search).get("w") !== "dl";
+  if (main) await useStore.getState().refreshQueues();
   let n = 0;
+  let countsAt = 0;
+  let countsRev = -1;
   const loop = async () => {
     try {
       const t = await api.tick(lastToast);
@@ -131,16 +220,25 @@ export async function boot() {
       else if (t.nav === "settings") set({ settingsOpen: true });
       else if (t.nav?.startsWith("job:")) {
         const id = t.nav.slice(4);
-        set({ nav: "all", q: "", sel: new Set([id]), cur: id, reveal: id });
+        set({ nav: "all", q: "", sel: new Set([id]), selAll: false, cur: id, reveal: id });
+        void useStore.getState().fill();
       }
       set({ tick: t, live, ...(fresh.length ? { toasts: [...st.toasts.filter((x) => !ids.has(x.id)), ...fresh].slice(-4) } : {}) });
       if (t.rev !== st.rev) {
-        await st.refresh();
+        set({ rev: t.rev });
+        if (st.rev !== -1) await st.refresh();
         // settings changed outside this window (tray speed limit) bump rev too
         set({ settings: await api.settingsGet() });
       }
+      // the sidebar numbers: one GROUP BY, at most once a second
+      if (main && t.rev !== countsRev && Date.now() - countsAt > 1000) {
+        countsAt = Date.now();
+        countsRev = t.rev;
+        set({ counts: await api.listCounts() });
+      }
       // queue membership changes bump rev; running/stopped and countdowns do not: every 2 s is enough
-      if (t.rev !== st.rev || t.toasts.length || ++n % 4 === 0) await st.refreshQueues();
+      if (main && (t.rev !== st.rev || t.toasts.length || n % 4 === 0)) await st.refreshQueues();
+      n++;
     } catch {
       /* backend restarting: try again next tick */
     }
@@ -150,3 +248,71 @@ export async function boot() {
 }
 
 const set = (p: Partial<S>) => useStore.setState(p);
+const inflight = new Set<string>();
+
+/** the sort rides in settings.columns as one "sort:<col>:<asc|desc>" entry */
+export function sortModel(list: string[]) {
+  const s = list.find((c) => c.startsWith("sort:"))?.split(":") ?? [];
+  const by = s[1] === "status" ? "progress" : s[1];
+  return { sortBy: ["name", "size", "progress", "speed", "eta", "added"].includes(by) ? by : null, desc: s[2] === "desc" };
+}
+
+export function listQ(st: { nav: Nav; q: string; settings: Settings | null }): ListQ {
+  const { sortBy, desc } = sortModel(st.settings?.columns ?? []);
+  return { view: st.nav === "smart" ? "all" : st.nav, q: st.q.trim() || null, sort: sortBy, desc };
+}
+
+/** a loaded row at a list index (undefined = its page is not here yet) */
+export const rowAt = (l: List, i: number): Row | undefined => l.pages[Math.floor(i / PAGE)]?.rows[i % PAGE];
+
+/** a row anywhere the window has it: the list's pages, then rowsById */
+export function findRow(id: string): Row | undefined {
+  const s = useStore.getState();
+  for (const p of Object.values(s.list.pages)) {
+    const r = p.rows.find((x) => x.id === id);
+    if (r) return r;
+  }
+  return s.rowsById[id] ?? s.tick?.pending.find((x) => x.id === id) ?? undefined;
+}
+
+/** the index of a loaded row, -1 when its page is not here */
+export function indexOf(l: List, id: string | null): number {
+  if (!id) return -1;
+  for (const [p, v] of Object.entries(l.pages)) {
+    const i = v.rows.findIndex((x) => x.id === id);
+    if (i >= 0) return Number(p) * PAGE + i;
+  }
+  return -1;
+}
+
+export const isSel = (s: { sel: Set<string>; selAll: boolean }, id: string) => (s.selAll ? !s.sel.has(id) : s.sel.has(id));
+
+/** what a bulk action applies to: the ids picked, or the whole view but the ones Ctrl+clicked off */
+export function selection(): Sel | null {
+  const s = useStore.getState();
+  if (s.selAll) return { k: "all", lq: listQ(s), except: [...s.sel] };
+  return s.sel.size ? { k: "ids", ids: [...s.sel] } : null;
+}
+
+export function selCount(): number {
+  const s = useStore.getState();
+  return s.selAll ? Math.max(0, s.list.total - s.sel.size) : s.sel.size;
+}
+
+/** a job's row wherever it is (list pages, rowsById, the Info queue), fetched by id when missing.
+ *  undefined = not known yet, null = gone */
+export function useRow(id: string | null | undefined): Row | null | undefined {
+  const r = useStore((s) => {
+    if (!id) return undefined;
+    if (s.rowsById[id]) return s.rowsById[id];
+    for (const p of Object.values(s.list.pages)) {
+      const x = p.rows.find((y) => y.id === id);
+      if (x) return x;
+    }
+    return s.tick?.pending.find((x) => x.id === id) ?? (id in s.rowsById ? null : undefined);
+  });
+  useEffect(() => {
+    if (id && r === undefined) void useStore.getState().want([id]);
+  }, [id, r]);
+  return r;
+}
