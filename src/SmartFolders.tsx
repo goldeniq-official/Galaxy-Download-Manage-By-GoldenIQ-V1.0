@@ -2,15 +2,16 @@
 // Smart Folders (docs/v2/contract.md §5, design/mockups/v2/smart-folders.png): the categories model, shown as one card
 // per folder in the main window's content area. A type lives in one folder: adding it elsewhere moves it (Undo).
 import { useEffect, useRef, useState, type KeyboardEvent as RKE } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { errText, type Category, type Settings } from "./api";
+import { api, errText, type Category, type Settings } from "./api";
 import { useStore } from "./store";
 import { catName } from "./App";
 import { rememberDir } from "./Dialogs";
-import { catIcon, catTone, ErrLine, Icon, Menu, Tabs, type MenuGroup } from "./ui";
+import { catIcon, catTone, ErrLine, Icon, Menu, Modal, Tabs, type MenuGroup } from "./ui";
 
 /** the icons a smart folder can have (src-tauri app.rs ICONS) */
-const ICONS = ["folder", "file-zip", "file-doc", "file-audio", "app-window", "file-video", "hash", "globe", "link", "download-simple"];
+const ICONS = ["folder", "file-zip", "file-doc", "file-audio", "app-window", "file-video", "file-image", "hash", "globe", "link", "download-simple"];
 const CHIPS = 10;
 
 export const catPath = (s: Settings, c: Category) => c.dir || s.download_dir + (c.sub ? "\\" + c.sub : "");
@@ -55,6 +56,10 @@ export function SmartFolders() {
   const sfNew = useStore((x) => x.sfNew);
   const [note, setNote] = useState<Note | null>(null);
   const [err, setErr] = useState("");
+  const [known, setKnown] = useState<Record<string, string[]>>({});
+  const [view, setView] = useState<{ name: string; exts: string[] } | null>(null);
+  useEffect(() => void api.knownTypes().then(setKnown, () => {}), []);
+  const listed = new Set(s.categories.flatMap((c) => c.exts));
   const lang = i18n.language;
   const nameOf = (id: string) => catName(lang, s.categories.find((c) => c.id === id) ?? { id, name_km: id, name_en: id });
   /** every change is one settings_set of the whole list; the note offers Undo of exactly that change */
@@ -109,6 +114,8 @@ export function SmartFolders() {
           <FolderCard
             key={c.id}
             c={c}
+            more={(known[c.id] ?? []).filter((e) => !listed.has(e))}
+            onView={(exts) => setView({ name: catName(lang, c), exts })}
             note={note?.at === c.id ? note.text : null}
             onUndo={undo}
             onAdd={(exts, sites) => void save((all) => moved(c.id, moveTo(all, c.id, exts, sites)))}
@@ -132,7 +139,43 @@ export function SmartFolders() {
           </div>
         </section>
       </div>
+      {view && createPortal(<KnownTypes {...view} onClose={() => setView(null)} />, document.body)}
     </main>
+  );
+}
+
+/** the built-in types a folder takes when no folder lists them: read-only, searchable (thousands do not fit as chips).
+ * Shown outside #shell, which the modal makes inert */
+function KnownTypes({ name, exts, onClose }: { name: string; exts: string[]; onClose: () => void }) {
+  const { t } = useTranslation();
+  const [q, setQ] = useState("");
+  const k = q.trim().toLowerCase().replace(/^\.+/, "");
+  const hits = k ? exts.filter((e) => e.includes(k)) : exts;
+  return (
+    <Modal label={t("sf.knownTitle", { name })} onClose={onClose} wide tall>
+      <h2>{t("sf.knownTitle", { name })}</h2>
+      <p className="meta">{t("sf.knownS")}</p>
+      <label className="fld">
+        <span>{t("sf.knownFind")}</span>
+        <span className="in">
+          <input autoFocus className="mono" value={q} placeholder=".jp2" onChange={(e) => setQ(e.target.value)} />
+        </span>
+      </label>
+      <div className="sfchips sfknownlist" role="list" aria-label={t("sf.knownTitle", { name })}>
+        {hits.map((e) => (
+          <span key={e} className="sfchip ro" role="listitem">
+            {e}
+          </span>
+        ))}
+        {!hits.length && <span className="meta">{t("sf.knownNone")}</span>}
+      </div>
+      <div className="mfoot">
+        <span className="sp" />
+        <button type="button" className="fx btn btn-s" onClick={onClose}>
+          {t("sf.knownClose")}
+        </button>
+      </div>
+    </Modal>
   );
 }
 
@@ -166,8 +209,8 @@ function DirButtons({ c }: { c: Category }) {
   );
 }
 
-function FolderCard({ c, note, onUndo, onAdd, onRemove, onRename, onDelete }: {
-  c: Category; note: string | null; onUndo: () => void; onAdd: (exts: string[], sites: string[]) => void; onRemove: (x: string) => void;
+function FolderCard({ c, more, onView, note, onUndo, onAdd, onRemove, onRename, onDelete }: {
+  c: Category; more: string[]; onView: (exts: string[]) => void; note: string | null; onUndo: () => void; onAdd: (exts: string[], sites: string[]) => void; onRemove: (x: string) => void;
   onRename: (name: string) => Promise<boolean>; onDelete: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -176,7 +219,7 @@ function FolderCard({ c, note, onUndo, onAdd, onRemove, onRename, onDelete }: {
   const [renaming, setRenaming] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number; label: string; groups: MenuGroup[] } | null>(null);
   const name = catName(i18n.language, c);
-  const custom = !["compressed", "documents", "music", "programs", "video"].includes(c.id);
+  const custom = !["compressed", "documents", "music", "programs", "video", "images"].includes(c.id);
   const items = [...c.sites, ...c.exts.map((e) => "." + e)];
   const shown = all ? items : items.slice(0, CHIPS);
   return (
@@ -227,6 +270,14 @@ function FolderCard({ c, note, onUndo, onAdd, onRemove, onRename, onDelete }: {
         )}
         <AddInput label={c.sites.length ? t("sf.addTypeSite") : t("sf.addType")} folder={name} onAdd={onAdd} />
       </div>
+      {more.length > 0 && (
+        <div className="sfknown meta">
+          <span>{t("sf.known", { n: more.length.toLocaleString("en-US") })}</span>
+          <button type="button" className="fx act" onClick={() => onView(more)}>
+            {t("sf.knownView")}
+          </button>
+        </div>
+      )}
       {note && <NoteLine text={note} onUndo={onUndo} />}
       {menu && <Menu {...menu} onClose={() => setMenu(null)} />}
     </section>

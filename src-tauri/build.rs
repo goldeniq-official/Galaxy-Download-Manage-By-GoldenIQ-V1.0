@@ -58,6 +58,7 @@ const COMMANDS: &[&str] = &[
     "components_state",
     "components_install",
     "category_pick_dir",
+    "known_types",
     "job_set_url",
     "job_move",
     "popup_job",

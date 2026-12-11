@@ -213,7 +213,7 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             app.browser_seen(browser.chars().take(32).collect());
             let s = lock(&app.settings).clone();
             json!({"ok": true, "ver": env!("CARGO_PKG_VERSION"), "catch": {
-                "enabled": s.catch_enabled, "exts": s.catch_exts, "min_kb": s.catch_min_kb, "skip": s.catch_skip,
+                "enabled": s.catch_enabled, "mode": s.catch_mode, "exts": s.catch_exts, "min_kb": s.catch_min_kb, "skip": s.catch_skip,
                 "force": s.force_key, "bypass": s.bypass_key, "video": s.video_button }})
         }
         Msg::Status {} => {
@@ -222,8 +222,9 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
                 rows.iter().take(5).map(|r| json!({"name": r.row.name, "state": r.row.state, "done": r.row.done, "size": r.row.size})).collect();
             json!({"ok": true, "running": app.running(), "recent": recent})
         }
-        Msg::Handoff { hid, url, referrer, name, cookie, ua, .. } => {
+        Msg::Handoff { hid, url, referrer, name, mime, cookie, ua, .. } => {
             let creds = browser_creds(cookie, ua);
+            let name = name.map(|n| gdm_core::name::with_mime_ext(n, mime.as_deref().unwrap_or("")));
             // F06: the new link a refresh ticket waits for (checked before the catch rules: the user asked for it)
             if let Some(job) = app.refresh_take(&url, referrer.as_deref(), creds.clone()) {
                 crate::show_main(app, true);

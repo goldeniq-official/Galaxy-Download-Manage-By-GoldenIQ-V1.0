@@ -6,8 +6,57 @@ use unicode_normalization::UnicodeNormalization;
 
 const MAX_UTF16: usize = 200;
 const DANGEROUS: &[&str] = &[
-    "exe", "msi", "msix", "appx", "bat", "cmd", "com", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "scr", "pif", "cpl", "lnk",
-    "url", "reg", "iso", "img", "vhd", "vhdx", "jar", "dll", "sys", "msc", "chm", "inf",
+    "exe",
+    "msi",
+    "msix",
+    "appx",
+    "bat",
+    "cmd",
+    "com",
+    "ps1",
+    "psm1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "hta",
+    "scr",
+    "pif",
+    "cpl",
+    "lnk",
+    "url",
+    "reg",
+    "iso",
+    "img",
+    "vhd",
+    "vhdx",
+    "jar",
+    "dll",
+    "sys",
+    "msc",
+    "chm",
+    "inf",
+    "msp",
+    "mst",
+    "msixbundle",
+    "appxbundle",
+    "appinstaller",
+    "application",
+    "ps1xml",
+    "psd1",
+    "psc1",
+    "ws",
+    "wsc",
+    "scf",
+    "shb",
+    "shs",
+    "gadget",
+    "xbap",
+    "diagcab",
+    "ocx",
+    "drv",
 ];
 /// what runs (or installs, or mounts something that runs) on a double-click on this system (P4)
 #[cfg(target_vendor = "apple")]
@@ -213,13 +262,22 @@ pub fn server_name(job_name: &str, url: &url::Url, content_disposition: Option<&
     if job_name != base && !(1..=100).any(|n| with_counter(&base, n) == job_name) {
         return None;
     }
-    let mut n = file_name(content_disposition, url);
-    if ext_start(&n).is_none() {
-        if let Some(e) = mime_ext(content_type) {
-            n = sanitize(&format!("{n}.{e}"));
-        }
-    }
+    let n = with_mime_ext(file_name(content_disposition, url), content_type);
     (n != base).then_some(n)
+}
+
+/// a name with no extension takes one from its Content-Type (so it sorts and shows as what it is)
+pub fn with_mime_ext(name: String, content_type: &str) -> String {
+    match mime_ext(content_type) {
+        Some(e) if ext_start(&name).is_none() => sanitize(&format!("{name}.{e}")),
+        _ => name,
+    }
+}
+
+/// the smart folder id the built-in table (filetypes.rs) gives a type, None when it knows none
+pub fn builtin_category(ext: &str) -> Option<&'static str> {
+    let t = crate::filetypes::EXT_CATEGORY;
+    t.binary_search_by(|(e, _)| (*e).cmp(ext)).ok().map(|i| t[i].1)
 }
 
 /// a file extension for a Content-Type (parameters ignored); None for generic or unknown types
@@ -257,7 +315,10 @@ pub fn mime_ext(content_type: &str) -> Option<&'static str> {
         "application/json" => "json",
         "text/csv" => "csv",
         "text/plain" => "txt",
-        _ => return None,
+        _ => {
+            let m = crate::filetypes::MIME_EXT;
+            return m.binary_search_by(|(k, _)| (*k).cmp(t.as_str())).ok().map(|i| m[i].1);
+        }
     })
 }
 
@@ -362,5 +423,48 @@ mod tests {
         assert_eq!(mime_ext("application/vnd.android.package-archive"), Some("apk"));
         assert_eq!(mime_ext("application/x-iso9660-image"), Some("iso"));
         assert_eq!(mime_ext("binary/octet-stream"), None);
+        assert_eq!(mime_ext("application/octet-stream"), None);
+        assert_eq!(mime_ext("application/x-bittorrent"), Some("torrent"), "from the mime-db table");
+        assert_eq!(mime_ext("image/AVIF"), Some("avif"));
+        assert_eq!(server_name("uc", &url, None, "application/vnd.ms-excel").as_deref(), Some("uc.xls"));
+        assert_eq!(with_mime_ext("a.zip".into(), "image/png"), "a.zip", "a name with a type keeps it");
+    }
+
+    #[test]
+    fn builtin_table_is_sorted_and_sorts_real_types() {
+        let t = crate::filetypes::EXT_CATEGORY;
+        assert!(t.len() > 2000 && t.windows(2).all(|w| w[0].0 < w[1].0), "sorted, unique");
+        assert!(crate::filetypes::MIME_EXT.windows(2).all(|w| w[0].0 < w[1].0));
+        let ids = ["compressed", "documents", "music", "programs", "video", "images"];
+        assert!(t
+            .iter()
+            .all(|(e, c)| ids.contains(c) && !e.is_empty() && e.len() <= 16 && e.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())));
+        for (e, c) in [
+            ("png", "images"),
+            ("heic", "images"),
+            ("docx", "documents"),
+            ("ipynb", "documents"),
+            ("flac", "music"),
+            ("m4s", "video"),
+            ("zst", "compressed"),
+            ("msix", "programs"),
+        ] {
+            assert_eq!(builtin_category(e), Some(c), "{e}");
+        }
+        assert_eq!(builtin_category("no-such-type"), None);
+        // what runs on a double-click sorts with Programs, whatever a dataset calls it (a script is not a document)
+        for e in DANGEROUS.iter().filter(|e| !matches!(**e, "chm")) {
+            assert_eq!(builtin_category(e), Some("programs"), "{e}");
+        }
+    }
+
+    #[test]
+    fn new_types_keep_the_danger_label() {
+        for n in ["a.ps1", "a.vbs", "a.js", "a.hta", "a.scr", "a.lnk", "a.msix", "a.msixbundle", "a.appinstaller"] {
+            assert!(dangerous(n), "{n}");
+        }
+        for n in ["a.png", "a.docx", "a.ipynb", "a.torrent", "a.gguf", "a.safetensors", "a.ps1.txt"] {
+            assert!(!dangerous(n), "{n}");
+        }
     }
 }

@@ -290,7 +290,12 @@
     "soon": "Coming soon",
     "helperUpdate": "Update video helper",
     "sf": "Smart folders",
-    "sfS": "Which file types and websites go to which folder"
+    "sfS": "Which file types and websites go to which folder",
+    "catchMode": "Catch",
+    "catchAll": "Every file",
+    "catchList": "Only these types",
+    "catchAllS": "Every download that is a file goes to GDM. Web pages stay in the browser.",
+    "catchListS": "Only the file types listed below go to GDM."
   },
   "ob": {
     "step": "Step {{n}} of 3",
@@ -705,6 +710,13 @@
       "bad-name": "A name needs 1 to 40 characters.",
       "too-many": "You can have at most 64 smart folders.",
       "bad-id": "This change could not be saved."
-    }
+    },
+    "known": "+ {{n}} more types known",
+    "knownView": "View",
+    "knownTitle": "Types known for {{name}}",
+    "knownS": "GDM puts these types in this folder by itself when no folder lists them. Add a type to any folder to choose its place.",
+    "knownFind": "Find a type",
+    "knownNone": "No type matches.",
+    "knownClose": "Close"
   }
 }

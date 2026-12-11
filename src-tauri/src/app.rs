@@ -33,7 +33,8 @@ pub struct Category {
 }
 
 /// the icons the UI draws for a smart folder (design/mockups/icons.js names)
-pub const ICONS: &[&str] = &["folder", "file-zip", "file-doc", "file-audio", "app-window", "file-video", "hash", "globe", "link", "download-simple"];
+pub const ICONS: &[&str] =
+    &["folder", "file-zip", "file-doc", "file-audio", "app-window", "file-video", "file-image", "hash", "globe", "link", "download-simple"];
 pub const MAX_CATEGORIES: usize = 64;
 
 fn default_icon(id: &str) -> &'static str {
@@ -43,6 +44,7 @@ fn default_icon(id: &str) -> &'static str {
         "music" => "file-audio",
         "programs" => "app-window",
         "video" => "file-video",
+        "images" => "file-image",
         _ => "folder",
     }
 }
@@ -156,6 +158,7 @@ pub fn default_categories() -> Vec<Category> {
         cat("general", "ផ្សេងៗ", "Other", "", ""),
         cat("compressed", "ឯកសារបង្ហាប់", "Compressed", "Compressed", CAT_COMPRESSED),
         cat("documents", "ឯកសារ", "Documents", "Documents", CAT_DOCUMENTS),
+        cat("images", "រូបភាព", "Images", "Images", CAT_IMAGES),
         cat("music", "តន្ត្រី", "Music", "Music", CAT_MUSIC),
         cat("programs", "កម្មវិធី", "Programs", "Programs", CAT_PROGRAMS),
         cat("video", "វីដេអូ", "Video", "Video", CAT_VIDEO),
@@ -168,6 +171,31 @@ const CAT_DOCUMENTS: &str = "pdf doc docx ppt pptx pps xls xlsx odt ods odp epub
 const CAT_MUSIC: &str = "mp3 wav wma mpa ram ra aac aif aiff m4a ogg flac opus ape wv dsf dff mka m4b mid midi amr ac3 dts tta";
 const CAT_PROGRAMS: &str = "exe msi msu msix msixbundle appx appxbundle apk xapk apks apkm aab ipa dmg pkg deb rpm appimage flatpakref snap iso img bin esd vhd vhdx vmdk qcow2 ova";
 const CAT_VIDEO: &str = "avi mpg mpe mpeg asf wmv mov qt rm rmvb mp4 m4v flv webm ogv mkv 3gp 3g2 ts m2ts mts vob f4v m2v mxf ogm divx wtv";
+/// 2026-12-11 (owner: every file has a place): images are among the most downloaded types and IDM has no folder for them
+const CAT_IMAGES: &str = "jpg jpeg png gif webp bmp tif tiff svg ico heic heif avif jxl psd raw dng cr2 cr3 nef arw orf rw2 raf";
+
+/// the built-in table's folder for a type (gdm_core::filetypes), except the types a default folder lists: those
+/// belong to the user once shown as chips, so one removed from its folder goes to Other, not back by the table
+pub fn builtin_category(ext: &str) -> Option<&'static str> {
+    static LISTED: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
+    let listed = LISTED
+        .get_or_init(|| [CAT_COMPRESSED, CAT_DOCUMENTS, CAT_IMAGES, CAT_MUSIC, CAT_PROGRAMS, CAT_VIDEO].iter().flat_map(|l| l.split(' ')).collect());
+    if listed.contains(ext) {
+        return None;
+    }
+    gdm_core::name::builtin_category(ext)
+}
+
+/// the types the built-in table knows beyond the folders' own lists, by folder id (Smart Folders "+ N more types")
+pub fn known_types() -> std::collections::BTreeMap<&'static str, Vec<&'static str>> {
+    let mut m = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+    for (e, _) in gdm_core::filetypes::EXT_CATEGORY {
+        if let Some(c) = builtin_category(e) {
+            m.entry(c).or_default().push(e);
+        }
+    }
+    m
+}
 
 /// the defaults before 2026-11-14: a saved list still equal to one of these was never edited, so it gets the
 /// new default (upgrade_defaults); an edited list is the user's and is left alone
@@ -189,6 +217,17 @@ fn same_set(list: &[String], words: &str) -> bool {
 pub fn upgrade_defaults(s: &mut Settings) {
     if same_set(&s.catch_exts, OLD_CATCH_EXTS) {
         s.catch_exts = CATCH_EXTS.split(' ').map(String::from).collect();
+    }
+    // settings from before the "every file" policy: a list the user never changed follows the new default
+    if !matches!(s.catch_mode.as_str(), "all" | "list") {
+        s.catch_mode = if same_set(&s.catch_exts, CATCH_EXTS) { "all" } else { "list" }.into();
+    }
+    // the Images folder (2026-12-11) joins older settings once, taking only types no folder of the user lists
+    if !s.categories.iter().any(|c| c.id == "images") && s.categories.len() < MAX_CATEGORIES {
+        let mut img = default_categories().into_iter().find(|c| c.id == "images").unwrap_or_else(|| cat("images", "", "", "", ""));
+        img.exts.retain(|e| !s.categories.iter().any(|c| c.exts.contains(e)));
+        let at = s.categories.iter().position(|c| c.id == "documents").map_or(s.categories.len(), |i| i + 1);
+        s.categories.insert(at, img);
     }
     let fresh = default_categories();
     for c in &mut s.categories {
@@ -272,6 +311,10 @@ pub struct Settings {
     pub limit_kbps: u64,
     pub catch_enabled: bool,
     pub catch_exts: Vec<String>,
+    /// all = every download that is a file (not a page); list = only the types in catch_exts (IDM's way).
+    /// Missing in older settings ("" here), then set by upgrade_defaults
+    #[serde(default)]
+    pub catch_mode: String,
     pub catch_min_kb: u64,
     /// site patterns never caught (C-01); `*` wildcard
     pub catch_skip: Vec<String>,
@@ -328,6 +371,7 @@ impl Default for Settings {
             limit_kbps: 0,
             catch_enabled: true,
             catch_exts: CATCH_EXTS.split(' ').map(String::from).collect(),
+            catch_mode: "all".into(),
             catch_min_kb: 1024,
             catch_skip: vec!["*.reddit.com/compression-dictionary*".into()],
             force_key: "ctrl".into(),
@@ -394,12 +438,14 @@ fn xdg_download_dir(home: &Path) -> Option<PathBuf> {
     (p.is_absolute() && p != home).then_some(p)
 }
 
-/// the folder a file goes to: a site pattern first (when the address is known), then its type, else `general`
+/// the folder a file goes to: a site pattern first (when the address is known), then a folder that lists its
+/// type, then the built-in table's folder if the user still has it, else `general`
 pub fn pick_category<'a>(cats: &'a [Category], name: &str, url: Option<&str>) -> &'a Category {
     let host = url.and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(String::from));
     let by_site = host.and_then(|h| cats.iter().find(|c| c.sites.iter().any(|p| gdm_core::host_match(p, &h))));
     let e = ext_of(name);
-    by_site.or_else(|| cats.iter().find(|c| !e.is_empty() && c.exts.contains(&e))).unwrap_or(&cats[0])
+    let builtin = || builtin_category(&e).and_then(|id| cats.iter().find(|c| c.id == id));
+    by_site.or_else(|| cats.iter().find(|c| !e.is_empty() && c.exts.contains(&e))).or_else(builtin).unwrap_or(&cats[0])
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -618,6 +664,9 @@ impl App {
         s.max_conns = s.max_conns.clamp(1, 32);
         {
             let old = lock(&self.settings);
+            if !matches!(s.catch_mode.as_str(), "all" | "list") {
+                s.catch_mode = old.catch_mode.clone();
+            }
             s.hooks = old.hooks.clone();
             s.categories = check_categories(std::mem::take(&mut s.categories), &old.categories)?;
             s.user_agent = s.user_agent.chars().filter(|c| !c.is_control()).take(512).collect();
@@ -1262,6 +1311,64 @@ impl App {
 mod tests {
     use super::*;
 
+    /// a folder that lists the type > the built-in table (if that folder still exists) > Other
+    #[test]
+    fn builtin_table_only_decides_what_no_folder_lists() {
+        let id = |cats: &[Category], n: &str| pick_category(cats, n, None).id.clone();
+        let mut cats = default_categories();
+        assert_eq!(id(&cats, "photo.jp2"), "images", "not in any list: the table");
+        assert_eq!(id(&cats, "Notebook.IPYNB"), "documents");
+        assert_eq!(id(&cats, "install.ps1"), "programs");
+        assert_eq!(id(&cats, "x.gguf"), "general", "unknown: Other");
+        assert_eq!(id(&cats, "noext"), "general");
+        cats.push(Category { id: "f-1".into(), exts: vec!["jp2".into()], ..cat("f-1", "Mine", "Mine", "Mine", "") });
+        assert_eq!(id(&cats, "photo.jp2"), "f-1", "the user's folder wins");
+        let s = Category { sites: vec!["*.example.com".into()], ..cat("f-2", "Site", "Site", "Site", "") };
+        cats.push(s);
+        assert_eq!(pick_category(&cats, "a.pdf", Some("https://dl.example.com/a.pdf")).id, "f-2", "a site rule wins over everything");
+        cats.retain(|c| c.id != "images");
+        assert_eq!(id(&cats, "photo.avif"), "general", "the table's folder was deleted: Other");
+        cats.iter_mut().find(|c| c.id == "video").unwrap().exts.retain(|e| e != "mkv");
+        assert_eq!(id(&cats, "film.mkv"), "general", "a type taken out of its folder goes to Other, not back by the table");
+        let known = known_types();
+        assert!(known.values().map(Vec::len).sum::<usize>() > 1800 && !known["images"].contains(&"png") && known["images"].contains(&"jp2"));
+        assert!(!known.contains_key("general"));
+    }
+
+    /// Images joins old settings once, only with types no folder of the user lists; catch mode follows an unedited list
+    #[test]
+    fn images_and_catch_mode_migration() {
+        let mut old: serde_json::Value = serde_json::to_value(Settings::default()).unwrap();
+        let o = old.as_object_mut().unwrap();
+        o.remove("catch_mode");
+        let cats: Vec<Category> = {
+            let mut c = default_categories();
+            c.retain(|c| c.id != "images");
+            c.push(Category { exts: vec!["png".into(), "psd".into()], ..cat("f-1", "Art", "Art", "Art", "") });
+            c
+        };
+        o.insert("categories".into(), serde_json::to_value(&cats).unwrap());
+        let mut s: Settings = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(s.catch_mode, "", "missing in an older file");
+        upgrade_defaults(&mut s);
+        assert_eq!(s.catch_mode, "all", "never changed the list: every file");
+        let ids: Vec<&str> = s.categories.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(&ids[..4], ["general", "compressed", "documents", "images"]);
+        let img = &s.categories[3].exts;
+        assert!(img.contains(&"jpg".into()) && !img.contains(&"png".into()) && !img.contains(&"psd".into()), "the user's own folder keeps its types");
+        assert_eq!(s.categories.iter().find(|c| c.id == "f-1").unwrap().exts, ["png", "psd"]);
+        let mut again = s.clone();
+        upgrade_defaults(&mut again);
+        assert_eq!(again.categories, s.categories, "once");
+
+        old["catch_exts"] = serde_json::json!(["zip", "exe"]);
+        let mut s: Settings = serde_json::from_value(old).unwrap();
+        upgrade_defaults(&mut s);
+        assert_eq!(s.catch_mode, "list", "an edited list: the user keeps listed types only");
+        assert_eq!(Settings::default().catch_mode, "all");
+        assert!(Settings::default().categories.iter().any(|c| c.id == "images" && c.icon == "file-image"));
+    }
+
     /// lists still at the old defaults get the new ones; a list the user edited is never touched; twice = once
     #[test]
     fn upgrade_defaults_only_touches_unedited_lists() {
@@ -1404,7 +1511,7 @@ mod tests {
                 (s.update_mode.as_str(), s.max_conns, s.catch_min_kb, s.force_key.as_str(), s.bypass_key.as_str()),
                 ("auto", 8, 1024, "ctrl", "alt")
             );
-            assert_eq!(s.categories.len(), 6);
+            assert_eq!(s.categories.len(), 7, "six of IDM plus Images");
         }
         // settings persist across a restart
         lock(&app.settings).lang = "en".into();

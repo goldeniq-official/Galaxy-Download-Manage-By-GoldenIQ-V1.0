@@ -58,8 +58,8 @@ html, body { height: 100%; overflow: hidden; }
 .ft .ico { width: 14px; height: 14px; }
 .ft.zip { background: rgba(245,158,11,.16); color: #f5a524; } .ft.vid { background: rgba(139,92,246,.18); color: #a78bfa; }
 .ft.aud { background: rgba(56,189,248,.16); color: #38bdf8; } .ft.doc { background: rgba(61,155,255,.16); color: var(--accent); }
-.ft.app { background: rgba(124,196,20,.16); color: #8fd11c; }
-:root[data-theme="light"] .ft.zip { color: #a35a00; } :root[data-theme="light"] .ft.vid { color: #6d3fd6; } :root[data-theme="light"] .ft.aud { color: #0369a1; } :root[data-theme="light"] .ft.app { color: #3f7a0b; }
+.ft.app { background: rgba(124,196,20,.16); color: #8fd11c; } .ft.img { background: rgba(236,72,153,.16); color: #f472b6; }
+:root[data-theme="light"] .ft.zip { color: #a35a00; } :root[data-theme="light"] .ft.vid { color: #6d3fd6; } :root[data-theme="light"] .ft.aud { color: #0369a1; } :root[data-theme="light"] .ft.app { color: #3f7a0b; } :root[data-theme="light"] .ft.img { color: #be185d; }
 .nm { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .nm b { display: block; flex: 0 1 auto; min-width: 0; font-weight: 500; color: var(--tx-1); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nm small { display: flex; align-items: center; font-size: 11.5px; color: var(--tx-muted); min-width: 0; }

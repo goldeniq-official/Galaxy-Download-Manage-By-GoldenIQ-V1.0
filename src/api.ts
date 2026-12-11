@@ -34,7 +34,7 @@ export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast
 export interface Category { id: string; name_km: string; name_en: string; sub: string; exts: string[]; sites: string[]; dir: string; icon: string }
 export interface Settings {
   lang: string; theme: string; onboarded: boolean; download_dir: string; max_conns: number; limit_on: boolean; limit_kbps: number;
-  catch_enabled: boolean; catch_exts: string[]; catch_min_kb: number; catch_skip: string[]; force_key: string; bypass_key: string;
+  catch_enabled: boolean; catch_mode: "all" | "list"; catch_exts: string[]; catch_min_kb: number; catch_skip: string[]; force_key: string; bypass_key: string;
   show_info: boolean; video_button: boolean; clipboard: boolean; update_mode: string; update_channel: string; silent: boolean;
   autostart: boolean; columns: string[]; categories: Category[]; show_progress: boolean; show_done: boolean;
   queues: Queue[]; total_conns: number; host_limits: HostLimit[]; quota_mb: number; quota_hours: number;
@@ -153,6 +153,8 @@ export const api = {
   mediaProbe: (url: string) => call<Probe>("media_probe", { url }),
   mediaStart: (token: string, choice: number) => call<void>("media_start", { token, choice }),
   categoryPickDir: (id: string, clear: boolean) => call<string | null>("category_pick_dir", { id, clear }),
+  /** the built-in table's types by smart folder id (read-only) */
+  knownTypes: () => call<Record<string, string[]>>("known_types"),
   jobSetUrl: (id: string, url: string) => call<void>("job_set_url", { id, url }),
   jobMove: (id: string) => call<string | null>("job_move", { id }),
   // v2 download windows (docs/v2/contract.md §1)

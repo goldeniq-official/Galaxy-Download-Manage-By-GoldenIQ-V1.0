@@ -68,6 +68,7 @@
     "allow-components-state",
     "allow-components-install",
     "allow-category-pick-dir",
+    "allow-known-types",
     "allow-job-set-url",
     "allow-job-move",
     "allow-show-main-job",

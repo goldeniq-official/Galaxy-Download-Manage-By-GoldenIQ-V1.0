@@ -117,6 +117,52 @@ test("Settings › Downloads has one row that opens the manager", async ({ page 
   await expect(page.locator(".sfm h1")).toHaveText("Smart folders");
 });
 
+test("manager: a folder says how many more types it knows; the list is read-only and searchable", async ({ page }) => {
+  await manager(page);
+  const img = card(page, "Images");
+  await expect(img.locator(".sfknown")).toContainText("+ 15 more types known");
+  // the table's .srt is in the user's own YouTube lessons folder: not counted
+  await expect(card(page, "Documents").locator(".sfknown")).toContainText("+ 9 more types known");
+  await expect(card(page, "Music").locator(".sfknown")).toHaveCount(0);
+  await expect(img.locator(".sfchip")).toHaveCount(6);
+  await img.locator(".sfknown button", { hasText: "View" }).click();
+  const dlg = page.getByRole("dialog", { name: "Types known for Images" });
+  await expect(dlg.locator(".sfchip")).toHaveCount(15);
+  await expect(dlg.locator(".sfchip button")).toHaveCount(0);
+  await dlg.locator("input").fill(".jp");
+  await expect(dlg.locator(".sfchip")).toHaveText(["jp2"]);
+  await dlg.locator("input").fill("zzz");
+  await expect(dlg).toContainText("No type matches.");
+  await dlg.locator("button", { hasText: "Close" }).click();
+  await expect(dlg).toHaveCount(0);
+  // adding a known type to a folder takes it out of the count
+  await img.locator(".sfadd").click();
+  await img.locator(".sfaddin input").fill("jp2");
+  await img.locator(".sfaddin input").press("Enter");
+  await expect(img.locator(".sfknown")).toContainText("+ 14 more types known");
+  await page.screenshot({ path: "test-results/sf-known.png" });
+});
+
+test("Settings › Browsers: catch every file or only these types; the list is editable only in the second", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await page.locator(".rail .nav").last().click();
+  await page.locator(".setnav .nav", { hasText: "Browsers" }).click();
+  const every = page.getByRole("radio", { name: "Every file" });
+  const list = page.getByRole("radio", { name: "Only these types" });
+  const types = page.locator(".fld", { hasText: "File types to catch" }).locator("input");
+  await expect(every).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator(".opt", { hasText: "Every download that is a file goes to GDM." })).toHaveCount(1);
+  await expect(types).toBeDisabled();
+  await list.click();
+  await expect.poll(async () => (await calls(page, "settings_set")).map((x) => (x.patch as { catch_mode?: string }).catch_mode)).toContain("list");
+  await expect(list).toHaveAttribute("aria-checked", "true");
+  await expect(types).toBeEnabled();
+  await expect(types).toHaveValue("zip exe iso mp4");
+  await page.locator(".setdlg").screenshot({ path: "test-results/set-catch.png" });
+  await every.click();
+  await expect(types).toBeDisabled();
+});
+
 test("capture A: the smart folder is picked by itself; another one explains why and can learn the type", async ({ page }) => {
   await open(page, "w=dl&mockState=a&lang=en", 520, 700);
   await expect(page.getByRole("radio", { name: "Smart folder" })).toHaveAttribute("aria-checked", "true");

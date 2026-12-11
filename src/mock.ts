@@ -17,6 +17,7 @@ const cats = [
   ["music", "តន្ត្រី", "Music", "Music", "mp3 wav m4a", "file-audio"],
   ["programs", "កម្មវិធី", "Programs", "Programs", "exe msi iso", "app-window"],
   ["video", "វីដេអូ", "Video", "Video", "mp4 mkv webm avi mov flv ts m4v mpg mpeg wmv 3gp ogv vob", "file-video"],
+  ["images", "រូបភាព", "Images", "Images", "jpg jpeg png gif webp svg", "file-image"],
 ].map(([id, name_km, name_en, sub, exts, icon]) => ({ id, name_km, name_en, sub, exts: exts.split(" ").filter(Boolean), sites: id === "video" ? ["*.lectures.example.edu"] : [], dir: "", icon }));
 // ?scene=sf: the Smart Folders mockup (a moved Programs folder, a custom folder with a site rule)
 if (P.get("scene") === "sf") {
@@ -33,6 +34,7 @@ let settings: Settings = {
   limit_on: false,
   limit_kbps: 0,
   catch_enabled: true,
+  catch_mode: "all",
   catch_exts: ["zip", "exe", "iso", "mp4"],
   catch_min_kb: 1024,
   catch_skip: ["*.reddit.com/compression-dictionary*"],
@@ -429,6 +431,12 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
         ],
       };
     }
+    case "known_types":
+      return {
+        images: ["avif", "bmp", "cr2", "dng", "exr", "heic", "ico", "jp2", "jxl", "pcx", "psd", "tga", "tif", "tiff", "xcf"],
+        documents: ["csv", "epub", "ipynb", "json", "md", "odt", "rtf", "srt", "txt", "xml"],
+        video: ["m4s", "mxf"],
+      };
     case "category_pick_dir": {
       const dir = args.clear ? "" : "D:\\Lectures";
       settings.categories = settings.categories.map((c) => (c.id === args.id ? { ...c, dir } : c));

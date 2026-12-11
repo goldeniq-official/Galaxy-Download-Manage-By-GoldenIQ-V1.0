@@ -296,6 +296,9 @@ export function SettingsView() {
               </Opt>
             </Sec>
             <Sec id="catch" title={t("set.catchWhat")} sub>
+              <Opt title={t("set.catchMode")} sub={s.catch_mode === "list" ? t("set.catchListS") : t("set.catchAllS")}>
+                <Tabs value={s.catch_mode} label={t("set.catchMode")} items={[["all", t("set.catchAll")], ["list", t("set.catchList")]]} onChange={(v) => void save({ catch_mode: v })} />
+              </Opt>
               <Opt title={t("set.minSize")}>
                 <NumIn label={t("set.minSize")} value={s.catch_min_kb} lo={0} hi={10_000_000} onSave={(v) => void save({ catch_min_kb: v })} />
               </Opt>
@@ -303,7 +306,7 @@ export function SettingsView() {
                 <label className="fld wide-fld">
                   <span>{t("set.catchExts")}</span>
                   <span className="in">
-                    <input defaultValue={s.catch_exts.join(" ")} onBlur={(e) => void save({ catch_exts: e.target.value.split(/\s+/).filter(Boolean).map((x) => x.replace(/^\./, "").toLowerCase()) })} />
+                    <input key={s.catch_mode} disabled={s.catch_mode !== "list"} defaultValue={s.catch_exts.join(" ")} onBlur={(e) => void save({ catch_exts: e.target.value.split(/\s+/).filter(Boolean).map((x) => x.replace(/^\./, "").toLowerCase()) })} />
                   </span>
                 </label>
                 <label className="fld wide-fld">

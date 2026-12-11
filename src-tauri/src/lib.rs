@@ -649,6 +649,12 @@ async fn components_install(app: A<'_>) -> R<Vec<String>> {
     Ok(done)
 }
 
+/// Smart Folders' read-only "+ N more types": the built-in table by folder id
+#[tauri::command]
+fn known_types() -> std::collections::BTreeMap<&'static str, Vec<&'static str>> {
+    app::known_types()
+}
+
 /// P1 #19 "remember this folder for the category": the folder comes from the native picker only
 #[tauri::command]
 fn category_pick_dir(app: A, id: String, clear: bool) -> R<Option<String>> {
@@ -1541,6 +1547,7 @@ GDM cannot open its data and will close.
             components_state,
             components_install,
             category_pick_dir,
+            known_types,
             job_set_url,
             job_move,
             popup_job,

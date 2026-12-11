@@ -366,6 +366,10 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .sfchip > button .ico { width: 11px; height: 11px; }
 button.sfchip.more { padding: 0 10px; color: var(--tx-3); font-family: var(--f-latin), var(--f-khmer), sans-serif; cursor: pointer; }
 button.sfchip.more:hover { background: var(--chip-hover); }
+.sfchip.ro { padding: 0 10px; }
+.sfknown { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.sfknownlist { flex: 1 1 auto; min-height: 0; overflow: auto; align-content: flex-start; margin-top: 12px; }
+.in input:disabled { opacity: .5; cursor: default; }
 .sfadd { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: var(--r-ctl); background: transparent; color: var(--accent); font-size: 12px; font-weight: 600; line-height: 1.2; cursor: pointer; white-space: nowrap; }
 .sfadd:hover { background: var(--accent-wash); }
 .sfadd .ico { width: 14px; height: 14px; }
