@@ -24,6 +24,8 @@ const SCREENS: Record<string, { q: string; w: number; h: number; then?: (p: Page
   info: { q: "scene=info", w: 1100, h: 700 },
   batch: { q: "scene=batch", w: 1100, h: 700 },
   settings: { q: "scene=states", w: 1100, h: 700, then: async (p) => p.locator(".rail .nav").last().click() },
+  "smart-folders": { q: "scene=sf", w: 1120, h: 700, then: async (p) => p.locator(".rail .nav").nth(3).click() },
+  "smart-new": { q: "scene=sf", w: 1120, h: 700, then: async (p) => p.locator(".sfgrp button").nth(1).click() },
   onboarding1: { q: "scene=empty&onboarded=0", w: 1100, h: 700 },
   onboarding3: { q: "scene=empty&onboarded=0", w: 1100, h: 700, then: async (p) => { await p.locator(".btn-p").click(); await p.locator(".btn-p").click(); } },
   empty: { q: "scene=empty", w: 1100, h: 700 },
@@ -44,7 +46,7 @@ for (const [name, s] of Object.entries(SCREENS))
   for (const lang of ["km", "en"])
     for (const theme of ["dark", "light"])
       test(`${name} ${lang} ${theme}`, async ({ page, context }) => {
-        test.slow(theme === "dark" || name.startsWith("set")); // focus probe: two screenshots per Tab stop; settings pages have many
+        test.slow(theme === "dark" || name.startsWith("set") || name.startsWith("smart")); // focus probe: two screenshots per Tab stop; settings and smart folders have many
         await open(page, `${s.q}&lang=${lang}&theme=${theme}`, s.w, s.h);
         if (s.then) {
           await s.then(page);
@@ -329,7 +331,7 @@ for (const [name, s] of Object.entries(G7))
   for (const lang of ["km", "en"])
     for (const theme of ["dark", "light"])
       test(`g7 ${name} ${lang} ${theme}`, async ({ page, context }) => {
-        test.slow(theme === "dark" || name.startsWith("set")); // focus probe: two screenshots per Tab stop; settings pages have many
+        test.slow(theme === "dark" || name.startsWith("set") || name.startsWith("smart")); // focus probe: two screenshots per Tab stop; settings and smart folders have many
         await open(page, `${s.q}&lang=${lang}&theme=${theme}`, s.w, s.h);
         if (s.then) await s.then(page);
         await page.waitForTimeout(400);
@@ -561,8 +563,8 @@ test("v2 window A: Change picks a folder for this job, Download confirms with it
   await open(page, "w=dl&mockState=a&lang=en", 520, 360);
   await expect(page.locator(".hdr b")).toHaveText("Download file");
   await expect(page.locator(".plive")).toContainText("Already downloading while you choose");
-  await page.locator(".pfield button", { hasText: "Change" }).click();
-  await expect(page.locator(".pfield .grow")).toHaveText("D:\\Setup");
+  await page.getByRole("radio", { name: "Choose folder" }).click();
+  await expect(page.locator(".pfield .grow .mono")).toHaveText("D:\\Setup");
   await page.locator(".pacts .btn-p").click();
   await expect.poll(async () => calls(page, "info_confirm")).toEqual([{ id: expect.any(String), name: "vscode-setup-x64-1.96.2.exe", category: "programs", later: false, dir: "D:\\Setup" }]);
   await expect(page.locator(".pbig")).toBeVisible();
@@ -635,7 +637,7 @@ test("v2 list: double-click opens a finished file, any other download opens its 
   await page.locator(".row", { hasText: "podcast-episode-112.mp3" }).dblclick();
   await expect.poll(async () => (await calls(page, "job_open")).length).toBe(1);
   await expect(page.locator(".rail .nav", { hasText: "Downloading" })).toHaveCount(0);
-  await expect(page.locator(".rail .nav", { hasText: "General" })).toHaveCount(0); // a category with no downloads is hidden
+  await expect(page.locator(".rail .nav", { hasText: /^Other/ })).toHaveCount(0); // a smart folder with no downloads is hidden
 });
 
 // ---------- v2 follow-ups (audit defects) ----------
@@ -684,7 +686,8 @@ test("v2 import: skipped lines are counted in the preview", async ({ page }) => 
 for (const lang of ["en", "km"])
   test(`v2 download window fits each view without scrolling (${lang})`, async ({ page }) => {
     for (const [st, w] of [["a", 520], ["b", 460], ["c", 460]] as const) {
-      await open(page, `w=dl&mockState=${st}&lang=${lang}`, 520, 360);
+      // a tall first viewport: headless Chrome's screen is the viewport, and the fit is capped at screen.availHeight
+      await open(page, `w=dl&mockState=${st}&lang=${lang}`, 520, 700);
       const fit = await page.evaluate(() => document.documentElement.dataset.fit ?? "");
       const [fw, fh] = fit.split("x").map(Number);
       expect(fw).toBe(w);

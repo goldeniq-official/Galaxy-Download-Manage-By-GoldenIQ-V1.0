@@ -8,9 +8,10 @@ import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { api, errText, inTauri, type Detail, type Row } from "./api";
 import { useStore } from "./store";
 import { bytes, dur, eta, host, isActive, isDone, speed, view } from "./status";
-import { ftClass, ftIcon, Icon, TitleBar } from "./ui";
+import { catIcon, catTone, ftClass, ftIcon, Icon, Menu, Tabs, TitleBar, type MenuGroup } from "./ui";
 import { catName, readable } from "./App";
 import { QueueSelect } from "./Dialogs";
+import { catPath, moveTo } from "./SmartFolders";
 
 type Ask = { text: string; yes: string; go: () => void } | null;
 
@@ -33,7 +34,19 @@ function useFit(k: string) {
     };
     fit();
     window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
+    // a view's own state (More, the smart folder's explanation line) changes the height without re-rendering Popup
+    const pad = document.querySelector(".ppad");
+    const mo = new MutationObserver(fit);
+    const ro = new ResizeObserver(fit); // the Khmer font arriving late makes lines taller
+    if (pad) {
+      mo.observe(pad, { childList: true, subtree: true, characterData: true });
+      for (const el of pad.children) ro.observe(el);
+    }
+    return () => {
+      window.removeEventListener("resize", fit);
+      mo.disconnect();
+      ro.disconnect();
+    };
   });
 }
 
@@ -153,6 +166,11 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
   const l = useStore((s) => s.live[r.id]);
   const [name, setName] = useState(r.name);
   const [dir, setDir] = useState<string | null>(null);
+  // contract §5: the smart folder picked by itself (r.category: site first, then type) or a folder chosen by hand
+  const [mode, setMode] = useState<"smart" | "choose">("smart");
+  const [cat, setCat] = useState(r.category);
+  const [learn, setLearn] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number; label: string; groups: MenuGroup[] } | null>(null);
   const [queue, setQueue] = useState("main");
   const [desc, setDesc] = useState(r.description ?? "");
   // a small file can finish before Download is pressed: its name and folder can no longer change
@@ -163,13 +181,21 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
     const tm = setTimeout(() => setArmed(true), 400);
     return () => clearTimeout(tm);
   }, []);
-  const c = settings.categories.find((x) => x.id === r.category);
-  const saveTo = dir ?? (c?.dir || settings.download_dir + (c?.sub ? "\\" + c.sub : ""));
+  const lang = i18n.language;
+  const auto = settings.categories.find((x) => x.id === r.category) ?? settings.categories[0];
+  const c = settings.categories.find((x) => x.id === cat) ?? auto;
+  const saveTo = mode === "choose" ? (dir ?? catPath(settings, auto)) : catPath(settings, c);
+  const ext = r.ext;
+  const why = !ext ? null : auto.exts.includes(ext) ? "whyExt" : auto.id === "general" ? "whyNone" : "whySite";
+  const pickDir = () => void api.pickJobDir(r.id).then((d) => d && setDir(d));
   const total = l?.total || r.size || 0;
   const meta = [bytes(total || null), host(r.url), r.url.startsWith("https:") ? "HTTPS" : "HTTP"].join(" · ");
   const confirm = async (later: boolean) => {
     if (desc !== (r.description ?? "")) await api.desc(r.id, desc).catch(() => {});
-    const nid = await api.infoConfirm(r.id, name, r.category, later, dir);
+    const own = mode === "smart" && cat !== auto.id;
+    // "Always put .x in <folder>": the type moves there first, so this and every later .x file goes there
+    if (own && learn && ext) await useStore.getState().saveSettings({ categories: moveTo(settings.categories, cat, [ext]).cats.map((x) => (x.id === "general" ? { ...x, exts: [] } : x)) }).catch(() => {});
+    const nid = await api.infoConfirm(r.id, name, mode === "smart" ? cat : auto.id, later, mode === "choose" ? dir : null);
     if (later) {
       await api.queuePut([nid], queue).finally(() => void api.popupClose());
       return;
@@ -196,20 +222,67 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
         </div>
       )}
       <div className="pfield">
-        <div className="plab">{t("pop.saveTo")}</div>
-        <div className="in">
-          <Icon n="folder" />
-          <span className="grow mono clip1" data-tip-overflow data-tip={saveTo}>
-            {saveTo}
-          </span>
-          {c && <span className="meta">{catName(i18n.language, c)}</span>}
+        <div className="prow pfhead">
+          <div className="plab grow">{t("pop.saveTo")}</div>
           {!done && (
-            <button type="button" className="fx btn btn-s sm" onClick={() => void api.pickJobDir(r.id).then((d) => d && setDir(d))}>
-              {t("pop.change")}
-            </button>
+            <Tabs
+              value={mode}
+              label={t("pop.saveTo")}
+              items={[["smart", t("pop.smart")], ["choose", t("pop.choose")]]}
+              onChange={(m) => {
+                setMode(m);
+                if (m === "choose" && !dir) pickDir();
+              }}
+            />
           )}
         </div>
+        <div className="in">
+          {mode === "smart" ? (
+            <span className={"pfi ft " + catTone(c)} aria-hidden="true">
+              <Icon n={catIcon(c)} />
+            </span>
+          ) : (
+            <Icon n="folder" />
+          )}
+          <span className="grow pfpath">
+            {mode === "smart" && <b>{catName(lang, c)}</b>}
+            <span className="mono" data-tip-overflow data-tip={saveTo}>
+              {saveTo}
+            </span>
+          </span>
+          {!done &&
+            (mode === "smart" ? (
+              <button
+                type="button"
+                className="fx btn btn-s sm"
+                aria-haspopup="menu"
+                onClick={(e) => {
+                  const b = e.currentTarget.getBoundingClientRect();
+                  setMenu({
+                    x: b.right - 240,
+                    y: b.bottom + 4,
+                    label: t("sf.title"),
+                    groups: [{ items: settings.categories.map((x) => ({ label: catName(lang, x), checked: x.id === cat, onClick: () => setCat(x.id) })) }],
+                  });
+                }}
+              >
+                {t("pop.change")}
+                <Icon n="caret-down" />
+              </button>
+            ) : (
+              <button type="button" className="fx btn btn-s sm" onClick={pickDir}>
+                {t("pop.change")}
+              </button>
+            ))}
+        </div>
+        {mode === "smart" && cat !== auto.id && why && (
+          <>
+            <p className="meta pwhy">{t(`pop.${why}`, { auto: catName(lang, auto), ext, host: host(r.url), to: catName(lang, c) })}</p>
+            <Check on={learn} label={t("pop.learn", { ext, to: catName(lang, c) })} onChange={() => setLearn(!learn)} />
+          </>
+        )}
       </div>
+      {menu && <Menu {...menu} onClose={() => setMenu(null)} />}
       <More label={t("pop.moreA")}>
         <span className="plab">{t("d.url")}</span>
         <div className="url">{readable(r.url)}</div>

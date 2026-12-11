@@ -6,11 +6,13 @@
 @font-face { font-family: "GDM Khmer"; src: url("/fonts/kantumruy-pro-khmer-500-normal.woff2") format("woff2"); font-weight: 500; font-display: block; size-adjust: 108%; unicode-range: U+1780-17FF, U+19E0-19FF, U+200B-200D, U+25CC; }
 @font-face { font-family: "GDM Khmer"; src: url("/fonts/kantumruy-pro-khmer-600-normal.woff2") format("woff2"); font-weight: 600; font-display: block; size-adjust: 108%; unicode-range: U+1780-17FF, U+19E0-19FF, U+200B-200D, U+25CC; }
 @font-face { font-family: "GDM Khmer"; src: url("/fonts/kantumruy-pro-khmer-700-normal.woff2") format("woff2"); font-weight: 700 900; font-display: block; size-adjust: 108%; unicode-range: U+1780-17FF, U+19E0-19FF, U+200B-200D, U+25CC; }
-@font-face { font-family: "Outfit"; src: url("/fonts/outfit-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-display: block; }
-@font-face { font-family: "Outfit"; src: url("/fonts/outfit-latin-500-normal.woff2") format("woff2"); font-weight: 500; font-display: block; }
-@font-face { font-family: "Outfit"; src: url("/fonts/outfit-latin-600-normal.woff2") format("woff2"); font-weight: 600; font-display: block; }
-@font-face { font-family: "Outfit"; src: url("/fonts/outfit-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-display: block; }
-@font-face { font-family: "Outfit"; src: url("/fonts/outfit-latin-800-normal.woff2") format("woff2"); font-weight: 800 900; font-display: block; }
+/* Outfit: the same line height, its box centre moved up half the gap between Latin and Khmer optical centres, so
+   both scripts sit within 1 px of the centre line icons use (owner 2026-12-11; design/check.cjs alignProbe) */
+@font-face { font-family: "Outfit"; src: url("/fonts/outfit-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-display: block; ascent-override: 86.25%; descent-override: 24.75%; }
+@font-face { font-family: "Outfit"; src: url("/fonts/outfit-latin-500-normal.woff2") format("woff2"); font-weight: 500; font-display: block; ascent-override: 96.5%; descent-override: 29.5%; }
+@font-face { font-family: "Outfit"; src: url("/fonts/outfit-latin-600-normal.woff2") format("woff2"); font-weight: 600; font-display: block; ascent-override: 96.5%; descent-override: 29.5%; }
+@font-face { font-family: "Outfit"; src: url("/fonts/outfit-latin-700-normal.woff2") format("woff2"); font-weight: 700; font-display: block; ascent-override: 86.25%; descent-override: 24.75%; }
+@font-face { font-family: "Outfit"; src: url("/fonts/outfit-latin-800-normal.woff2") format("woff2"); font-weight: 800 900; font-display: block; ascent-override: 86.25%; descent-override: 24.75%; }
 @font-face { font-family: "JetBrains Mono"; src: url("/fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-display: block; }
 @font-face { font-family: "JetBrains Mono"; src: url("/fonts/jetbrains-mono-latin-500-normal.woff2") format("woff2"); font-weight: 500 700; font-display: block; }
 

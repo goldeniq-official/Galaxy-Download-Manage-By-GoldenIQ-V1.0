@@ -42,6 +42,68 @@ function rulesProbe(allowHcBorders) {
   return [...new Set(bad)];
 }
 
+// --- one centre line per row (owner 2026-12-11) --------------------------------
+// In every visible flex row with align-items:center, each item's optical centre is within `tol` px of the line's
+// centre. Optical centre: for text, the middle of the script's body glyph ("x" for Latin and mono, "ក" for Khmer)
+// placed on the run's real baseline (a zero-size marker); for an item without text (icon, field), its box centre.
+// Wrapping rows are split into lines; absolute/fixed children are skipped. Returns "row > item ±Npx" strings.
+function alignProbe(opt) {
+  const { scope, tol = 1 } = opt || {};
+  const bad = [];
+  const cv = document.createElement("canvas").getContext("2d");
+  const name = el => el.tagName.toLowerCase() + (typeof el.className === "string" && el.className.trim() ? "." + el.className.trim().split(/\s+/).join(".") : "");
+  const visible = el => { const c = getComputedStyle(el); return c.display !== "none" && c.visibility !== "hidden" && c.position !== "absolute" && c.position !== "fixed"; };
+  function textCentre(t) {
+    const el = t.parentElement, c = getComputedStyle(el);
+    // the marker shares the run's line (a bare run in a flex row is its own anonymous item: wrap it for the moment)
+    const w = document.createElement("span"), mk = document.createElement("span");
+    mk.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline;padding:0;margin:0";
+    t.replaceWith(w); w.append(t, mk);
+    const base = mk.getBoundingClientRect().bottom;
+    w.replaceWith(t);
+    cv.font = `${c.fontStyle} ${c.fontWeight} ${c.fontSize} ${c.fontFamily}`;
+    const m = cv.measureText(/[\u1780-\u17ff]/.test(t.textContent) ? "ក" : "x");
+    return base - (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
+  }
+  const firstText = el => { const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, { acceptNode: n => n.textContent.trim() && n.parentElement.closest("svg") == null ? 1 : 3 }); return w.nextNode(); };
+  for (const row of document.querySelectorAll(scope || "body *")) {
+    const cs = getComputedStyle(row);
+    if (!/flex/.test(cs.display) || !/^row/.test(cs.flexDirection) || cs.alignItems !== "center" || row.closest("[inert]") || cs.visibility === "hidden") continue;
+    const rr = row.getBoundingClientRect();
+    if (!rr.width || !rr.height) continue;
+    const items = [];
+    for (const n of row.childNodes) {
+      if (n.nodeType === 1) {
+        if (!visible(n) || getComputedStyle(n).display === "contents") continue;
+        const r = n.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+        let t = n.tagName === "INPUT" ? null : firstText(n);
+        // a block of several lines (name over path) is centred as a box
+        if (t && r.height > 1.4 * (parseFloat(getComputedStyle(t.parentElement).lineHeight) || 20)) t = null;
+        items.push({ top: r.top, bottom: r.bottom, c: t ? textCentre(t) : (r.top + r.bottom) / 2, label: name(n) });
+      } else if (n.nodeType === 3 && n.textContent.trim()) {
+        const rg = document.createRange(); rg.selectNodeContents(n); const r = rg.getBoundingClientRect();
+        if (r.width) items.push({ top: r.top, bottom: r.bottom, c: textCentre(n), label: JSON.stringify(n.textContent.trim().slice(0, 16)) });
+      }
+    }
+    if (items.length < 2 && cs.flexWrap === "nowrap" && !items.some(i => i.label.startsWith('"'))) continue;
+    const lines = [];
+    for (const it of items) {
+      const l = lines.find(l => it.top < l.bottom - 2 && it.bottom > l.top + 2);
+      if (l) { l.items.push(it); l.top = Math.min(l.top, it.top); l.bottom = Math.max(l.bottom, it.bottom); } else lines.push({ top: it.top, bottom: it.bottom, items: [it] });
+    }
+    const pt = rr.top + parseFloat(cs.paddingTop), pb = rr.bottom - parseFloat(cs.paddingBottom);
+    for (const l of lines) {
+      const mid = lines.length === 1 ? (pt + pb) / 2 : (l.top + l.bottom) / 2;
+      for (const it of l.items) {
+        const d = it.c - mid;
+        if (Math.abs(d) > tol) bad.push(`${name(row)} > ${it.label} ${d > 0 ? "+" : ""}${d.toFixed(1)}px`);
+      }
+    }
+  }
+  return [...new Set(bad)];
+}
+
 // --- horizontal overflow / offscreen (DOM) ----------------------------------
 function layoutProbe() {
   const out = { hClip: [], ellipsis: 0, offscreen: [] };
@@ -229,7 +291,7 @@ async function selfTest(browser, base) {
   return { expect, rules, clips, focus: focus.map(f => ({ label: f.label, ok: f.ok, px3: f.px3, need: f.need })) };
 }
 
-module.exports = { rulesProbe, layoutProbe, clipRun, fontRun, focusRun };
+module.exports = { rulesProbe, layoutProbe, alignProbe, clipRun, fontRun, focusRun };
 if (require.main === module) (async () => {
   const { chromium } = require("playwright-core");
   await new Promise(r => server.listen(0, "127.0.0.1", r));

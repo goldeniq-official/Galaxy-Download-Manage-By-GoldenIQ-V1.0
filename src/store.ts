@@ -5,7 +5,7 @@ import { create } from "zustand";
 import { api, type ImportPreview, type Live, type QueueView, type Row, type Settings, type Tick, type Toast } from "./api";
 import i18n from "./i18n";
 
-export type Nav = "all" | "unfinished" | "done" | `cat:${string}` | `q:${string}`;
+export type Nav = "all" | "unfinished" | "done" | "smart" | `cat:${string}` | `q:${string}`;
 /** the one G7 dialog open at a time */
 export type Dlg = { k: "batch" } | { k: "video"; url?: string } | { k: "import"; pv: ImportPreview } | { k: "refresh"; id: string } | { k: "url"; id: string } | { k: "grab" };
 
@@ -32,6 +32,8 @@ interface S {
   /** Settings dialog open, and its section (Tasks > Scheduler opens "queues") */
   settingsOpen: boolean;
   sec: string;
+  /** the Smart Folders view opens with its "New smart folder" form (sidebar +) */
+  sfNew: boolean;
   setQ: (q: string) => void;
   setNav: (n: Nav) => void;
   setSel: (ids: string[], cur?: string | null) => void;
@@ -67,6 +69,7 @@ export const useStore = create<S>((set, get) => ({
   countdown: null,
   settingsOpen: false,
   sec: "general",
+  sfNew: false,
   setQ: (q) => {
     set({ q });
     void get().refresh();

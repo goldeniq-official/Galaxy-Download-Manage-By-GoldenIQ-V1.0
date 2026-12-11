@@ -6,7 +6,7 @@ import { api, errText, fileName, type Browser, type FolderCheck, type HostLimit,
 import { useStore } from "./store";
 import { bytes } from "./status";
 import { ErrLine, Icon, Modal, Tabs, Toggle } from "./ui";
-import { Components, HelperUpdate, rememberDir } from "./Dialogs";
+import { Components, HelperUpdate } from "./Dialogs";
 import { QueuesSection } from "./Queues";
 
 import { version as VERSION } from "../package.json";
@@ -124,7 +124,7 @@ export function Adv({ children, bare }: { children: ReactNode; bare?: boolean })
 }
 
 export function SettingsView() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const s = useStore((x) => x.settings)! as V2;
   const save = useStore((x) => x.saveSettings);
   const tick = useStore((x) => x.tick);
@@ -134,7 +134,6 @@ export function SettingsView() {
   const [comp, setComp] = useState<{ ytdlp: boolean; ffmpeg: boolean } | null>(null);
   const loadComp = () => void api.componentsState().then(setComp);
   useEffect(loadComp, []);
-  const lang = i18n.language;
   const secs: [string, string, string][] = [
     ["general", "gear-six", t("set.general")],
     ["downloads", "download-simple", t("set.downloads")],
@@ -241,49 +240,18 @@ export function SettingsView() {
               <Opt title={t("set.showDone")} sub={t("set.showDoneS")}>
                 <Toggle on={s.show_done ?? true} label={t("set.showDone")} onChange={(v) => v2({ show_done: v })} />
               </Opt>
+              <Opt title={t("set.sf")} sub={t("set.sfS")}>
+                <button type="button" className="fx btn btn-s" onClick={() => useStore.setState({ settingsOpen: false, nav: "smart", sfNew: false })}>
+                  <Icon n="folder" />
+                  {t("set.open")}
+                </button>
+              </Opt>
               <Opt title={t("set.queues")} sub={t("set.queuesS")}>
                 <button type="button" className="fx btn btn-s" onClick={() => go("queues")}>
                   <Icon n="queue" />
                   {t("set.open")}
                 </button>
               </Opt>
-            </Sec>
-            <Sec id="cats" title={t("set.cats")} sub>
-              {/* one grid: the column names sit once on top, every category is one aligned row */}
-              <div className="cat-grid" role="table" aria-label={t("set.cats")}>
-                <div className="cat-h" role="row">
-                  <span role="columnheader">{t("info.cat")}</span>
-                  <span role="columnheader">{t("set.exts")}</span>
-                  <span role="columnheader">{t("set.sites")}</span>
-                  <span role="columnheader">{t("d.folder")}</span>
-                </div>
-                {s.categories.map((c, i) => {
-                  const nm = lang === "en" ? c.name_en : c.name_km;
-                  const put = (k: "exts" | "sites", v: string) => void save({ categories: s.categories.map((x, j) => (j === i ? { ...x, [k]: v.split(/\s+/).filter(Boolean) } : x)) });
-                  return (
-                    <div className="cat-r" role="row" key={c.id}>
-                      <b role="cell" className="clip1">{nm}</b>
-                      <span role="cell" className="in">
-                        <input aria-label={nm + " · " + t("set.exts")} defaultValue={c.exts.join(" ")} onBlur={(e) => put("exts", e.target.value)} />
-                      </span>
-                      <span role="cell" className="in">
-                        <input aria-label={nm + " · " + t("set.sites")} defaultValue={(c.sites ?? []).join(" ")} onBlur={(e) => put("sites", e.target.value)} />
-                      </span>
-                      <span role="cell" className="cat-dir">
-                        <button type="button" className="fx btn btn-s" aria-label={(c.dir ? fileName(c.dir) : t("set.catDir")) + " · " + nm} data-tip={c.dir || t("set.catDir")} onClick={() => void rememberDir(c.id, false)}>
-                          <Icon n="folder-open" />
-                          <span className="clip1">{c.dir ? fileName(c.dir) : t("set.catDir")}</span>
-                        </button>
-                        {c.dir && (
-                          <button type="button" className="fx mini" aria-label={t("info.forget") + " · " + nm} data-tip={t("info.forget")} onClick={() => void rememberDir(c.id, true)}>
-                            <Icon n="x" />
-                          </button>
-                        )}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
             </Sec>
             <Adv>
               <Opt title={t("set.total")} sub={t("set.totalS")}>

@@ -11,13 +11,18 @@ const now = 1_790_000_000;
 const MB = 1024 * 1024;
 
 const cats = [
-  ["general", "ទូទៅ", "General", "", ""],
-  ["compressed", "ឯកសារបង្ហាប់", "Compressed", "Compressed", "zip rar 7z gz"],
-  ["documents", "ឯកសារ", "Documents", "Documents", "pdf doc docx"],
-  ["music", "តន្ត្រី", "Music", "Music", "mp3 wav m4a"],
-  ["programs", "កម្មវិធី", "Programs", "Programs", "exe msi iso"],
-  ["video", "វីដេអូ", "Video", "Video", "mp4 mkv webm"],
-].map(([id, name_km, name_en, sub, exts]) => ({ id, name_km, name_en, sub, exts: exts.split(" ").filter(Boolean), sites: id === "video" ? ["*.lectures.example.edu"] : [], dir: "" }));
+  ["general", "ផ្សេងៗ", "Other", "", "", "folder"],
+  ["compressed", "ឯកសារបង្ហាប់", "Compressed", "Compressed", "zip rar 7z gz", "file-zip"],
+  ["documents", "ឯកសារ", "Documents", "Documents", "pdf doc docx", "file-doc"],
+  ["music", "តន្ត្រី", "Music", "Music", "mp3 wav m4a", "file-audio"],
+  ["programs", "កម្មវិធី", "Programs", "Programs", "exe msi iso", "app-window"],
+  ["video", "វីដេអូ", "Video", "Video", "mp4 mkv webm avi mov flv ts m4v mpg mpeg wmv 3gp ogv vob", "file-video"],
+].map(([id, name_km, name_en, sub, exts, icon]) => ({ id, name_km, name_en, sub, exts: exts.split(" ").filter(Boolean), sites: id === "video" ? ["*.lectures.example.edu"] : [], dir: "", icon }));
+// ?scene=sf: the Smart Folders mockup (a moved Programs folder, a custom folder with a site rule)
+if (P.get("scene") === "sf") {
+  cats[4].dir = "D:\\Software";
+  cats.push({ id: "f-1", name_km: "មេរៀន YouTube", name_en: "YouTube lessons", sub: "YouTube lessons", exts: ["srt"], sites: ["youtube.com"], dir: "", icon: "hash" });
+}
 
 let settings: Settings = {
   lang: P.get("lang") ?? "km",
@@ -66,9 +71,13 @@ settings.queues = [
 ];
 if (P.get("scene") === "showcase") settings.queues.pop(); // README shots: English-only queue names
 
-const catOf = (n: string) => {
+/** like the backend's pick_category: a site pattern first, then the type, else Other */
+const catOf = (n: string, url = "") => {
   const e = n.split(".").pop()!.toLowerCase();
-  return cats.find((c) => c.exts.includes(e))?.id ?? "general";
+  const host = /^https?:\/\/([^/]+)/.exec(url)?.[1] ?? "";
+  const site = (p: string) => (p.startsWith("*.") ? host === p.slice(2) || host.endsWith(p.slice(1)) : host === p);
+  const all = settings.categories;
+  return (all.find((c) => c.sites.some(site)) ?? all.find((c) => c.exts.includes(e)))?.id ?? "general";
 };
 const DANGER = ["exe", "msi", "bat", "cmd", "ps1", "js", "vbs", "scr", "lnk"];
 let seq = 0;
@@ -77,7 +86,7 @@ function row(name: string, state: string, size: number | null, done: number, ext
   return {
     id: "m" + ++seq, name, url: `https://dl.example.org/${encodeURIComponent(name)}`, dir: settings.download_dir, state, size, done,
     unverified: false, protection: state === "complete" ? "protected" : null, error_code: null, sha256: state === "complete" ? "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" : null,
-    description: null, created_at: now - seq * 60, finished_at: null, category: catOf(name), dangerous: DANGER.includes(ext), ext, queue: null, qpos: null, retries: 0, ...extra,
+    description: null, created_at: now - seq * 60, finished_at: null, category: catOf(name, extra.url), dangerous: DANGER.includes(ext), ext, queue: null, qpos: null, retries: 0, ...extra,
   };
 }
 
@@ -219,6 +228,12 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return { ...settings, hooks: { ...hooks } };
     case "settings_set":
       settings = { ...settings, ...(args.patch as Partial<Settings>) };
+      if ((args.patch as Partial<Settings>).categories) {
+        if (settings.categories.length > 64) return fail("too-many");
+        if (settings.categories.some((c) => !c.name_en.trim())) return fail("bad-name");
+        for (const j of jobs) j.category = catOf(j.name, j.url);
+        rev++;
+      }
       return settings;
     case "snapshot":
       return { rev, jobs: q ? jobs.filter((j) => j.name.toLowerCase().includes(q) || j.url.toLowerCase().includes(q)) : jobs };
