@@ -47,6 +47,7 @@ for (const [name, s] of Object.entries(SCREENS))
     for (const theme of ["dark", "light"])
       test(`${name} ${lang} ${theme}`, async ({ page, context }) => {
         test.slow(theme === "dark" || name.startsWith("set") || name.startsWith("smart")); // focus probe: two screenshots per Tab stop; settings and smart folders have many
+        if (name === "smart-folders") test.setTimeout(15 * 60_000); // every type chip has its own remove button: dozens of Tab stops
         await open(page, `${s.q}&lang=${lang}&theme=${theme}`, s.w, s.h);
         if (s.then) {
           await s.then(page);
@@ -334,6 +335,7 @@ for (const [name, s] of Object.entries(G7))
     for (const theme of ["dark", "light"])
       test(`g7 ${name} ${lang} ${theme}`, async ({ page, context }) => {
         test.slow(theme === "dark" || name.startsWith("set") || name.startsWith("smart")); // focus probe: two screenshots per Tab stop; settings and smart folders have many
+        if (name === "smart-folders") test.setTimeout(15 * 60_000); // every type chip has its own remove button: dozens of Tab stops
         await open(page, `${s.q}&lang=${lang}&theme=${theme}`, s.w, s.h);
         if (s.then) await s.then(page);
         await page.waitForTimeout(400);

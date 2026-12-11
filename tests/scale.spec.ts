@@ -81,7 +81,10 @@ test("1M rows: Latin and Khmer search answer from the backend, Shift+click over 
   await page.locator(".row").first().click();
   await page.locator(".list").evaluate((el) => (el.scrollTop = (el.scrollHeight - el.clientHeight) * 0.3));
   const far = page.locator(".row").nth(10);
-  const n = Number(/file-(\d{7})/.exec((await far.locator("b").textContent()) ?? "")?.[1]);
+  // the page for the new scroll position arrives asynchronously: read the row only once it shows that page
+  const num = async () => Number(/file-(\d{7})/.exec((await far.locator("b").textContent()) ?? "")?.[1] ?? -1);
+  await expect.poll(num).toBeGreaterThan(1000);
+  const n = await num();
   await far.click({ modifiers: ["Shift"] });
   await expect.poll(async () => (await calls(page, "list_ids")).length).toBe(1);
   expect((await calls(page, "list_ids"))[0]).toMatchObject({ offset: 0, limit: n + 1 });
