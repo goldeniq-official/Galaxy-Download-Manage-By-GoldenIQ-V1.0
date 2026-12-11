@@ -20,6 +20,22 @@ async fn p1_10_sha256_sidecar_checks_the_file() {
     none.unwrap();
 }
 
+/// the `.sha256` lookup runs beside the download: a pause after the first checkpoint but before its reply must
+/// not skip it, so the next run looks again and a wrong published hash still blocks the final name
+#[tokio::test(flavor = "multi_thread")]
+async fn p1_10_sha256_sidecar_survives_a_pause_before_its_reply() {
+    let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+    let t = engine("sha-pause", quick());
+    t.engine.hash_sidecar.store(true, std::sync::atomic::Ordering::Relaxed);
+    let id = t.engine.add(t.job(&fx.url(&format!("/p/{}/8/4000000/bad-slow.iso", 48 * MIB)))).unwrap();
+    run_until_checkpoint(&t.engine, &id, Unverified::Ask, std::time::Duration::from_millis(3500)).await;
+    let j = t.engine.job(&id).unwrap();
+    assert!(j.done > 0 && j.sha256_expected.is_none(), "paused with progress, before the reply (done {})", j.done);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(90), t.engine.run(&id, Unverified::Ask, None)).await.unwrap();
+    assert_eq!(r.unwrap_err(), Fail::HashMismatch, "the lookup ran again and its hash was checked");
+    assert_eq!(fx.log().iter().filter(|r| r.target.ends_with("bad-slow.iso.sha256")).count(), 2);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn p1_08_user_agent_global_and_per_site() {
     let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;

@@ -556,12 +556,10 @@ impl Engine {
             }
         }
         let mut job = job;
-        if job.sha256_expected.is_none() && job.done == 0 && self.hash_sidecar.load(std::sync::atomic::Ordering::Relaxed) {
-            if let Some(h) = self.sidecar_hash(&job).await {
-                self.st().conn.execute("UPDATE jobs SET sha256_expected = ?2 WHERE id = ?1", rusqlite::params![id, h]).map_err(s)?;
-                job.sha256_expected = Some(h);
-            }
-        }
+        // not only on the first run: a pause or crash before the lookup's reply must not skip it (SIDECAR_CHECKED)
+        let flags: i64 = self.st().conn.query_row("SELECT flags FROM jobs WHERE id = ?1", [id], |r| r.get(0)).map_err(s)?;
+        let check_sidecar =
+            job.sha256_expected.is_none() && flags & store::SIDECAR_CHECKED == 0 && self.hash_sidecar.load(std::sync::atomic::Ordering::Relaxed);
         let segs = self.st().segments(id).map_err(Fail::Io)?;
         let mut resume = (!segs.is_empty() && job.size.is_some()).then(|| seg::Snapshot {
             epoch: job.epoch,
@@ -651,7 +649,32 @@ impl Engine {
         let rq = seg::Request { url, creds, policy, file: file.clone(), free, resume, limit, checkpoint: &mut cp, live };
         let cfg =
             self.conns.lock().unwrap_or_else(|p| p.into_inner()).for_host(rq.url.host_str().unwrap_or(""), self.cfg.clone(), rq.creds.ua.as_deref());
-        let done = seg::download(rq, cfg).await?;
+        // the `.sha256` check runs beside the download (it is only needed at finalisation), so it no longer delays the
+        // first byte by a whole connection; it holds a connection slot like any connection (per-host limits stay exact)
+        let slots = cfg.slots.clone();
+        let sidecar = async {
+            if !check_sidecar {
+                return Ok(None);
+            }
+            let mut permits = Vec::with_capacity(slots.len());
+            for sl in slots {
+                permits.push(sl.acquire_owned().await.map_err(s)?);
+            }
+            let h = self.sidecar_hash(&job).await;
+            self.st()
+                .conn
+                .execute(
+                    "UPDATE jobs SET sha256_expected = COALESCE(?2, sha256_expected), flags = flags | ?3 WHERE id = ?1",
+                    rusqlite::params![id, h, store::SIDECAR_CHECKED],
+                )
+                .map_err(s)?;
+            Ok::<_, Fail>(h)
+        };
+        let (found, done) = tokio::join!(sidecar, seg::download(rq, cfg));
+        let done = done?;
+        if let Some(h) = found? {
+            job.sha256_expected = Some(h);
+        }
         drop(file); // the writer thread has exited: this was the last handle
         failpoint::hit("before_finalizing");
         self.st().set_state(id, "finalizing", None).map_err(Fail::Io)?;
