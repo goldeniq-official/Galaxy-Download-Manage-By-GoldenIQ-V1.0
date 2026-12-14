@@ -131,7 +131,13 @@ pub fn install(data: &Path, c: &Component, bytes: &[u8]) -> Result<(), String> {
                 let st = {
                     let tar =
                         std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join(r"System32\tar.exe");
-                    std::process::Command::new(&tar).arg("-xf").arg(&z).arg("-C").arg(&stage).arg(inner).status().map_err(|e| e.to_string())?
+                    // tar.exe is a console program: CREATE_NO_WINDOW, or it flashes a console window per file
+                    std::os::windows::process::CommandExt::creation_flags(
+                        std::process::Command::new(&tar).arg("-xf").arg(&z).arg("-C").arg(&stage).arg(inner),
+                        0x0800_0000,
+                    )
+                    .status()
+                    .map_err(|e| e.to_string())?
                 };
                 #[cfg(unix)]
                 let st = if tarball {

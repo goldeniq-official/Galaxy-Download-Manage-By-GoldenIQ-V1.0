@@ -281,6 +281,8 @@ pub fn power(action: &str, force: bool) -> Result<(), String> {
     match action {
         "shutdown" => {
             let mut c = std::process::Command::new(system32("shutdown.exe"));
+            // a console program: without CREATE_NO_WINDOW it flashes a console window
+            std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
             c.args(["/s", "/t", "0"]);
             if force {
                 c.arg("/f");
@@ -450,15 +452,36 @@ pub fn wake_task_name(id: &str) -> String {
     format!(r"\GoldenIQ\GDM wake {id}")
 }
 
-/// create, replace or delete the wake tasks (in the background; failures are not fatal: the queue still runs
-/// on time when the PC is awake)
+/// the wake tasks a settings save changes: (task name, new XML or None = delete). A queue whose task is the same
+/// before and after is left alone, and a removed queue's task is deleted.
+pub fn wake_changes(old: &[crate::queue::Queue], new: &[crate::queue::Queue], exe: &Path) -> Vec<(String, Option<String>)> {
+    let xml = |qs: &[crate::queue::Queue], id: &str| qs.iter().find(|q| q.id == id).and_then(|q| wake_task_xml(q, exe));
+    let mut ids: Vec<&str> = new.iter().chain(old).map(|q| q.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.into_iter()
+        .filter_map(|id| {
+            let (a, b) = (xml(old, id), xml(new, id));
+            (a != b).then(|| (wake_task_name(id), b))
+        })
+        .collect()
+}
+
+/// create, replace or delete the wake tasks that changed (in the background; failures are not fatal: the queue
+/// still runs on time when the PC is awake)
 #[cfg(unix)]
-pub fn sync_wake_tasks(_queues: &[crate::queue::Queue]) {}
+pub fn sync_wake_tasks(_old: &[crate::queue::Queue], _new: &[crate::queue::Queue]) {}
 
 #[cfg(windows)]
-pub fn sync_wake_tasks(queues: &[crate::queue::Queue]) {
+pub fn sync_wake_tasks(old: &[crate::queue::Queue], new: &[crate::queue::Queue]) {
+    use std::os::windows::process::CommandExt;
+    // schtasks.exe is a console program: started from GUI gdm.exe without this, each run flashes a console window
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Ok(exe) = std::env::current_exe() else { return };
-    let jobs: Vec<(String, Option<String>)> = queues.iter().map(|q| (wake_task_name(&q.id), wake_task_xml(q, &exe))).collect();
+    let jobs = wake_changes(old, new, &exe);
+    if jobs.is_empty() {
+        return;
+    }
     std::thread::spawn(move || {
         let schtasks = system32("schtasks.exe");
         for (name, xml) in jobs {
@@ -467,12 +490,17 @@ pub fn sync_wake_tasks(queues: &[crate::queue::Queue]) {
                     let f = std::env::temp_dir().join(format!("gdm-wake-{}.xml", std::process::id()));
                     let utf16: Vec<u8> = std::iter::once(0xFEFFu16).chain(x.encode_utf16()).flat_map(|u| u.to_le_bytes()).collect();
                     if std::fs::write(&f, utf16).is_ok() {
-                        let _ = std::process::Command::new(&schtasks).args(["/Create", "/TN", &name, "/XML"]).arg(&f).arg("/F").output();
+                        let _ = std::process::Command::new(&schtasks)
+                            .args(["/Create", "/TN", &name, "/XML"])
+                            .arg(&f)
+                            .arg("/F")
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .output();
                         let _ = std::fs::remove_file(&f);
                     }
                 }
                 None => {
-                    let _ = std::process::Command::new(&schtasks).args(["/Delete", "/TN", &name, "/F"]).output();
+                    let _ = std::process::Command::new(&schtasks).args(["/Delete", "/TN", &name, "/F"]).creation_flags(CREATE_NO_WINDOW).output();
                 }
             }
         }
@@ -493,6 +521,26 @@ mod tests {
         }
         assert_eq!(open_file(Path::new("C:/Windows/System32/calc.exe"), "calc.exe"), Err("dangerous".into()), "dangerous types never open directly");
         assert_eq!(open_file(Path::new("C:/definitely/missing.pdf"), "missing.pdf"), Err("missing".into()));
+    }
+
+    /// a settings save that changes no wake task runs no schtasks.exe (each run flashed a console on every click);
+    /// turning wake off or deleting the queue deletes its task
+    #[test]
+    fn wake_changes_only_what_changed() {
+        let exe = Path::new("C:/x/gdm.exe");
+        let plain =
+            vec![crate::queue::Queue { id: "main".into(), ..Default::default() }, crate::queue::Queue { id: "sync".into(), ..Default::default() }];
+        assert!(wake_changes(&plain, &plain, exe).is_empty(), "nothing changed: no schtasks.exe at all");
+        let mut waking = plain.clone();
+        waking[0].wake = true;
+        waking[0].schedule = gdm_core::sched::Schedule { enabled: true, start: Some("02:30".into()), days: 1, ..Default::default() };
+        let c = wake_changes(&plain, &waking, exe);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].0, wake_task_name("main"));
+        assert!(c[0].1.is_some(), "wake on: create");
+        assert!(wake_changes(&waking, &waking, exe).is_empty(), "same task: left alone");
+        assert_eq!(wake_changes(&waking, &plain, exe), vec![(wake_task_name("main"), None)], "wake off: delete");
+        assert_eq!(wake_changes(&waking, &plain[1..], exe), vec![(wake_task_name("main"), None)], "queue deleted: delete");
     }
 
     /// Q-04: wake is off by default; when on, the task wakes only on AC power and runs not elevated

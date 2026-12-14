@@ -322,16 +322,18 @@ fn settings_set(app: A, patch: Value) -> R<Settings> {
 }
 
 fn apply_settings(app: &Arc<App>, s: Settings) -> R<Settings> {
-    let wake: Vec<queue::Queue> = s.queues.clone();
     let autostart = s.autostart;
     // the Run entry is written only when the switch changes: rewriting it on every save (a theme change) undid
     // the user's "Disable" in Task Manager's Startup tab
-    let was = std::mem::replace(&mut *lock(&app.settings), s.clone()).autostart;
+    let old = std::mem::replace(&mut *lock(&app.settings), s.clone());
+    let was = old.autostart;
     app.save_settings()?;
     app.apply_limit();
-    // a debug build never rewrites the installed GDM's wake tasks or Run entry (they point at gdm.exe)
+    // a debug build never rewrites the installed GDM's wake tasks or Run entry (they point at gdm.exe). Only the
+    // tasks that changed: running schtasks.exe for every queue on every save flashed a console per queue on
+    // every click (owner, 2026-12-14)
     if !cfg!(debug_assertions) {
-        os::sync_wake_tasks(&wake);
+        os::sync_wake_tasks(&old.queues, &s.queues);
     }
     if let Some(h) = HANDLE.get() {
         #[cfg(unix)]
