@@ -29,7 +29,11 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
 // http(s) source sends that file; an MSE player (blob:, most video sites) sends the address of the frame that plays
 // it, which GDM reads with yt-dlp. The button lives in a closed shadow root over the video's visible part; the page
 // can still cover or imitate it, so it is only a trigger: GDM checks what arrives like any other link.
-const playable = (v: HTMLVideoElement) => /^(https?|blob):/i.test(v.currentSrc || v.src || v.querySelector("source")?.src || "");
+// A visible <audio> player (controls shown) gets "Download audio" the same way (IDM checks audio elements too); the
+// button sits just above it, since an audio bar is too low to hold it.
+const MEDIA = "video, audio";
+const isAudio = (v: HTMLMediaElement) => v.localName === "audio";
+const playable = (v: HTMLMediaElement) => /^(https?|blob):/i.test(v.currentSrc || v.src || v.querySelector("source")?.src || "");
 void (async () => {
   if (!/^https?:/.test(location.href)) return;
   const top = await chrome.runtime.sendMessage({ t: "vhover" }).catch(() => null);
@@ -38,7 +42,7 @@ void (async () => {
   if (window.top === window) {
     let last = -1;
     const report = () => {
-      const n = [...document.querySelectorAll("video")].filter(playable).length;
+      const n = [...document.querySelectorAll<HTMLMediaElement>(MEDIA)].filter((v) => playable(v) && (!isAudio(v) || v.getBoundingClientRect().width > 0)).length; // a hidden <audio> is a page sound
       if (n !== last) void chrome.runtime.sendMessage({ t: "videos", n: (last = n) }).catch(() => {});
     };
     setInterval(report, 2000);
@@ -65,12 +69,13 @@ void (async () => {
   label.textContent = chrome.i18n.getMessage("videoButton");
   btn.append(svg, label);
   root.append(style, btn);
-  let target: HTMLVideoElement | null = null;
+  let target: HTMLMediaElement | null = null;
   let hideAt = 0;
-  const visible = (v: HTMLVideoElement) => {
+  const visible = (v: HTMLMediaElement) => {
     const r = v.getBoundingClientRect();
     const x1 = Math.max(r.left, 0), y1 = Math.max(r.top, 0), x2 = Math.min(r.right, innerWidth), y2 = Math.min(r.bottom, innerHeight);
-    return x2 - x1 >= 200 && y2 - y1 >= 112 ? { x1, y1, x2, y2 } : null; // no button on thumbnails and hover previews
+    // no button on thumbnails and hover previews; an audio bar only needs to be shown (a hidden <audio> is 0x0)
+    return x2 - x1 >= 200 && y2 - y1 >= (isAudio(v) ? 20 : 112) ? { x1, y1, x2, y2 } : null;
   };
   const place = () => {
     const r = target && target.isConnected ? visible(target) : null;
@@ -80,6 +85,16 @@ void (async () => {
     const parent = fs && fs !== target && fs.contains(target) ? fs : document.documentElement;
     if (host.parentNode !== parent) parent.appendChild(host);
     host.style.display = "block";
+    const audio = isAudio(target!);
+    const word = chrome.i18n.getMessage(audio ? "audioButton" : "videoButton");
+    if (label.textContent !== word) label.textContent = word;
+    if (audio) {
+      // above the bar when there is room, else below it
+      const h = btn.offsetHeight;
+      host.style.left = `${Math.round(r.x2 - btn.offsetWidth)}px`;
+      host.style.top = `${Math.round(r.y1 - h - 6 >= 0 ? r.y1 - h - 6 : r.y2 + 6)}px`;
+      return;
+    }
     host.style.left = `${Math.round(r.x2 - btn.offsetWidth - 12)}px`;
     host.style.top = `${Math.round(r.y1 + 12)}px`;
   };
@@ -93,7 +108,7 @@ void (async () => {
       requestAnimationFrame(() => {
         pending = false;
         if (e.composedPath().includes(host)) return void (hideAt = 0);
-        const hit = [...document.querySelectorAll("video")].find((v) => {
+        const hit = [...document.querySelectorAll<HTMLMediaElement>(MEDIA)].find((v) => {
           if (!playable(v)) return false;
           const r = visible(v);
           if (!r || e.clientX < r.x1 || e.clientX > r.x2 || e.clientY < r.y1 || e.clientY > r.y2) return false;

@@ -377,11 +377,14 @@ async function sendLinks(urls: string[], referrer: string | null, storeId?: stri
   }
 }
 
-// ---- page video button (D5) + streams seen on the network (IDM parity: HLS / DASH / direct media) ----
-// Only on sites the user turned the video button on for (D5), never on YouTube in the Chrome build (M-07).
+// ---- page video button + streams seen on the network (IDM parity: HLS / DASH / direct media / audio) ----
+// On every site except those the user turned off in the popup, never on YouTube in the Chrome build (M-07).
 // A detected stream is offered in the popup; choosing it sends its address to GDM, which reads it with yt-dlp
 // without cookies (M-08), exactly like a page address.
 const STREAM = /\.(m3u8|mpd|mp4|webm|m4v|mov)$/i;
+// audio files a page plays; offered only from min_kb up (GDM's own "smaller files are not caught" size), so the
+// click and notification sounds of a page are not listed. Their size is known only from the response headers.
+const AUDIO = /\.(mp3|m4a|aac|ogg|oga|opus|flac|wav)$/i;
 const streams = new Map<number, { url: string; kind: string }[]>();
 const players = new Map<number, number>();
 const top = new Map<number, string>(); // tab -> the page it shows
@@ -418,16 +421,41 @@ chrome.webRequest.onBeforeRequest.addListener(
     } catch {
       return undefined;
     }
-    if (!STREAM.test(path) || !videoOn(page) || onYouTube(frame) || d.url.length > 8192) return undefined;
-    const list = streams.get(d.tabId) ?? [];
-    if (!list.some((s) => s.url === d.url) && list.length < 20) {
-      list.push({ url: d.url, kind: path.match(STREAM)![1].toLowerCase() });
-      streams.set(d.tabId, list);
-      badge(d.tabId);
-    }
+    if (STREAM.test(path)) offer(d.tabId, d.url, path.match(STREAM)![1], page, frame);
     return undefined;
   },
   { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "media", "xmlhttprequest", "other"] },
+);
+function offer(tabId: number, url: string, kind: string, page: string, frame: string) {
+  if (!videoOn(page) || onYouTube(frame) || url.length > 8192) return;
+  const list = streams.get(tabId) ?? [];
+  if (!list.some((s) => s.url === url) && list.length < 20) {
+    list.push({ url, kind: kind.toLowerCase() });
+    streams.set(tabId, list);
+    badge(tabId);
+  }
+}
+chrome.webRequest.onHeadersReceived.addListener(
+  (d) => {
+    if (d.tabId < 0) return undefined;
+    let path = "";
+    try {
+      path = new URL(d.url).pathname;
+    } catch {
+      return undefined;
+    }
+    const kind = path.match(AUDIO)?.[1];
+    if (!kind) return undefined;
+    const h = (n: string) => d.responseHeaders?.find((x) => x.name.toLowerCase() === n)?.value ?? "";
+    // a player asks by range (206): the whole size is after the "/" of Content-Range
+    const total = Number(h("content-range").split("/")[1] ?? "") || (d.statusCode === 200 ? Number(h("content-length")) : 0);
+    if (!(total >= (policy?.min_kb ?? 1024) * 1024)) return undefined;
+    const frame = (d as { documentUrl?: string }).documentUrl ?? d.initiator ?? "";
+    offer(d.tabId, d.url, kind, top.get(d.tabId) ?? frame, frame);
+    return undefined;
+  },
+  { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "other"] },
+  ["responseHeaders"],
 );
 chrome.tabs.onRemoved.addListener((id) => {
   streams.delete(id);

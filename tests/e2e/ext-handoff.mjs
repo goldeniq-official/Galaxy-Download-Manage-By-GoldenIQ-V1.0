@@ -63,6 +63,9 @@ const ctx = await chromium.launchPersistentContext(prof, {
 try {
   let [sw] = ctx.serviceWorkers();
   if (!sw) sw = await ctx.waitForEvent("serviceworker");
+  // the worker's first hello (sent before any stub) must have failed first: while it is in flight, hello() hands every
+  // caller that same answer (single flight), so the first download of the test went uncaught now and then
+  await until(async () => "connected" in (await sw.evaluate(() => chrome.storage.local.get("connected"))), 30_000);
   await ctx.addCookies([{ name: "sid", value: "S1", domain: "127.0.0.1", path: "/" }]);
   // stub: `mode` decides the answer to a handoff; every message is recorded
   const stub = (mode) =>

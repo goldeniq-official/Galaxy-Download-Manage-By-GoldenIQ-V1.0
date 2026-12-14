@@ -79,5 +79,8 @@
   },
   "videoButton": {
     "message": "Download video"
+  },
+  "audioButton": {
+    "message": "Download audio"
   }
 }

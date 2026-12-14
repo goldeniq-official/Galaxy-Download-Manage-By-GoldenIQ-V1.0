@@ -38,6 +38,16 @@ const until = async (f, ms = 10_000) => {
 };
 
 const srv = http.createServer((q, r) => {
+  // audio: a 2 MB song in a visible player, a 10 KB page sound in a hidden one (below GDM's 1024 KB min_kb)
+  if (q.url === "/song.mp3" || q.url === "/click.mp3") {
+    const body = Buffer.alloc(q.url === "/song.mp3" ? 2 * 1024 * 1024 : 10 * 1024);
+    r.writeHead(200, { "content-type": "audio/mpeg", "content-length": body.length });
+    return r.end(body);
+  }
+  if (q.url === "/audio") {
+    r.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    return r.end(`<!doctype html><title>a</title><style>body{margin:0;padding:120px 40px}</style><audio controls preload="auto" src="/song.mp3" style="width:320px"></audio><audio preload="auto" src="/click.mp3"></audio>`);
+  }
   r.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   r.end(`<!doctype html><title>v</title><style>body{margin:0}video{display:block;width:320px;height:180px;margin:0 0 20px}</style><video src="/a.mp4"></video><video><source src="/b.webm"></video><video src="blob:x"></video><video></video><video src="/small.mp4" style="width:160px;height:90px"></video><script>fetch("/hls/master.m3u8?token=t1")</script>`);
 });
@@ -67,16 +77,16 @@ try {
   await sleep(3000);
   const tabId = await sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url?.startsWith(u))?.id, base);
   const badge = () => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
-  const streamsOf = async () => {
+  const streamsOf = async (id = tabId) => {
     const pg = await ctx.newPage();
     await pg.goto(sw.url().replace("background.js", "popup.html"));
-    const r = await pg.evaluate((id) => chrome.runtime.sendMessage({ t: "popup", tab: id }), tabId);
+    const r = await pg.evaluate((i) => chrome.runtime.sendMessage({ t: "popup", tab: i }), id);
     await pg.close();
     return r?.streams ?? [];
   };
   const videoSent = async () => (await sw.evaluate(() => globalThis.__sent)).filter((m) => m.t === "video");
   // the button: a <gdm-video> host whose closed shadow root holds it; shown = display block
-  const button = () => page.evaluate(() => {
+  const button = (pg = page) => pg.evaluate(() => {
     const h = document.querySelector("gdm-video");
     if (!h || globalThis.getComputedStyle(h).display === "none") return null;
     const r = h.getBoundingClientRect();
@@ -122,6 +132,27 @@ try {
   await sleep(800);
   check((await button()) === null, "a small preview (160x90) gets no button");
 
+  // audio (IDM checks <audio> too): the song is offered and gets "Download audio" above its bar; the page sound does not
+  const pa = await ctx.newPage();
+  await pa.goto(base + "/audio");
+  const aTab = await sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, base + "/audio");
+  await until(async () => (await streamsOf(aTab)).length > 0, 8000);
+  await sleep(1000);
+  const as = await streamsOf(aTab);
+  check(as.length === 1 && as[0].url === base + "/song.mp3" && as[0].kind === "mp3", `a played audio file from min_kb up is offered, a 10 KB page sound is not (${JSON.stringify(as)})`);
+  const ab = await pa.locator("audio").first().boundingBox();
+  await pa.mouse.move(ab.x + 100, ab.y + ab.height / 2);
+  check(await until(async () => !!(await button(pa)), 3000), "the mouse over a visible audio player shows the button");
+  const bb = await button(pa);
+  check(!!bb && bb.y + bb.h <= ab.y && bb.x + bb.w <= ab.x + ab.width + 1, `the audio button sits just above the bar (${JSON.stringify({ bb, ab })})`);
+  const nA = (await videoSent()).length;
+  await pa.mouse.move(bb.x + bb.w / 2, bb.y + bb.h / 2);
+  await pa.mouse.down();
+  await pa.mouse.up();
+  await until(async () => (await videoSent()).length > nA, 3000);
+  check((await videoSent())[nA]?.page === base + "/song.mp3", "a click on the audio button sends the audio file");
+  await pa.close();
+
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.mouse.move(600, 5);
   await until(async () => !(await button()), 4000);
@@ -153,13 +184,14 @@ try {
   await sleep(800);
   check((await button()) === null && (await streamsOf()).length === 0, "turned off for this site: no button and no stream recorded");
 
+  const n0 = (await videoSent()).length;
   const popup = await ctx.newPage();
   await popup.goto(sw.url().replace("background.js", "popup.html"));
   await popup.evaluate(() => chrome.runtime.sendMessage({ t: "video", page: "https://www.youtube.com/watch?v=abc" }));
   await popup.evaluate((u) => chrome.runtime.sendMessage({ t: "video", page: u }), m3u8?.url);
-  await until(async () => (await videoSent()).length >= 3, 3000);
+  await until(async () => (await videoSent()).length > n0, 3000);
   const sent = await videoSent();
-  check(sent.length === 3 && sent[2].page === m3u8?.url, `a chosen stream goes to GDM as {t:"video"}, YouTube never (sent: ${JSON.stringify(sent)})`);
+  check(sent.length === n0 + 1 && sent[n0].page === m3u8?.url && !sent.some((m) => m.page.includes("youtube.com")), `a chosen stream goes to GDM as {t:"video"}, YouTube never (sent: ${JSON.stringify(sent)})`);
 } finally {
   await ctx.close();
   fs.rmSync(ext, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
