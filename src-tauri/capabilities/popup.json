@@ -26,6 +26,7 @@
     "allow-job-remove",
     "allow-job-open",
     "allow-job-folder",
+    "allow-job-drag",
     "allow-job-detail",
     "allow-queue-list",
     "allow-queue-put",

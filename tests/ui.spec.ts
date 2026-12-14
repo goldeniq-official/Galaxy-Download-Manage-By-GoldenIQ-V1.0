@@ -616,6 +616,30 @@ test("v2 window C: a program opens its folder on Enter; Open asks before running
   await expect.poll(async () => (await calls(page, "job_open")).length).toBe(1);
 });
 
+test("v2 window C: the file is dragged out by its header after 4 px (IDM's complete dialog); a click is not a drag; A and B have no drag", async ({ page }) => {
+  await open(page, "w=dl&mockState=c&lang=en", 520, 388);
+  const head = page.locator(".prow.pdrag");
+  await expect(head).toHaveCount(1);
+  await expect(head).toHaveAttribute("data-tip", "Drag the file to a folder, the desktop or an app");
+  const b = (await head.boundingBox())!;
+  await page.mouse.move(b.x + 20, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 22, b.y + b.height / 2); // 2 px: still a click
+  await page.mouse.up();
+  expect(await calls(page, "job_drag")).toHaveLength(0);
+  await page.mouse.move(b.x + 20, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 40, b.y + b.height / 2, { steps: 4 });
+  await expect.poll(async () => (await calls(page, "job_drag")).length).toBe(1);
+  await page.mouse.move(b.x + 80, b.y + b.height / 2, { steps: 4 }); // one drag per press
+  await page.mouse.up();
+  expect(await calls(page, "job_drag")).toHaveLength(1);
+  for (const v of ["a", "b"]) {
+    await open(page, `w=dl&mockState=${v}&lang=en`, 520, 388);
+    await expect(page.locator(".pdrag")).toHaveCount(0);
+  }
+});
+
 test("v2 list: Ctrl+click, Shift+click and Ctrl+A select; Delete and the toolbar act on every selected row", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1100, 700);
   const rows = page.locator(".row");

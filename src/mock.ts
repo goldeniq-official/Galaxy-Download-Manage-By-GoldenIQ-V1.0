@@ -537,6 +537,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
     }
     case "job_open":
     case "job_folder":
+    case "job_drag":
       return P.get("missing") === "1" ? fail("missing") : null;
     case "popup_job":
       return POP ? jobs[0]?.id ?? null : null;

@@ -285,6 +285,8 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .pdir { font-weight: 500; color: var(--tx-2); }
 .prow { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .prow.tight { gap: 8px; }
+/* the complete view's file: it can be dragged out (Popup.tsx Head) */
+.prow.pdrag { cursor: grab; user-select: none; }
 .prow.end { align-items: flex-end; }
 .prow > .sp { flex: 1; }
 .pcol { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }

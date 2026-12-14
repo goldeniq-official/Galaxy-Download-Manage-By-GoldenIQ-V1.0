@@ -645,6 +645,7 @@
     "h": "{{h}} h {{m}} min"
   },
   "pop": {
+    "drag": "Drag the file to a folder, the desktop or an app",
     "titleA": "Download file",
     "titleC": "Download complete",
     "live": "Already downloading while you choose",

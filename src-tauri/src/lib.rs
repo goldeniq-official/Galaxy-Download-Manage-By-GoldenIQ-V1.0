@@ -983,6 +983,18 @@ fn job_open(app: A, w: tauri::WebviewWindow, id: String) -> R<()> {
     os::open_file(&p, &j.name)
 }
 
+/// the done window's file dragged out (IDM's complete dialog). X-02: the path comes from the database, by id, and
+/// only for this window's own finished file
+#[tauri::command]
+fn job_drag(app: A, w: tauri::WebviewWindow, id: String) -> R<()> {
+    own(&w, &id)?;
+    let (p, j) = finished_path(&app, &id)?;
+    if j.state != "complete" {
+        return Err("not-openable".into());
+    }
+    os::drag_file(&p)
+}
+
 #[tauri::command]
 fn job_folder(app: A, w: tauri::WebviewWindow, id: String) -> R<()> {
     own(&w, &id)?;
@@ -1637,6 +1649,7 @@ GDM cannot open its data and will close.
             job_remove,
             job_open,
             job_folder,
+            job_drag,
             job_page,
             job_desc,
             job_conns,

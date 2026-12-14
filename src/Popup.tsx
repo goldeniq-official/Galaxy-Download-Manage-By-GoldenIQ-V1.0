@@ -108,9 +108,26 @@ function useKeys(enter: () => void, esc: () => void) {
   });
 }
 
-function Head({ r, meta }: { r: Row; meta: string }) {
+/** `drag` (complete view): press on the file and move 4 px to drag it out, like IDM's complete dialog; a click stays a click */
+function Head({ r, meta, drag }: { r: Row; meta: string; drag?: () => void }) {
+  const { t } = useTranslation();
+  const down = (e: { button: number; clientX: number; clientY: number }) => {
+    if (!drag || e.button !== 0) return;
+    const [x, y] = [e.clientX, e.clientY];
+    const move = (m: PointerEvent) => {
+      if (Math.abs(m.clientX - x) + Math.abs(m.clientY - y) < 4) return;
+      stop();
+      drag();
+    };
+    const stop = () => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", stop);
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", stop);
+  };
   return (
-    <div className="prow">
+    <div className={drag ? "prow pdrag" : "prow"} onPointerDown={down} data-tip={drag ? t("pop.drag") : undefined} data-tip-side="bottom">
       <div className={"ptile ft " + ftClass(r.category)} aria-hidden="true">
         <Icon n={ftIcon(r.category)} />
       </div>
@@ -479,7 +496,7 @@ function ViewC({ r }: { r: Row }) {
   const sha = r.sha256;
   return (
     <>
-      <Head r={r} meta={meta} />
+      <Head r={r} meta={meta} drag={r.state === "complete" ? () => void api.drag(r.id).catch(() => {}) : undefined} />
       <div className="prow end pfig">
         <div className="pbig">100%</div>
         <div className="meta pof">{bytes(size)}</div>

@@ -119,6 +119,8 @@ export const api = {
   remove: (id: string, deleteFile: boolean) => call<void>("job_remove", { id, deleteFile }),
   open: (id: string) => call<void>("job_open", { id }),
   folder: (id: string) => call<void>("job_folder", { id }),
+  /** the done window's file dragged out to Explorer or an app (Windows; the mouse button must still be down) */
+  drag: (id: string) => call<void>("job_drag", { id }),
   page: (id: string) => call<void>("job_page", { id }),
   desc: (id: string, text: string) => call<void>("job_desc", { id, text }),
   conns: (id: string, n: number) => call<void>("job_conns", { id, n }),

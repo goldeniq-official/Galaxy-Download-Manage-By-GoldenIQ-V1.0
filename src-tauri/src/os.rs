@@ -82,6 +82,39 @@ pub fn open_file(path: &Path, name: &str) -> Result<(), String> {
     shell_open(&path.display().to_string(), "open")
 }
 
+/// the shell's own data object for a file: what Explorer itself puts on the drag (CF_HDROP and the shell formats)
+#[cfg(windows)]
+fn data_object(path: &Path) -> Result<windows::Win32::System::Com::IDataObject, String> {
+    use windows::Win32::System::Com::IBindCtx;
+    use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName};
+    if !path.is_file() {
+        return Err("missing".into());
+    }
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None::<&IBindCtx>).map_err(|e| e.to_string())?;
+        item.BindToHandler(None::<&IBindCtx>, &BHID_DataObject).map_err(|e| e.to_string())
+    }
+}
+
+/// IDM's complete dialog: the finished file dragged out of GDM's window to Explorer, the desktop, a chat or a mail.
+/// The shell's drag loop with the shell's data object; COPY only, so the file GDM lists stays where it is. Runs on the
+/// window thread (a sync command), while the mouse button is held.
+#[cfg(windows)]
+pub fn drag_file(path: &Path) -> Result<(), String> {
+    use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY};
+    use windows::Win32::UI::Shell::SHDoDragDrop;
+    let data = data_object(path)?;
+    // the result is what the target did (copy or nothing): both are fine, nothing to undo
+    let _ = unsafe { SHDoDragDrop(None, &data, None::<&IDropSource>, DROPEFFECT_COPY) };
+    Ok(())
+}
+
+/// macOS / Linux (P4): no drag-out yet; [Open folder] is there
+#[cfg(unix)]
+pub fn drag_file(_path: &Path) -> Result<(), String> {
+    Err("unsupported".into())
+}
+
 /// the file manager showing the file (macOS: selected in Finder; Linux: its folder)
 #[cfg(unix)]
 pub fn open_folder(path: &Path) -> Result<(), String> {
@@ -562,5 +595,31 @@ mod tests {
         ] {
             assert!(x.contains(need), "{need}");
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod drag_tests {
+    /// what a drop target receives: the file as CF_HDROP (Explorer, the desktop, chat and mail apps read this);
+    /// a file that is gone gives an error, not an empty drag
+    #[test]
+    fn data_object_offers_the_file_as_a_file_drop() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+        use windows::Win32::System::Ole::CF_HDROP;
+        let dir = std::env::temp_dir().join(format!("gdm-drag-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("done.bin");
+        std::fs::write(&file, b"x").unwrap();
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let data = super::data_object(&file).expect("data object");
+        let fmt =
+            FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let hr = unsafe { data.QueryGetData(&fmt) };
+        drop(data);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(hr.is_ok(), "CF_HDROP offered: {hr:?}");
+        assert_eq!(super::data_object(&dir.join("done.bin")).err().as_deref(), Some("missing"));
     }
 }

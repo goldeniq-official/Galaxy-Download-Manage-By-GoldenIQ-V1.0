@@ -24,7 +24,7 @@ ROWS = [
     ("Network", "Auth Basic/Digest/NTLM/Negotiate/Kerberos", "✓", "Basic/Digest/NTLM", "SSPI", "keep", "P2"),
     ("Network", "Site logins តាមថត", "✓", "—", "Credential Manager", "better", "P2"),
     ("Network", "Proxy: system, PAC, manual, SOCKS, bypass", "✓", "HTTP/SOCKS", "WinHTTP PAC + manual + SOCKS5", "keep", "P2"),
-    ("Network", "Proxy ពី browser ដែលចាប់", "✓", "—", "Extension អាន proxy ដែល browser កំពុងប្រើ (<code>chrome.proxy.settings.get</code> / <code>browser.proxy.settings.get</code>, permission <code>proxy</code>: mode, PAC, rules) ហើយផ្ញើជាមួយ handoff ⇒ engine ប្រើ proxy ដដែល។ ពាក្យសម្ងាត់ proxy មិនអាចអានបាន ⇒ ស្នើបញ្ចូលក្នុង GDM ម្ដង (Credential Manager)។ ប្រភព: developer.chrome.com/docs/extensions/reference/api/proxy", "better", "P2"),
+    ("Network", "Proxy ពី browser ដែលចាប់", "✓", "—", "ឥឡូវ: proxy របស់ Windows (WinHTTP/PAC, sysproxy.rs) ដែល Chrome/Edge ប្រើតាមលំនាំដើម។ ការអាន proxy ផ្ទាល់របស់ browser (<code>proxy.settings.get</code>) ផ្លាស់ទៅ P3 (decisions 2026-11-13)", "partial", "P3"),
     ("Network", "Dial-up/RAS redial", "✓", "—", "រង់ចាំបណ្ដាញ + rasdial VPN (D4)", "owner", "P3"),
     ("Browser", "Chrome, Edge, Firefox, Opera, Brave, Vivaldi, fork", "✓", "✓ (ខ្វះ fork)", "Host manifest គ្រប់ទីតាំង (B-07)", "better", "P1"),
     ("Browser", "IE, MSN, AOL, Avant, Maxthon + IE click monitor", "✓", "—", "Browser ស្លាប់ហើយ (D3)", "owner", "—"),
@@ -35,7 +35,7 @@ ROWS = [
     ("Browser", "Context menu: ទាញ / ទាញ link ទាំងអស់", "✓", "ទាញ", "ទាំងពីរ + preview បញ្ជី", "keep", "P1"),
     ("Browser", "ផ្ទាំងវីដេអូលើទំព័រ", "✓", "✓ (រំខាន)", "ប៊ូតុង 'ទាញយកវីដេអូ' ពេល mouse នៅលើវីដេអូ និង 'ទាញយកសំឡេង' លើ &lt;audio&gt; ដែលបង្ហាញ; បើកលំនាំដើម, បិទតាមគេហទំព័រក្នុង popup ឬក្នុង GDM; badge លើ icon extension (2026-12-14, ជំនួស D5)", "keep", "P2"),
     ("Browser", "ផ្ទាំងលើ link ដែលជ្រើស", "✓", "—", "ប៊ូតុង 'ទាញយកតំណ (N)' ក្បែរ mouse ពេលជ្រើសអត្ថបទដែលមាន link; GDM បង្ហាញបញ្ជីឲ្យបញ្ជាក់; មិនបង្ហាញពេលផ្អាក ឬបិទការចាប់លើគេហទំព័រនោះ (2026-12-14)", "keep", "P2"),
-    ("Browser", "ផ្ញើ cookie/referrer/POST", "✓", "✓", "Cookie ក្នុង jar តាម origin។ POST: extension សង្កេត <code>webRequest.onBeforeRequest</code> ជាមួយ <code>requestBody</code> (non-blocking, ប្រើបានក្នុង MV3) ហើយផ្គូរជាមួយ download ⇒ GDM ទាញដោយ POST ដដែល <strong>បន្ទាប់ពីអ្នកប្រើបញ្ជាក់</strong> ព្រោះ POST អាចធ្វើសកម្មភាពម្ដងទៀត (C-02)។ ករណីផ្គូរមិនបាន ⇒ ទុកឱ្យ browser។ ប្រភព: developer.chrome.com/docs/extensions/reference/api/webRequest", "better", "P2"),
+    ("Browser", "ផ្ញើ cookie/referrer/POST", "✓", "✓", "Cookie តាម origin និង referrer: ✓។ POST: ទុកឱ្យ browser ទាញ (extension ឃើញ method ≠ GET ⇒ មិនចាប់, background.ts) ព្រោះ POST អាចធ្វើសកម្មភាពម្ដងទៀត (C-02); POST replay ផ្លាស់ទៅ P3 (decisions 2026-11-13)", "partial", "P3"),
     ("Browser", "Incognito", "✓", "?", "មិនរក្សាប្រវត្តិ (C-05)", "better", "P1"),
     ("Browser", "Toggle ចាប់លើ icon extension", "—", "✓ (លាក់)", "Popup: ស្ថានភាព, បិទការចាប់, ថ្មីៗ, គេហទំព័រនេះ", "better", "P1"),
     ("Browser", "ប៊ូតុង 'Browsers' ដំឡើង extension", "—", "✓", "ក្នុង onboarding + Settings ជាមួយស្ថានភាព", "better", "P1"),
@@ -61,7 +61,7 @@ ROWS = [
     ("Input", "Drag-drop link ទៅ window / drop basket", "✓", "Mac ប៉ុណ្ណោះ", "Windows + basket", "better", "P1"),
     ("Dialogs", "Download Info: ទាញភ្លាមពេលជ្រើសថត, Later+queue, Preview zip", "✓", "ផ្ទាំងសាមញ្ញ", "ផ្ទាំងរួមពេលមានច្រើន (C-03); preview zip P3", "better", "P1"),
     ("Dialogs", "Progress dialog: connection, segment bar, limiter", "✓", "—", "Details pane + ទម្រង់ mini", "better", "P1"),
-    ("Dialogs", "Complete dialog: បើក, ថត, អូសឯកសារចេញ", "✓", "—", "Toast មានសកម្មភាព + dialog ជាជម្រើស", "better", "P1"),
+    ("Dialogs", "Complete dialog: បើក, ថត, អូសឯកសារចេញ", "✓", "—", "ផ្ទាំង C (ទំហំដូចផ្ទាំងទាញ): [បើក] [បើកថត] និងអូសឯកសារចេញពីក្បាលផ្ទាំងទៅ Explorer/ផ្ទៃតុ/កម្មវិធី (SHDoDragDrop, COPY, 2026-12-14)", "keep", "P1"),
     ("Dialogs", "Silent mode", "✓", "—", "", "keep", "P1"),
     ("Dialogs", "Properties: កែ URL/ថត/description/login", "✓", "—", "", "keep", "P1"),
     ("Main", "Column: បង្ហាញ/លាក់/រៀប/តម្រៀប", "✓", "តិច", "", "keep", "P1"),
@@ -90,6 +90,6 @@ for r in ROWS:
 
 PARITY_HTML = ('<p>សរុប %d: រក្សា %d · ល្អជាង %d · ថ្មី %d · សមមូល %d · ម្ចាស់សម្រេច %d។</p>'
                % (len(ROWS), counts.get("keep", 0), counts.get("better", 0), counts.get("new", 0), counts.get("swap", 0), counts.get("owner", 0))
-               + '<p>ផ្នែកខ្លះ (មានចន្លោះសមត្ថភាពដែលសរសេរច្បាស់ ម្ចាស់ទទួលយក 2026-11-09, D14): %d។ ក្រុមដែលរួមក្នុងជួរតែមួយ នៅតែមាន acceptance test ដាច់ៗសម្រាប់មុខងាររងនីមួយៗ។</p>' % counts.get("partial", 0)
+               + '<p>ផ្នែកខ្លះ (មានចន្លោះសមត្ថភាពដែលសរសេរច្បាស់: YouTube និងភាសា ម្ចាស់ទទួលយក 2026-11-09, D14; proxy ពី browser និង POST replay ផ្លាស់ទៅ P3 ក្នុង decisions 2026-11-13): %d។ ក្រុមដែលរួមក្នុងជួរតែមួយ នៅតែមាន acceptance test ដាច់ៗសម្រាប់មុខងាររងនីមួយៗ។</p>' % counts.get("partial", 0)
                + '<div class="tw"><table><thead><tr><th>ក្រុម</th><th>មុខងារ</th><th>IDM</th><th>NDM</th><th>GDM</th><th>ស្ថានភាព</th><th>ដំណាក់</th></tr></thead><tbody>'
                + "".join(_row(r) for r in ROWS) + "</tbody></table></div>")
