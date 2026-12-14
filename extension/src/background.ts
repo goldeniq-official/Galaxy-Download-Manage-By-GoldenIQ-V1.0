@@ -30,22 +30,31 @@ const sendCompat = async (msg: Record<string, unknown>, ms = 3000) => {
 };
 
 let asking: Promise<Catch | null> | null = null;
-/** single flight: downloads that start while GDM is still starting all wait for that one answer */
-function hello(force = false): Promise<Catch | null> {
-  if (asking) return asking;
+let askingQuiet = false;
+let quietAt = 0; // a quiet hello found no GDM: quiet ones wait 5 s, a download still asks (and starts GDM)
+/** single flight: downloads that start while GDM is still starting all wait for that one answer.
+ * quiet (E3): a page loading or the browser starting only asks; it never starts a GDM the user quit */
+function hello(force = false, quiet = false): Promise<Catch | null> {
+  if (asking) return quiet || !askingQuiet ? asking : asking.then((p) => p ?? hello(true));
   // a failure is retried soon: once the user opens GDM (or closes the wrong copy) the next download is caught
-  if (!force && Date.now() - lastHello < (policy ? 60_000 : 5_000)) return Promise.resolve(policy);
-  asking = ask().finally(() => {
-    lastHello = Date.now();
+  const now = Date.now();
+  if (!force && (now - lastHello < (policy ? 60_000 : 5_000) || (quiet && now - quietAt < 5_000))) return Promise.resolve(policy);
+  askingQuiet = quiet;
+  asking = ask(quiet).finally(() => {
+    if (quiet && !policy) quietAt = Date.now();
+    else lastHello = Date.now();
     asking = null;
   });
   return asking;
 }
 
-async function ask(): Promise<Catch | null> {
+async function ask(quiet: boolean): Promise<Catch | null> {
   const browser = BUILD === "firefox" ? "firefox" : navigator.userAgent.includes("Edg/") ? "edge" : navigator.userAgent.includes("OPR/") ? "opera" : "chrome";
   // the bridge may have to start GDM first (up to 15 s); the browser download runs on meanwhile
-  const r = await send({ t: "hello", browser, ver: VER }, 20_000);
+  let r = await send({ t: "hello", browser, ver: VER, ...(quiet ? { quiet } : {}) }, 20_000);
+  if (quiet && r?.error === "rejected") r = await send({ t: "hello", browser, ver: VER }, 20_000); // a GDM before E3
+  // GDM is quit and nobody asked for it: not an error to show (the next download starts it)
+  if (quiet && !r?.ok && r?.error !== "untrusted") return (policy = null);
   policy = r && r.ok ? (r.catch as Catch) : null;
   lastError = policy ? "" : typeof r?.error === "string" ? r.error : "offline";
   await chrome.storage.local.set({ connected: !!policy });
@@ -335,7 +344,7 @@ function menus() {
 // hello at once: GDM's Settings › Browsers says "Connected" right after install and after each browser start
 const ready = () => {
   menus();
-  void hello(true);
+  void hello(true, true);
 };
 chrome.runtime.onInstalled.addListener(ready);
 chrome.runtime.onStartup.addListener(ready);
@@ -399,6 +408,14 @@ const STREAM = /\.(m3u8|mpd|mp4|webm|m4v|mov)$/i;
 // click and notification sounds of a page are not listed. Their size is known only from the response headers.
 const AUDIO = /\.(mp3|m4a|aac|ogg|oga|opus|flac|wav)$/i;
 const streams = new Map<number, { url: string; kind: string }[]>();
+// kept in storage.session (E5): a paused video lets the worker sleep, and the tab's badge still says "1"
+const saveStreams = () => session.set({ streams: Object.fromEntries(streams) }).catch(() => {});
+const streamsLoaded = session
+  .get("streams")
+  .then((s) => {
+    for (const [k, v] of Object.entries((s.streams ?? {}) as Record<string, { url: string; kind: string }[]>)) if (!streams.has(+k) && Array.isArray(v)) streams.set(+k, v);
+  })
+  .catch(() => {});
 const players = new Map<number, number>();
 const top = new Map<number, string>(); // tab -> the page it shows
 // the video button and stream detection are on everywhere (owner 2026-12-14, IDM parity) except the sites the user
@@ -420,7 +437,7 @@ chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
     if (d.tabId < 0) return undefined;
     if (d.type === "main_frame") {
-      streams.delete(d.tabId); // a new page: its streams start over
+      if (streams.delete(d.tabId)) void saveStreams(); // a new page: its streams start over
       top.set(d.tabId, d.url); // each redirect hop fires again: the last one is the page the tab shows
       return undefined;
     }
@@ -445,6 +462,7 @@ function offer(tabId: number, url: string, kind: string, page: string, frame: st
   if (!list.some((s) => s.url === url) && list.length < 20) {
     list.push({ url, kind: kind.toLowerCase() });
     streams.set(tabId, list);
+    void saveStreams();
     badge(tabId);
   }
 }
@@ -471,7 +489,7 @@ chrome.webRequest.onHeadersReceived.addListener(
   ["responseHeaders"],
 );
 chrome.tabs.onRemoved.addListener((id) => {
-  streams.delete(id);
+  if (streams.delete(id)) void saveStreams();
   players.delete(id);
   top.delete(id);
 });
@@ -485,14 +503,14 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     // a frame asks whether to show the video button: GDM connected and allowing it, and not turned off for the
     // TAB's site (an embedded player follows the page it is on)
     const page = (sender.tab?.id != null ? top.get(sender.tab.id) : undefined) ?? sender.tab?.url ?? sender.url ?? "";
-    void Promise.all([hello(), videoReady]).then(([p]) => reply({ on: !!p?.video && /^https?:/i.test(page) && videoOn(page) }), () => reply({ on: false }));
+    void Promise.all([hello(false, true), videoReady]).then(([p]) => reply({ on: !!p?.video && /^https?:/i.test(page) && videoOn(page) }), () => reply({ on: false }));
     return true;
   }
   if (m?.t === "selok" || m?.t === "sel") {
     // the selection button: GDM connected, catching not paused, this site not turned off ("don't catch on this
     // site"), not YouTube; asked when the button would show and again on its click
     const page = sender.tab?.url ?? sender.url ?? "";
-    const allowed = Promise.all([hello(), localSkip()]).then(([p, { paused, sites }]) => !!p && !paused && /^https?:/i.test(page) && !sites.includes(hostOf(page)) && !onYouTube(page));
+    const allowed = Promise.all([hello(false, m.t === "selok"), localSkip()]).then(([p, { paused, sites }]) => !!p && !paused && /^https?:/i.test(page) && !sites.includes(hostOf(page)) && !onYouTube(page));
     if (m.t === "selok") {
       void allowed.then((on) => reply({ on }), () => reply({ on: false }));
       return true;
@@ -533,7 +551,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
   void (async () => {
     const p = await hello(true);
     const st = p ? await send({ t: "status" }) : null;
-    await loaded;
+    await Promise.all([loaded, streamsLoaded]);
     notice = false; // seen: the popup lists them
     void save();
     void badges();

@@ -46,7 +46,8 @@ fn host(origin: String) -> i32 {
                 let env = serde_json::to_vec(&Envelope { origin: origin.clone(), msg: msg.clone() }).unwrap_or_default();
                 // no pipe = GDM is not running: start it at once instead of waiting (a busy pipe still waits, in call)
                 let mut r = call(&pipe, &exe, &env, Duration::ZERO);
-                if r.as_ref().is_err_and(|e| e.starts_with("no GDM")) && !launched && !matches!(msg, Msg::Status {}) {
+                if r.as_ref().is_err_and(|e| e.starts_with("no GDM")) && !launched && !matches!(msg, Msg::Status {} | Msg::Hello { quiet: true, .. })
+                {
                     // B-06: GDM is installed but not running: start it in the tray, then retry (< 3 s ack budget)
                     launched = true;
                     launch(&exe);

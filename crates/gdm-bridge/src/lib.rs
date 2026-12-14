@@ -32,7 +32,14 @@ pub fn chrome_ids() -> impl Iterator<Item = &'static str> {
 #[serde(tag = "t", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Msg {
     /// popup/onboarding: "connected" (J2.2); the reply carries the catch settings the extension applies
-    Hello { browser: String, ver: String },
+    /// `quiet`: asked by a page loading (video/selection button) or the browser starting, not by the user: the
+    /// bridge does not start a GDM the user quit (E3). A download, the popup and a click still start it.
+    Hello {
+        browser: String,
+        ver: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiet: bool,
+    },
     /// one caught download (B-05: the reply is the ack; no ack within 3 s => the browser keeps it)
     Handoff {
         hid: String,
@@ -95,7 +102,7 @@ impl Msg {
     pub fn validate(&self) -> Result<(), &'static str> {
         let short = |s: &str, n: usize| s.len() <= n && !s.chars().any(|c| c.is_control());
         let ok = match self {
-            Msg::Hello { browser, ver } => short(browser, 32) && short(ver, 32),
+            Msg::Hello { browser, ver, .. } => short(browser, 32) && short(ver, 32),
             Msg::Handoff { hid, url, referrer, name, mime, cookie, ua, .. } => {
                 short(hid, 64)
                     && http_url(url)
@@ -184,6 +191,15 @@ mod tests {
         assert!(parse(br#"{"t":"handoff","hid":"1","url":"https://e.com/a.zip","ua":"x\r\nCookie: y"}"#).is_err(), "UA header injection");
         assert!(parse(br#"{"t":"links","urls":["https://e.com/a"],"cookie":"s=1","ua":"Mozilla/5.0"}"#).is_ok(), "link menu cookie");
         assert!(parse(br#"{"t":"links","urls":["https://e.com/a"],"referrer":null}"#).is_ok(), "old extensions (no cookie/ua) still work");
+        assert_eq!(
+            parse(br#"{"t":"hello","browser":"chrome","ver":"1","quiet":true}"#),
+            Ok(Msg::Hello { browser: "chrome".into(), ver: "1".into(), quiet: true }),
+            "E3 quiet hello"
+        );
+        assert!(
+            parse(br#"{"t":"hello","browser":"chrome","ver":"1"}"#).is_ok_and(|m| matches!(m, Msg::Hello { quiet: false, .. })),
+            "a plain hello starts GDM as before"
+        );
     }
     #[test]
     fn b03_limits_and_depth() {

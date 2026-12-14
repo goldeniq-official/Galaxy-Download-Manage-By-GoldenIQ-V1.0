@@ -17,7 +17,7 @@ const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const POL = { enabled: true, exts: ["zip", "exe"], min_kb: 100, skip: [], force: "ctrl", bypass: "alt" };
 
 /** answer(msg, n) gives GDM's reply to the n-th message of that type (undefined = never answers) */
-function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false, resumeFails = false, resumeStuck = false, pol = POL } = {}) {
+function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false, resumeFails = false, resumeStuck = false, pol = POL, up = () => true } = {}) {
   const st = {}; // id -> state the fake browser reports
   const items = {};
   const log = [];
@@ -29,9 +29,9 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
       id: "me",
       getManifest: () => ({ version: "1" }),
       sendNativeMessage: (_h, m) => {
-        log.push(m.t === "handoff" ? `handoff:${m.hid}` : m.t);
+        log.push(m.t === "handoff" ? `handoff:${m.hid}` : m.quiet ? `${m.t}:quiet` : m.t);
         count[m.t] = (count[m.t] ?? 0) + 1;
-        const r = m.t === "hello" ? { ok: true, catch: pol } : answer(m, count[m.t]);
+        const r = m.t === "hello" ? (up(m) ? { ok: true, catch: pol } : { ok: false, error: "offline" }) : answer(m, count[m.t]);
         return r === undefined ? new Promise(() => {}) : Promise.resolve(r);
       },
       onMessage: ev(), onInstalled: ev(), onStartup: ev(),
@@ -62,7 +62,7 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
   const click = (url, key = null) => chrome.runtime.onMessage.fns[0]({ t: "click", url, key }, { id: "me" });
   const net = (url, method) => chrome.webRequest.onBeforeRequest.fns[0]({ tabId: 1, url, method });
   const create = (it) => chrome.downloads.onCreated.fns[0]((items[it.id] = it));
-  return { ctx, log, session, click, net, create };
+  return { ctx, log, session, click, net, create, chrome };
 }
 const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filename: "a.zip", referrer: "", mime: "application/zip", fileSize: 0, totalBytes: 0, state: "in_progress", incognito: false, ...o });
 
@@ -204,6 +204,33 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   const w = world({ session: { holding: [7] } });
   await tick();
   check(w.log.includes("resume:7") && JSON.stringify(w.session.holding) === "[]", "a worker that died holding a download resumes it on start");
+}
+
+// E3: a page loading (video/selection button) or the browser starting asks quietly: the bridge does not start a
+// GDM the user quit. A download still asks plainly (and so starts it), even right after a quiet "offline".
+{
+  const w = world({ up: (m) => !m.quiet });
+  const on = await new Promise((r) => w.chrome.runtime.onMessage.fns.forEach((f) => f({ t: "vhover" }, { id: "me", tab: { id: 1, url: "https://h.test/" } }, r)));
+  check(w.log[0] === "hello:quiet" && on.on === false && !w.log.some((x) => x.startsWith("badge:!")), `E3: a page load asks quietly, no "!" while GDM is quit (${w.log.join(" ")})`);
+  check((await w.ctx.decide(dl({}))) === "" && w.log.includes("hello"), `E3: a download right after asks plainly and is caught (${w.log.join(" ")})`);
+  const v = world({ up: () => false });
+  await new Promise((r) => v.chrome.runtime.onMessage.fns.forEach((f) => f({ t: "vhover" }, { id: "me", tab: { id: 1, url: "https://h.test/" } }, r)));
+  await new Promise((r) => v.chrome.runtime.onMessage.fns.forEach((f) => f({ t: "vhover" }, { id: "me", tab: { id: 1, url: "https://h.test/" } }, r)));
+  check(v.log.filter((x) => x === "hello:quiet").length === 1, `E3: quiet asks wait 5 s after "offline" (${v.log.join(" ")})`);
+  const o = world({ up: (m) => !m.quiet, answer: () => ({ ok: true }) });
+  o.chrome.runtime.sendNativeMessage = ((f) => (h, m) => (m.quiet ? Promise.resolve({ ok: false, error: "rejected" }) : f(h, m)))(o.chrome.runtime.sendNativeMessage);
+  check(!!(await o.ctx.hello(true, true)), "E3: a GDM before E3 refuses the field: asked again without it");
+}
+
+// E5: a stream seen before the worker slept is still listed in the popup after it wakes
+{
+  const session = {};
+  const w = world({ session });
+  w.chrome.webRequest.onBeforeRequest.fns.forEach((f) => f({ tabId: 3, type: "media", url: "https://cdn.test/v/master.m3u8", documentUrl: "https://h.test/watch" }));
+  await tick();
+  const v = world({ session });
+  const r = await new Promise((res) => v.chrome.runtime.onMessage.fns.forEach((f) => f({ t: "popup", tab: 3 }, { id: "me" }, res)));
+  check(r.streams?.[0]?.url === "https://cdn.test/v/master.m3u8", `E5: streams survive a worker restart (${JSON.stringify(r.streams)})`);
 }
 
 console.log(fails ? `${fails} FAILED` : "ALL PASS");
