@@ -58,7 +58,9 @@ try {
     globalThis.__sent = [];
     chrome.runtime.sendNativeMessage = (_h, m) => (globalThis.__sent.push(m), Promise.resolve({ ok: true, catch: { enabled: true, exts: [], min_kb: 1024, skip: [], force: "ctrl", bypass: "alt", video: true } }));
   });
-  // the worker's first hello (before the stub) failed; it asks again 5 s later, as it would once GDM starts
+  // the worker's first hello (before the stub) fails; once it has (it writes "connected"), the next one is asked
+  // 5 s later, as when the user starts GDM
+  await until(async () => "connected" in (await sw.evaluate(() => chrome.storage.local.get("connected"))), 30000);
   await sleep(5500);
   const page = await ctx.newPage();
   await page.goto(base);
@@ -120,8 +122,30 @@ try {
   await sleep(800);
   check((await button()) === null, "a small preview (160x90) gets no button");
 
-  // turned off for this site in the popup (the switch writes videoOff)
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.mouse.move(600, 5);
+  await until(async () => !(await button()), 4000);
+  await page.evaluate(() => (document.querySelector("video").style.opacity = "0"));
+  const vt = await box(0);
+  await page.mouse.move(vt.x + 120, vt.y + 100);
+  await sleep(800);
+  check((await button()) === null, "a transparent player (opacity 0) gets no button");
+  await page.evaluate(() => (document.querySelector("video").style.opacity = ""));
+
+  // turned off while the button is already on screen (another tab of the site, or GDM's Settings): a click sends nothing
+  await page.mouse.move(vt.x + 150, vt.y + 90);
+  await until(async () => !!(await button()), 3000);
+  const shown = await button();
+  const before = (await videoSent()).length;
   await sw.evaluate((h) => chrome.storage.local.set({ videoOff: [h] }), host);
+  await sleep(300);
+  await page.mouse.move(shown.x + shown.w / 2, shown.y + shown.h / 2);
+  await page.mouse.down();
+  await page.mouse.up();
+  await sleep(1000);
+  check(!!shown && (await videoSent()).length === before, "turned off after the button showed: its click sends nothing");
+
+  // turned off for this site in the popup (the switch writes videoOff)
   await page.reload();
   await sleep(2500);
   const v0b = await box(0);

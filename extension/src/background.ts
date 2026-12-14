@@ -456,6 +456,13 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     // age-checked videos work. A GDM older than v2 refuses the field, so it gets the message without it
     const page = m.page as string;
     void (async () => {
+      // from a page's button (not the popup's stream list): the switch may have been turned off since that page
+      // asked (another tab of the site, or GDM's Settings), so ask again here where every click passes
+      if (sender.tab?.id != null) {
+        const tabPage = top.get(sender.tab.id) ?? sender.tab.url ?? "";
+        const [p] = await Promise.all([hello(), videoReady]);
+        if (!p?.video || !videoOn(tabPage)) return;
+      }
       const cookie = await cookieFor(page, (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
       const r = await send({ t: "video", page, ...(cookie ? { cookie } : {}) });
       if (r?.error === "rejected" && cookie) await send({ t: "video", page });

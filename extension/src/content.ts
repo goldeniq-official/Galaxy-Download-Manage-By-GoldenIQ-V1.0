@@ -96,7 +96,9 @@ void (async () => {
         const hit = [...document.querySelectorAll("video")].find((v) => {
           if (!playable(v)) return false;
           const r = visible(v);
-          return !!r && e.clientX >= r.x1 && e.clientX <= r.x2 && e.clientY >= r.y1 && e.clientY <= r.y2;
+          if (!r || e.clientX < r.x1 || e.clientX > r.x2 || e.clientY < r.y1 || e.clientY > r.y2) return false;
+          const cs = getComputedStyle(v); // a hidden or transparent player (preloaded, ad slot) gets no button
+          return cs.visibility !== "hidden" && Number(cs.opacity) > 0;
         });
         if (hit) {
           target = hit;
