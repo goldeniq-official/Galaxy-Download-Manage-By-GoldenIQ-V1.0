@@ -235,7 +235,13 @@ export function SettingsView() {
                 <Toggle on={s.limit_on} label={t("set.limit")} onChange={(v) => void save({ limit_on: v, limit_kbps: s.limit_kbps || 512 })} />
               </Opt>
               <Opt title={t("set.showProgress")} sub={t("set.showProgressS")}>
-                <Toggle on={s.show_progress ?? true} label={t("set.showProgress")} onChange={(v) => v2({ show_progress: v })} />
+                {/* IDM: show normally / show minimized / don't show */}
+                <Tabs
+                  value={s.show_progress === false ? "off" : s.progress_min ? "min" : "show"}
+                  label={t("set.showProgress")}
+                  items={[["show", t("set.pShow")], ["min", t("set.pMin")], ["off", t("set.pOff")]]}
+                  onChange={(v) => v2({ show_progress: v !== "off", progress_min: v === "min" })}
+                />
               </Opt>
               <Opt title={t("set.showDone")} sub={t("set.showDoneS")}>
                 <Toggle on={s.show_done ?? true} label={t("set.showDone")} onChange={(v) => v2({ show_done: v })} />

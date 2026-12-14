@@ -358,6 +358,8 @@ pub struct Settings {
     pub sounds: HashMap<String, String>,
     /// v2 small windows: after [Download] the capture window becomes the progress view (off: it closes)
     pub show_progress: bool,
+    /// IDM "Show minimized": the progress view starts minimized to the taskbar (the done view still comes up)
+    pub progress_min: bool,
     /// v2 small windows: the "Download complete" view opens (off: the OS notification only)
     pub show_done: bool,
     /// IDM's drop target: a small always-on-top tile that takes links dragged from a browser (off by default)
@@ -409,6 +411,7 @@ impl Default for Settings {
             site_agents: vec![],
             hash_sidecar: true,
             show_progress: true,
+            progress_min: false,
             show_done: true,
             drop_target: false,
             drop_pos: None,
@@ -596,6 +599,9 @@ pub struct App {
     pub refresh: Mutex<HashMap<String, crate::refresh::Candidate>>,
     /// yt-dlp results waiting for the user's quality choice (F07)
     pub media: Mutex<HashMap<String, crate::media::Pending>>,
+    /// job id -> the folder the native picker gave its download window (IDM "Remember last save path":
+    /// only this path, never one the page sends, becomes a smart folder's folder)
+    pub picked: Mutex<HashMap<String, PathBuf>>,
     /// read-only connection for the list (ui_store)
     ui: Mutex<Option<Store>>,
     /// the smart folders the stored `cat` column was last worked out with
@@ -663,6 +669,7 @@ impl App {
             quota: Default::default(),
             refresh: Default::default(),
             media: Default::default(),
+            picked: Default::default(),
             ui: Default::default(),
             cats_applied: Default::default(),
             counts: Default::default(),
@@ -1346,6 +1353,7 @@ impl App {
             "categories",
             "show_info",
             "show_progress",
+            "progress_min",
             "show_done",
             "force_key",
             "bypass_key",
@@ -1708,6 +1716,7 @@ mod tests {
         let m = again.merge_settings(p).unwrap();
         assert!(m.hooks.is_empty());
         assert!(!again.merge_settings(serde_json::json!({"show_progress": false})).unwrap().show_progress);
+        assert!(again.merge_settings(serde_json::json!({"progress_min": true})).unwrap().progress_min);
         assert_ne!(m.download_dir, r"C:\Windows");
         assert_eq!(m.sounds.get("complete").map(String::as_str), Some(""), "a WAV path from the UI is dropped");
         assert_eq!(m.sounds.get("failed").map(String::as_str), Some(""), "only the 3 built-in sounds");

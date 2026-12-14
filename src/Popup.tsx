@@ -24,6 +24,52 @@ export const POP_H = 388;
 /** the window keeps POP_W x POP_H unless its content needs more (More open, a long error): then it grows to fit,
  *  never past the screen (the content scrolls instead). The content is measured without the pinned footer's
  *  free space, so closing More shrinks it back. Measured after every render and after each resize. */
+/** IDM "Preview" of a zip before it downloads: its file names, asked for when the user presses the button */
+function ZipPreview({ id }: { id: string }) {
+  const { t } = useTranslation();
+  const [list, setList] = useState<{ name: string; size: number }[] | null>(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const go = () => {
+    setBusy(true);
+    setErr("");
+    api
+      .zipList(id)
+      .then(setList, (e) => {
+        const c = errText(e);
+        setErr(t(`pop.zipE.${c}`, { defaultValue: t("pop.zipE.other") }));
+      })
+      .finally(() => setBusy(false));
+  };
+  if (!list)
+    return (
+      <div className="prow">
+        <button type="button" className="fx btn btn-s sm" disabled={busy} onClick={go}>
+          <Icon n="file-zip" />
+          {t("pop.zipPreview")}
+        </button>
+        <span className="sp err-t clip1" role="alert" data-tip-overflow data-tip={err || undefined}>
+          {err}
+        </span>
+      </div>
+    );
+  return (
+    <div className="fld">
+      <span>{t("pop.zipFiles", { n: list.length })}</span>
+      <ul className="grab-list zipl">
+        {list.map((f, i) => (
+          <li key={i} className="prow">
+            <span className="grow clip1 mono" data-tip-overflow data-tip={f.name}>
+              {f.name}
+            </span>
+            <span className="num">{bytes(f.size)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function useFit(k: string) {
   useLayoutEffect(() => {
     const fit = () => {
@@ -208,6 +254,8 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
   const ext = r.ext;
   const why = !ext ? null : auto.exts.includes(ext) ? "whyExt" : auto.id === "general" ? "whyNone" : "whySite";
   const pickDir = () => void api.pickJobDir(r.id).then((d) => d && setDir(d));
+  // IDM "Remember last save path": the folder chosen here becomes the smart folder's own
+  const [keepDir, setKeepDir] = useState(false);
   const total = l?.total || r.size || 0;
   const meta = [bytes(total || null), host(r.url), r.url.startsWith("https:") ? "HTTPS" : "HTTP"].join(" · ");
   const [err, setErr] = useState("");
@@ -222,13 +270,15 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
     const own = mode === "smart" && cat !== auto.id;
     // "Always put .x in <folder>": the type moves there first, so this and every later .x file goes there
     if (own && learn && ext) await useStore.getState().saveSettings({ categories: moveTo(settings.categories, cat, [ext]).cats.map((x) => (x.id === "general" ? { ...x, exts: [] } : x)) }).catch(() => {});
-    const nid = await api.infoConfirm(r.id, name, mode === "smart" ? cat : auto.id, later, mode === "choose" ? dir : null);
+    const nid = await api.infoConfirm(r.id, name, mode === "smart" ? cat : auto.id, later, mode === "choose" ? dir : null, mode === "choose" && !!dir && keepDir);
     if (later) {
       await api.queuePut([nid], queue).finally(() => void api.popupClose());
       return;
     }
     if (settings.show_progress === false) return void api.popupClose();
     onId(nid);
+    // IDM "Show minimized": the progress goes on in the taskbar; the done view comes up again by itself
+    if (settings.progress_min && inTauri) void getCurrentWindow().minimize();
   };
   const cancel = () => void api.infoCancel(r.id).finally(() => void api.popupClose());
   useKeys(() => armed && void confirm(false), cancel);
@@ -308,6 +358,7 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
             <Check on={learn} label={t("pop.learn", { ext, to: catName(lang, c) })} onChange={() => setLearn(!learn)} />
           </>
         )}
+        {mode === "choose" && dir && !done && <Check on={keepDir} label={t("pop.keepDir", { c: catName(lang, auto) })} onChange={() => setKeepDir(!keepDir)} />}
       </div>
       {menu && <Menu {...menu} onClose={() => setMenu(null)} />}
       {/* IDM's Download File Info shows the link and the description in the dialog itself: they fill the window's
@@ -337,6 +388,7 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
         )}
         <QueueSelect value={queue} onChange={setQueue} label={t("pop.queue")} />
         {l && <Conns id={r.id} n={l.conns} />}
+        {ext === "zip" && !done && <ZipPreview id={r.id} />}
       </More>
       <div className="pacts">
         <span className="sp err-t clip1" role="alert" data-tip-overflow data-tip={err || undefined}>

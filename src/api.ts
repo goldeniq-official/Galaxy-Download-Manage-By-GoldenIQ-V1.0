@@ -36,7 +36,7 @@ export interface Settings {
   lang: string; theme: string; onboarded: boolean; download_dir: string; max_conns: number; limit_on: boolean; limit_kbps: number;
   catch_enabled: boolean; catch_mode: "all" | "list"; catch_exts: string[]; catch_min_kb: number; catch_skip: string[]; force_key: string; bypass_key: string;
   show_info: boolean; video_hover: boolean; clipboard: boolean; update_mode: string; update_channel: string; silent: boolean;
-  autostart: boolean; columns: string[]; categories: Category[]; show_progress: boolean; show_done: boolean; drop_target: boolean; drop_pos: [number, number] | null;
+  autostart: boolean; columns: string[]; categories: Category[]; show_progress: boolean; progress_min: boolean; show_done: boolean; drop_target: boolean; drop_pos: [number, number] | null;
   queues: Queue[]; total_conns: number; host_limits: HostLimit[]; quota_mb: number; quota_hours: number;
   proxy: Proxy; sounds: Partial<Record<SoundEvent, string>>;
   user_agent: string; site_agents: { host: string; ua: string }[]; hash_sidecar: boolean;
@@ -111,8 +111,8 @@ export const api = {
   pickDownloadDir: () => call<string | null>("pick_download_dir"),
   folderCheck: () => call<FolderCheck>("folder_check"),
   addUrl: (url: string, again = false) => call<string>("add_url", { url, again }),
-  infoConfirm: (id: string, name: string | null, category: string | null, later: boolean, dir: string | null = null) =>
-    call<string>("info_confirm", { id, name, category, later, dir }).then((nid) => ((boundJob = boundJob === id ? nid : boundJob), nid)),
+  infoConfirm: (id: string, name: string | null, category: string | null, later: boolean, dir: string | null = null, remember = false) =>
+    call<string>("info_confirm", { id, name, category, later, dir, remember }).then((nid) => ((boundJob = boundJob === id ? nid : boundJob), nid)),
   infoCancel: (id: string) => call<void>("info_cancel", { id }),
   start: (id: string, decision?: "restart" | "continue") => call<void>("job_start", { id, decision: decision ?? null }),
   pause: (id: string) => call<void>("job_pause", { id }),
@@ -179,6 +179,8 @@ export const api = {
   /** the drop target only: links dropped on it go to the main window (none: just show it) */
   dropLinks: (urls: string[]) => call<number>("drop_links", { urls }),
   pickJobDir: (id: string) => call<string | null>("pick_job_dir", { id }),
+  /** IDM "Preview": the names in a zip, read from the end of the file before it downloads */
+  zipList: (id: string) => call<{ name: string; size: number }[]>("zip_list", { id }),
   popupOpen: (id: string) => call<void>("popup_open", { id }),
 };
 

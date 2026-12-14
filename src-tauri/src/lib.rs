@@ -321,7 +321,20 @@ async fn pick_job_dir(app: A<'_>, w: tauri::WebviewWindow, id: String) -> R<Opti
     own(&w, &id)?;
     let j = app.engine.job(&id).map_err(|e| e.code())?;
     let Some(p) = os::pick_folder(&j.dir) else { return Ok(None) };
-    Ok(Some(cli::safe_dir(&p.display().to_string())?.display().to_string()))
+    let p = cli::safe_dir(&p.display().to_string())?;
+    lock(&app.picked).insert(id, p.clone());
+    Ok(Some(p.display().to_string()))
+}
+
+/// IDM "Preview" of a zip in the download window: its file names, read from the end of the file
+#[tauri::command]
+async fn zip_list(app: A<'_>, w: tauri::WebviewWindow, id: String) -> R<Vec<gdm_core::zipls::Entry>> {
+    own(&w, &id)?;
+    app.engine.zip_list(&id).await.map_err(|e| match e {
+        gdm_core::Fail::Io(m) if matches!(m.as_str(), "not-zip" | "too-big" | "no-range" | "bad-range") => m,
+        gdm_core::Fail::Http(200) => "no-range".into(), // the server ignored Range: the whole file
+        e => e.code(),
+    })
 }
 
 #[tauri::command]
@@ -915,6 +928,7 @@ async fn add_url(app: A<'_>, url: String, again: Option<bool>) -> R<String> {
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // one per field the download window sends
 async fn info_confirm(
     app: A<'_>,
     w: tauri::WebviewWindow,
@@ -923,16 +937,32 @@ async fn info_confirm(
     category: Option<String>,
     later: bool,
     dir: Option<String>,
+    remember: Option<bool>,
 ) -> R<String> {
     own(&w, &id)?;
     // a folder for this job only; the same checks as the CLI's /p (exists, no Startup/Windows/Program Files)
     let dir = dir.filter(|d| !d.is_empty()).map(|d| cli::safe_dir(&d)).transpose()?;
+    let picked = lock(&app.picked).remove(&id);
+    // IDM "Remember last save path": the smart folder keeps the folder chosen here, if it is the one our picker gave
+    if let (Some(true), Some(d), Some(c)) = (remember, &dir, &category) {
+        if picked.as_ref() != Some(d) {
+            return Err("dir".into());
+        }
+        gdm_core::fsx::Dir::open(d).map_err(|e| e.to_string())?; // no junction on the way (N-03), as category_pick_dir
+        let _g = lock(&SETTINGS_WRITE);
+        for x in lock(&app.settings).categories.iter_mut().filter(|x| &x.id == c) {
+            x.dir = d.display().to_string();
+        }
+        app.save_settings()?;
+        app.bump();
+    }
     app.inner().clone().info_confirm(&id, name, category, later, dir).await
 }
 
 #[tauri::command]
 async fn info_cancel(app: A<'_>, w: tauri::WebviewWindow, id: String) -> R<()> {
     own(&w, &id)?;
+    lock(&app.picked).remove(&id);
     app.inner().clone().info_cancel(&id).await
 }
 
@@ -1717,7 +1747,8 @@ GDM cannot open its data and will close.
             popup_close,
             show_main_job,
             pick_job_dir,
-            popup_open
+            popup_open,
+            zip_list
         ])
         .setup(move |tapp| {
             let h = tapp.handle().clone();

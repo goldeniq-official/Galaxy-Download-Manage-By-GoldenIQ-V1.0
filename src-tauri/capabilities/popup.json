@@ -13,6 +13,7 @@
     "allow-popup-close",
     "allow-show-main-job",
     "allow-pick-job-dir",
+    "allow-zip-list",
     "allow-popup-open",
     "allow-info-confirm",
     "allow-info-cancel",

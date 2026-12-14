@@ -21,6 +21,7 @@ pub mod seg;
 pub mod sidecar;
 pub mod store;
 pub mod sysproxy;
+pub mod zipls;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -723,15 +724,16 @@ impl Engine {
         let url = url::Url::parse(job.final_url.as_deref().unwrap_or(&job.url)).map_err(s)?;
         let policy = Arc::new(net::Policy { allow_private: job.allow_private.iter().filter(|h| !h.is_empty()).cloned().collect() });
         policy.check_url(&url).map_err(|e| Fail::Forbidden(e.0))?;
-        let c = net::client(policy, true, std::time::Duration::from_secs(30)).map_err(Fail::Io)?;
+        let creds = self.creds.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned().unwrap_or_default();
+        // the browser's UA and a Digest login too, as the download itself sends them (headers_for, not for_url)
+        let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref()).map_err(Fail::Io)?;
         let mut rq = c.get(url.clone()).header("Range", "bytes=0-0");
         match job.validator.as_deref() {
             Some(v) if v.starts_with('"') => rq = rq.header("If-None-Match", v),
             Some(v) => rq = rq.header("If-Modified-Since", v),
             None => {}
         }
-        let creds = self.creds.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned().unwrap_or_default();
-        for (k, v) in creds.for_url(&url) {
+        for (k, v) in creds.headers_for(&url) {
             rq = rq.header(k.as_str(), v.as_str());
         }
         let r = rq.send().await.map_err(|e| Fail::Io(e.to_string()))?;
@@ -758,6 +760,75 @@ impl Engine {
             stg.prepare_resync(id).map_err(Fail::Io)?;
         }
         Ok(changed)
+    }
+
+    /// IDM "Preview" of a zip before it downloads: the names in its central directory, read with Range requests
+    /// from the end of the file (the job's own cookie and login, the same address checks as a download)
+    pub async fn zip_list(&self, id: &str) -> Result<Vec<zipls::Entry>, Fail> {
+        let job = self.job(id)?;
+        let url = url::Url::parse(job.final_url.as_deref().unwrap_or(&job.url)).map_err(s)?;
+        let policy = Arc::new(net::Policy { allow_private: job.allow_private.iter().filter(|h| !h.is_empty()).cloned().collect() });
+        policy.check_url(&url).map_err(|e| Fail::Forbidden(e.0))?;
+        let creds = self.creds.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned().unwrap_or_default();
+        // the browser's UA and a Digest login too, as the download itself sends them (headers_for, not for_url)
+        let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref()).map_err(Fail::Io)?;
+        let get = |range: String| {
+            let mut rq = c.get(url.clone()).header("Range", range).header("Accept-Encoding", "identity");
+            for (k, v) in creds.headers_for(&url) {
+                rq = rq.header(k.as_str(), v.as_str());
+            }
+            rq.send()
+        };
+        // (bytes, where they start, size of the whole file); anything but 206 is no preview (a 200 would be the
+        // whole file). A server sending more than the range it names, or more than `max`, is cut off, never buffered.
+        let fetch = |range: String, max: u64| async move {
+            let mut r = get(range).await.map_err(|e| Fail::Io(e.to_string()))?;
+            match r.status().as_u16() {
+                206 => {}
+                401 | 403 => return Err(Fail::Auth),
+                404 | 410 => return Err(Fail::Gone),
+                c => return Err(Fail::Http(c)),
+            }
+            let Some((a, b, Some(total))) = http::content_range(r.headers()) else { return Err(Fail::Io("no-range".into())) };
+            let want = b - a + 1;
+            if want > max {
+                return Err(Fail::Io("too-big".into()));
+            }
+            let mut body = Vec::with_capacity(want as usize);
+            while let Some(ch) = r.chunk().await.map_err(|e| Fail::Io(e.to_string()))? {
+                if body.len() + ch.len() > want as usize {
+                    return Err(Fail::Io("bad-range".into()));
+                }
+                body.extend_from_slice(&ch);
+            }
+            Ok::<_, Fail>((body, a, total))
+        };
+        // the size is known from the capture: an ordinary range; else the last bytes (a suffix range)
+        let first = match job.size {
+            Some(n) if n > 0 => format!("bytes={}-", n.saturating_sub(zipls::TAIL)),
+            _ => format!("bytes=-{}", zipls::TAIL),
+        };
+        let (tail, tail_start, total) = fetch(first, zipls::TAIL).await?;
+        // the end record is the file's last bytes: a part that stops short of the end is not the end
+        if tail_start + tail.len() as u64 != total {
+            return Err(Fail::Io("bad-range".into()));
+        }
+        let (start, len) = zipls::locate(&tail, tail_start).ok_or_else(|| Fail::Io("not-zip".into()))?;
+        if len > zipls::MAX_CD {
+            return Err(Fail::Io("too-big".into()));
+        }
+        if start >= tail_start {
+            let a = (start - tail_start) as usize;
+            return Ok(zipls::entries(tail.get(a..a + len as usize).unwrap_or(&[])));
+        }
+        if len == 0 {
+            return Ok(vec![]);
+        }
+        let (cd, at, _) = fetch(format!("bytes={start}-{}", start + len - 1), zipls::MAX_CD).await?;
+        if at != start {
+            return Err(Fail::Io("bad-range".into()));
+        }
+        Ok(zipls::entries(&cd))
     }
 
     /// R-01: is the new link the same file? One probe (Range 0-0) for size + validator; if the strong validator

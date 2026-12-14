@@ -574,9 +574,71 @@ test("v2 window A: Change picks a folder for this job, Download confirms with it
   await page.getByRole("radio", { name: "Choose folder" }).click();
   await expect(page.locator(".pfield .grow .mono")).toHaveText("D:\\Setup");
   await page.locator(".pacts .btn-p").click();
-  await expect.poll(async () => calls(page, "info_confirm")).toEqual([{ id: expect.any(String), name: "vscode-setup-x64-1.96.2.exe", category: "programs", later: false, dir: "D:\\Setup" }]);
+  await expect.poll(async () => calls(page, "info_confirm")).toEqual([{ id: expect.any(String), name: "vscode-setup-x64-1.96.2.exe", category: "programs", later: false, dir: "D:\\Setup", remember: false }]);
   await expect(page.locator(".pbig")).toBeVisible();
   expect(await calls(page, "popup_close")).toHaveLength(0);
+});
+
+for (const lang of ["en", "km"])
+  test(`v2 window A (${lang}): IDM "Remember last save path": the chosen folder can become the smart folder's own`, async ({ page }) => {
+    await open(page, `w=dl&mockState=a&lang=${lang}`, 520, 388);
+    const keep = page.locator(".pfield .check");
+    await page.getByRole("radio", { name: lang === "en" ? "Choose folder" : "ជ្រើសថតខ្លួនឯង" }).click();
+    await expect(page.locator(".pfield .grow .mono")).toHaveText("D:\\Setup");
+    await expect(keep).toHaveCount(1);
+    await keep.click();
+    // like the smart folder's explanation (U11), the user's own choice may make the window taller: never wider, at most 40 px
+    const [w, h] = (await page.evaluate(() => document.documentElement.dataset.fit!)).split("x").map(Number);
+    expect(w).toBe(520);
+    expect(h).toBeLessThanOrEqual(388 + 40);
+    await page.setViewportSize({ width: w, height: h });
+    const lay = await page.evaluate(P.layoutProbe);
+    expect(lay.hClip).toEqual([]);
+    expect(lay.offscreen).toEqual([]);
+    expect(await page.evaluate(P.rulesProbe)).toEqual([]);
+    await page.locator(".pacts .btn-p").click();
+    await expect.poll(async () => calls(page, "info_confirm")).toEqual([expect.objectContaining({ dir: "D:\\Setup", remember: true, category: lang === "en" ? "programs" : "documents" })]);
+  });
+
+for (const lang of ["en", "km"])
+  test(`v2 window A (${lang}): IDM "Preview" of a zip lists its files on request; nothing is asked before the press`, async ({ page }) => {
+    await open(page, `w=dl&mockState=az&lang=${lang}`, 520, 388);
+    await page.locator(".pmore").click();
+    expect(await calls(page, "zip_list")).toEqual([]);
+    await page.locator(".btn-s").filter({ hasText: lang === "en" ? "Preview contents" : "មើលឯកសារក្នុង zip" }).click();
+    await expect(page.locator(".zipl li")).toHaveCount(4);
+    await expect(page.locator(".zipl li").first()).toContainText("KantumruyPro-Regular.ttf");
+    const [w, h] = (await page.evaluate(() => document.documentElement.dataset.fit!)).split("x").map(Number);
+    expect(w).toBe(520);
+    await page.setViewportSize({ width: w, height: h });
+    const lay = await page.evaluate(P.layoutProbe);
+    expect(lay.hClip).toEqual([]);
+    expect(lay.offscreen).toEqual([]);
+    expect(await page.evaluate(P.rulesProbe)).toEqual([]);
+  });
+
+test("v2 window A: a server that cannot send part of a file says so in the preview's own line", async ({ page }) => {
+  await open(page, "w=dl&mockState=az&lang=en&zipErr=1", 520, 388);
+  await page.locator(".pmore").click();
+  await page.locator(".btn-s", { hasText: "Preview contents" }).click();
+  await expect(page.locator("[role=alert]", { hasText: "whole file" })).toBeVisible();
+  await expect(page.locator(".zipl")).toHaveCount(0);
+});
+
+test("v2 window A: no Preview for a file that is not a zip", async ({ page }) => {
+  await open(page, "w=dl&mockState=a&lang=en", 520, 388);
+  await page.locator(".pmore").click();
+  await expect(page.locator(".btn-s", { hasText: "Preview contents" })).toHaveCount(0);
+});
+
+test("Settings: the progress window shows, waits minimized or does not show (IDM's three choices)", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await setSec(1)(page);
+  await page.getByRole("radio", { name: "Minimized" }).click();
+  await expect.poll(async () => JSON.stringify((await calls(page, "settings_set")).at(-1))).toContain('"progress_min":true');
+  expect(JSON.stringify((await calls(page, "settings_set")).at(-1))).toContain('"show_progress":true');
+  await page.getByRole("radio", { name: "Don't show" }).click();
+  await expect.poll(async () => JSON.stringify((await calls(page, "settings_set")).at(-1))).toContain('"show_progress":false');
 });
 
 test("v2 window A: Esc cancels the capture and closes; Later queues it", async ({ page }) => {
@@ -817,6 +879,27 @@ test("columns (IDM's Customize columns): right-click the header to show Descript
   expect(JSON.stringify(last)).toContain("sort:size:asc");
   const row = page.locator(".row").first();
   expect(await row.evaluate((e) => getComputedStyle(e).gridTemplateColumns.split(" ").length)).toBe(6);
+});
+
+test("Q column and drag to a queue (IDM): the queue column names a file's queue; a row dropped on a queue joins it", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1280, 760);
+  await page.locator(".cols").click({ button: "right" });
+  await page.locator(".menu .mi", { hasText: "Queue" }).click();
+  await expect.poll(() => page.locator(".cols [role=columnheader]").allInnerTexts()).toContain("Queue");
+  const qLabel = (await queueNav(page).getAttribute("data-tip"))!;
+  const queued = page.locator(".row", { hasText: "dataset-2026-q3.zip" });
+  await expect(queued.locator(".dsc").first()).toHaveText(qLabel);
+  const target = page.locator(".rail .qnav .nav").nth(1);
+  const row = page.locator(".row").first();
+  const id = (await row.getAttribute("id"))!.slice(4);
+  await row.dragTo(target);
+  await expect.poll(async () => (await calls(page, "queue_put")).length).toBe(1);
+  const put = (await calls(page, "queue_put"))[0] as { ids: string[]; queue: string };
+  expect(put.ids).toEqual([id]);
+  expect(put.queue).toBeTruthy();
+  // a row drag is not a link drop
+  expect(await calls(page, "add_url")).toEqual([]);
+  await expect(target).not.toHaveClass(/is-drop/);
 });
 
 test("drop target (IDM): links dropped on the tile go to drop_links; a drag over it fills it, nothing drawn round it", async ({ page }) => {

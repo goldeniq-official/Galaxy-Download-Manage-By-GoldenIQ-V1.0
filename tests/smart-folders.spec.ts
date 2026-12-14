@@ -176,7 +176,7 @@ test("capture A: the smart folder is picked by itself; another one explains why 
   await expect(learn).toHaveAttribute("aria-checked", "false");
   await learn.click();
   await page.locator(".pacts .btn-p").click();
-  await expect.poll(async () => calls(page, "info_confirm")).toEqual([{ id: expect.any(String), name: "vscode-setup-x64-1.96.2.exe", category: "video", later: false, dir: null }]);
+  await expect.poll(async () => calls(page, "info_confirm")).toEqual([{ id: expect.any(String), name: "vscode-setup-x64-1.96.2.exe", category: "video", later: false, dir: null, remember: false }]);
   const cats = await lastCats(page);
   expect(exts(cats, "video")).toContain("exe");
   expect(exts(cats, "programs")).not.toContain("exe");
@@ -201,7 +201,7 @@ test("capture A: Choose folder opens the picker for this job only", async ({ pag
   await expect(page.locator(".pfpath .mono")).toHaveText("D:\\Setup");
   expect(await calls(page, "pick_job_dir")).toHaveLength(1);
   await page.locator(".pacts .btn-p").click();
-  await expect.poll(async () => calls(page, "info_confirm")).toEqual([{ id: expect.any(String), name: "vscode-setup-x64-1.96.2.exe", category: "programs", later: false, dir: "D:\\Setup" }]);
+  await expect.poll(async () => calls(page, "info_confirm")).toEqual([{ id: expect.any(String), name: "vscode-setup-x64-1.96.2.exe", category: "programs", later: false, dir: "D:\\Setup", remember: false }]);
   expect(await calls(page, "settings_set")).toHaveLength(0);
 });
 

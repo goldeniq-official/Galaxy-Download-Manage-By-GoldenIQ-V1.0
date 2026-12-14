@@ -254,6 +254,9 @@ span.bar { display: block; }
 .tb.icon { width: 34px; padding: 0; }
 .top > .btn { flex: none; }
 .tsep { flex: none; width: 1px; height: 22px; background: var(--chip); margin: 0 4px; }
+.zipl { max-height: 160px; margin: 0; padding: 0; list-style: none; }
+.zipl > li { gap: 8px; }
+.nav.is-drop { background: var(--accent-wash); color: var(--tx-1); }
 .qnav { position: relative; display: flex; flex-direction: column; }
 .qgo { position: absolute; inset-inline-end: 4px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; display: none; place-items: center; border-radius: var(--r-ctl); background: transparent; color: var(--tx-3); cursor: pointer; opacity: 0; }
 .qgo .ico { width: 14px; height: 14px; }

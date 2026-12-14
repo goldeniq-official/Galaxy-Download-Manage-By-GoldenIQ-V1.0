@@ -295,3 +295,30 @@ async fn n10_empty_file_completes() {
     assert_eq!(std::fs::metadata(t.dl.join(&o.name)).map(|m| m.len()).ok(), Some(0), "{:?}", t.files());
     assert!(!t.files().iter().any(|f| f.ends_with(".part")), "{:?}", t.files());
 }
+
+/// IDM "Preview": the names in a zip come from its end, read with Range requests; the file is never fetched whole
+#[tokio::test(flavor = "multi_thread")]
+async fn zip_preview_reads_the_end_only() {
+    let a = fx().await;
+    let big = vec![9u8; 300_000];
+    a.add_blob("p.zip", gdm_fixture::zip_stored(&[("setup.exe", &big), ("ឯកសារ/readme.txt", b"hi")], 0));
+    a.add_blob("not.zip", vec![1u8; 5000]);
+    let t = engine("zipls", quick());
+    let id = t.engine.add(t.job(&a.url("/static/p.zip"))).unwrap();
+    let names = t.engine.zip_list(&id).await.unwrap();
+    assert_eq!(names.iter().map(|e| (e.name.as_str(), e.size)).collect::<Vec<_>>(), vec![("setup.exe", 300_000), ("ឯកសារ/readme.txt", 2)]);
+    assert!(t.files().is_empty(), "a preview writes nothing: {:?}", t.files());
+    // a central directory larger than the first request: fetched with a second range
+    let many: Vec<(String, &[u8])> = (0..3000).map(|i| (format!("folder-with-a-long-name/file-number-{i:05}.txt"), &b"x"[..])).collect();
+    let refs: Vec<(&str, &[u8])> = many.iter().map(|(n, d)| (n.as_str(), *d)).collect();
+    a.add_blob("many.zip", gdm_fixture::zip_stored(&refs, 0));
+    let id = t.engine.add(t.job(&a.url("/static/many.zip"))).unwrap();
+    let names = t.engine.zip_list(&id).await.unwrap();
+    assert_eq!((names.len(), names[2999].name.as_str()), (3000, "folder-with-a-long-name/file-number-02999.txt"));
+    let id = t.engine.add(t.job(&a.url("/static/not.zip"))).unwrap();
+    assert!(matches!(t.engine.zip_list(&id).await, Err(Fail::Io(m)) if m == "not-zip"));
+    // a server sending bytes past the range it names is cut off, not buffered
+    let id = t.engine.add(t.job(&a.url("/overlong?size=1000&seed=3"))).unwrap();
+    let r = t.engine.zip_list(&id).await;
+    assert!(matches!(&r, Err(Fail::Io(m)) if m == "bad-range"), "{r:?}");
+}

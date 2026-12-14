@@ -423,6 +423,9 @@ Accept-Ranges: bytes
                 };
                 let ct = if p.ends_with(".html") { "text/html" } else { "application/octet-stream" };
                 let total = b.len() as u64;
+                // a suffix range ("bytes=-N", the last N bytes: RFC 9110 14.1.1), as a zip preview asks for
+                let suffix = hdr("range").and_then(|v| v.strip_prefix("bytes=-")).and_then(|n| n.trim().parse::<u64>().ok());
+                let range = suffix.map(|n| (total.saturating_sub(n), None)).or(range);
                 let (code, a, e, cr) = match range {
                     Some(_) => {
                         let (a, e) = clamp(range, total);
@@ -624,4 +627,37 @@ pub fn expected_sha256(seed: u64, size: u64) -> String {
 
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// a stored zip with the given (name, bytes), `front` junk bytes before it, built by hand
+pub fn zip_stored(files: &[(&str, &[u8])], front: usize) -> Vec<u8> {
+    let mut out = vec![0xAAu8; front];
+    let mut cd = vec![];
+    for (name, data) in files {
+        let off = (out.len() - front) as u32;
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+        cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02, 20, 0, 20, 0, 0, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        cd.extend_from_slice(&off.to_le_bytes());
+        cd.extend_from_slice(name.as_bytes());
+    }
+    let cd_off = (out.len() - front) as u32;
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+    out.extend_from_slice(&cd_off.to_le_bytes());
+    out.extend_from_slice(&3u16.to_le_bytes());
+    out.extend_from_slice(b"hi!");
+    out
 }

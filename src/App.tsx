@@ -102,6 +102,10 @@ function Shell() {
     return () => window.removeEventListener("keydown", k);
   }, []);
   const after = () => void useStore.getState().refreshQueues();
+  const putRows = (qid: string) => {
+    const s = selection();
+    if (s) void (s.k === "ids" ? api.queuePut(s.ids, qid) : api.bulk(s, "queue", qid)).then(after, (e) => useStore.getState().say(e));
+  };
   const qMenu = (q: QueueView, x: number, y: number) =>
     setMenu({
       x,
@@ -135,7 +139,7 @@ function Shell() {
             <div className="grp">{t("nav.queues")}</div>
             {queues.map((q) => (
               <div key={q.def.id} className="qnav">
-                <NavBtn ic={q.def.sync ? "arrow-clockwise" : "queue"} label={qName(t, q.def)} n={q.n} sel={nav === `q:${q.def.id}`} onClick={() => setNav(`q:${q.def.id}`)} onMenu={(x, y) => qMenu(q, x, y)} />
+                <NavBtn ic={q.def.sync ? "arrow-clockwise" : "queue"} label={qName(t, q.def)} n={q.n} sel={nav === `q:${q.def.id}`} onClick={() => setNav(`q:${q.def.id}`)} onMenu={(x, y) => qMenu(q, x, y)} onRows={() => putRows(q.def.id)} />
                 <button
                   type="button"
                   className={"fx qgo" + (q.state.active ? " on" : "")}
@@ -165,13 +169,15 @@ function Shell() {
   );
 }
 
-function NavBtn({ ic, label, n, sel, sub, onClick, onMenu }: { ic: string; label: string; n?: number; sel: boolean; sub?: boolean; onClick: () => void; onMenu?: (x: number, y: number) => void }) {
+function NavBtn({ ic, label, n, sel, sub, onClick, onMenu, onRows }: { ic: string; label: string; n?: number; sel: boolean; sub?: boolean; onClick: () => void; onMenu?: (x: number, y: number) => void; onRows?: () => void }) {
   // labels are visible from 760 px (sidebar 196 px); below that the icon button needs its name
   const showLabel = useWide() >= 760;
+  const [over, setOver] = useState(false);
+  const rows = (e: DragEvent) => !!onRows && e.dataTransfer.types.includes(ROWS_DRAG);
   return (
     <button
       type="button"
-      className={"fx nav" + (sub ? " sub" : "") + (sel ? " is-selected" : "")}
+      className={"fx nav" + (sub ? " sub" : "") + (sel ? " is-selected" : "") + (over ? " is-drop" : "")}
       aria-current={sel ? "page" : undefined}
       aria-label={showLabel ? undefined : label}
       data-tip={label}
@@ -179,6 +185,15 @@ function NavBtn({ ic, label, n, sel, sub, onClick, onMenu }: { ic: string; label
       data-tip-side="right"
       onClick={onClick}
       onContextMenu={onMenu && ((e) => (e.preventDefault(), onMenu(e.clientX, e.clientY)))}
+      onDragOver={(e) => rows(e) && (e.preventDefault(), (e.dataTransfer.dropEffect = "move"), setOver(true))}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        setOver(false);
+        if (!rows(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onRows!();
+      }}
     >
       <Icon n={ic} fill={sel} />
       <span className="lbl" data-tip-measure>
@@ -236,10 +251,12 @@ function useRows(el: RefObject<HTMLDivElement | null>, total: number) {
   return { items, height, scrollToIndex };
 }
 
-export type Col = "name" | "size" | "progress" | "speed" | "eta" | "added" | "desc";
-const COLS: Col[] = ["name", "size", "progress", "speed", "eta", "added", "desc"];
-const WIDTH: Record<Col, string> = { name: "minmax(0,1fr)", size: "84px", progress: "170px", speed: "210px", eta: "76px", added: "108px", desc: "180px" };
-const OPTIONAL: Col[] = ["size", "eta", "added", "desc"];
+export type Col = "name" | "size" | "progress" | "speed" | "eta" | "added" | "queue" | "desc";
+const COLS: Col[] = ["name", "size", "progress", "speed", "eta", "added", "queue", "desc"];
+const WIDTH: Record<Col, string> = { name: "minmax(0,1fr)", size: "84px", progress: "170px", speed: "210px", eta: "76px", added: "108px", queue: "120px", desc: "180px" };
+const OPTIONAL: Col[] = ["size", "eta", "added", "queue", "desc"];
+/** IDM: downloads dragged from the list onto a queue in the sidebar join it */
+const ROWS_DRAG = "application/x-gdm-rows";
 const DEFAULT_ON = ["size", "eta", "added"];
 const GRID_NARROW = "minmax(0,1fr) 150px";
 /** the optional columns the user shows ("cols:size,desc"); none saved = the default three */
@@ -586,6 +603,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   // P1 #21: links dropped on the window (the WebView gets the drop: dragDropEnabled is false), at most 50
   const onDrop = async (e: DragEvent) => {
     e.preventDefault();
+    if (e.dataTransfer.types.includes(ROWS_DRAG)) return;
     await takeLinks(droppedLinks(e.dataTransfer.getData("text/uri-list"), e.dataTransfer.getData("text/plain")));
   };
   // links dropped on the drop target (its own small window) take the same path, in the order they came
@@ -632,8 +650,8 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
           >
             {cols.map((c) => (
               <span key={c} role="columnheader" aria-sort={sortBy === c ? (desc ? "descending" : "ascending") : undefined}>
-                {c === "desc" ? (
-                  <span className="colh">{t("cols.desc")}</span>
+                {c === "desc" || c === "queue" ? (
+                  <span className="colh">{t(`cols.${c}`)}</span>
                 ) : (
                   <button type="button" className="fx colh" data-tip={t("cols.hint")} onClick={() => sortClick(c)}>
                     {t(`cols.${c}`)}
@@ -748,6 +766,7 @@ function RowView({ r, idx, sel, focusable, onWhy, cols, grid, onClick, onMenu }:
   const text = t(`st.${st.key}`, st.vars ?? {});
   const running = !!l && r.state === "downloading";
   const showAct = st.action && st.key !== "paused" && !["pause", "resume", "open", "openFolder"].includes(st.action);
+  const qn = useStore((s) => (cols.includes("queue") && r.queue ? qName(t, s.settings?.queues.find((x) => x.id === r.queue)) : ""));
   return (
     <div
       id={"row-" + r.id}
@@ -760,6 +779,13 @@ function RowView({ r, idx, sel, focusable, onWhy, cols, grid, onClick, onMenu }:
       onMouseDown={(e) => e.shiftKey && e.preventDefault()}
       onClick={onClick}
       onDoubleClick={() => openRow(r, onWhy)}
+      draggable
+      onDragStart={(e) => {
+        // a row outside the selection drags alone, like Explorer
+        if (!isSel(useStore.getState(), r.id)) useStore.getState().setSel([r.id]);
+        e.dataTransfer.setData(ROWS_DRAG, "1");
+        e.dataTransfer.effectAllowed = "move";
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         onMenu(e.clientX, e.clientY);
@@ -802,6 +828,12 @@ function RowView({ r, idx, sel, focusable, onWhy, cols, grid, onClick, onMenu }:
             return (
               <span key={c} role="gridcell" className="num">
                 {added(t, i18n.language, r.created_at)}
+              </span>
+            );
+          case "queue":
+            return (
+              <span key={c} role="gridcell" className="dsc clip1" data-tip-overflow data-tip={qn || undefined}>
+                {qn}
               </span>
             );
           case "desc":

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: RPL-1.5
 // Scripted backend for UI tests only (`vite --mode test`); never part of the production bundle.
 // ?scene=states|empty|info|batch|xss|big&onboarded=0|1&lang=km|en&theme=dark|light
-// v2 download window: ?w=dl&mockState=a|b|c|c2 (capture, progress, complete; c2 = a document without a checksum)
+// v2 download window: ?w=dl&mockState=a|az|b|c|c2 (capture, a zip's capture, progress, complete; c2 = a document without a checksum)
 // v2 follow-ups: &browsers=0 (no browser said hello) &missing=1 (Open finds no file) &outdated=1 &skipped=N &limit=N
 // scale (docs/v2/scale.md): ?scene=huge&n=1000000 = a million finished rows made up by index, never held in an array
 // G7: &countdown=1 (a queue's shutdown countdown starts) &comp=0 (video components not installed) &refresh=strong|html
@@ -43,6 +43,7 @@ let settings: Settings = {
   bypass_key: "alt",
   show_info: true,
   show_progress: true,
+  progress_min: false,
   show_done: true,
   drop_target: false,
   drop_pos: null,
@@ -119,9 +120,10 @@ const dropOnce = () => {
 const POP = P.get("w") === "dl" ? (P.get("mockState") ?? "a") : "";
 function popScene(): Row[] {
   const km = (settings.lang === "km" && POP === "a") || POP === "c2";
-  const name = km ? "សៀវភៅណែនាំ-គណិតវិទ្យា-ថ្នាក់ទី១២.pdf" : "vscode-setup-x64-1.96.2.exe";
-  const size = km ? 18 * MB : 104.6 * MB;
-  const url = km ? "https://moeys.gov.kh/files/" + encodeURIComponent(name) : "https://update.code.visualstudio.com/1.96.2/win32-x64/" + name;
+  const zip = POP === "az";
+  const name = zip ? "khmer-fonts-2026.zip" : km ? "សៀវភៅណែនាំ-គណិតវិទ្យា-ថ្នាក់ទី១២.pdf" : "vscode-setup-x64-1.96.2.exe";
+  const size = zip ? 7.4 * MB : km ? 18 * MB : 104.6 * MB;
+  const url = zip ? "https://fonts.example.org/" + name : km ? "https://moeys.gov.kh/files/" + encodeURIComponent(name) : "https://update.code.visualstudio.com/1.96.2/win32-x64/" + name;
   // A asks first (2e40323): the job waits, paused at 0 bytes, until Download; it never downloads while asking
   const c = POP.startsWith("c");
   const done = c ? size : POP === "b" ? 49.2 * MB : 0;
@@ -228,7 +230,7 @@ function batchUrls(b: B, n: number): string[] {
   const a = num ? Number(b.from) : b.from.charCodeAt(0);
   return Array.from({ length: n }, (_, i) => b.pattern.replace("*", num ? String(a + i).padStart(b.width, "0") : String.fromCharCode(a + i)));
 }
-const pending: string[] = POP === "a" ? [jobs[0].id] : P.get("scene") === "info" || P.get("info") === "1" ? [jobs[0].id] : P.get("scene") === "batch" ? jobs.slice(0, 5).map((j) => j.id) : [];
+const pending: string[] = POP.startsWith("a") ? [jobs[0].id] : P.get("scene") === "info" || P.get("info") === "1" ? [jobs[0].id] : P.get("scene") === "batch" ? jobs.slice(0, 5).map((j) => j.id) : [];
 let rev = 1;
 const calls: [string, unknown][] = [];
 
@@ -551,6 +553,15 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return P.get("missing") === "1" ? fail("missing") : null;
     case "pick_job_dir":
       return "D:\\Setup";
+    case "zip_list":
+      return P.get("zipErr")
+        ? fail("no-range")
+        : [
+            { name: "Kantumruy Pro/KantumruyPro-Regular.ttf", size: 412_300 },
+            { name: "Kantumruy Pro/KantumruyPro-Bold.ttf", size: 418_900 },
+            { name: "Battambang/Battambang-Regular.ttf", size: 236_100 },
+            { name: "OFL.txt", size: 4_400 },
+          ];
     case "job_move": {
       const j = jobs.find((x) => x.id === args.id);
       if (!j || j.done > 0) return fail("has-progress");

@@ -25,6 +25,7 @@
     "hint": "Click to sort · right-click to choose columns",
     "progress": "Progress",
     "desc": "Description",
+    "queue": "Queue",
     "choose": "Columns"
   },
   "empty": "No downloads yet. Press Ctrl+V to paste a link, drop one here, or click Add link.",
@@ -293,8 +294,11 @@
     "advanced": "Advanced",
     "soundsOn": "Play sounds",
     "soundsOnS": "When a download completes or fails, and when a queue finishes",
-    "showProgress": "Show download progress window",
-    "showProgressS": "After Download, the small window shows the progress; off = it closes",
+    "showProgress": "Download progress window",
+    "showProgressS": "After Download, the small window shows the progress, waits minimized in the taskbar, or closes",
+    "pShow": "Show",
+    "pMin": "Minimized",
+    "pOff": "Don't show",
     "showDone": "Show “Download complete” window",
     "showDoneS": "Off = only a Windows notification",
     "queuesS": "Start and stop times, days, what to do when done",
@@ -688,6 +692,15 @@
     "whySite": "GDM picked \"{{auto}}\" by itself because of the website {{host}}. You changed it to \"{{to}}\".",
     "whyNone": "No smart folder takes .{{ext}}, so GDM picked \"{{auto}}\". You changed it to \"{{to}}\".",
     "learn": "Always put .{{ext}} files in \"{{to}}\"",
+    "zipPreview": "Preview contents",
+    "zipFiles": "{{n}} files in the zip",
+    "zipE": {
+      "no-range": "This server sends only the whole file: no preview",
+      "not-zip": "Not a zip file",
+      "too-big": "Too many files to list",
+      "other": "Could not read the list"
+    },
+    "keepDir": "Always save {{c}} here",
     "openWith": "Open with…"
   },
   "sf": {

@@ -72,6 +72,7 @@ const COMMANDS: &[&str] = &[
     "drop_links",
     "pick_job_dir",
     "popup_open",
+    "zip_list",
 ];
 
 fn main() {
