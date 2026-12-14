@@ -79,7 +79,7 @@ try {
   const at = await select("#links");
   check(await until(async () => !!(await button()), 3000), "a selection holding links shows the button");
   const bt = await button();
-  const vw = await page.evaluate(() => [innerWidth, innerHeight]);
+  const vw = await page.evaluate(() => [globalThis.innerWidth, globalThis.innerHeight]);
   check(!!bt && bt.x >= 0 && bt.y >= 0 && bt.x + bt.w <= vw[0] && bt.y + bt.h <= vw[1] && Math.abs(bt.y - at.y) < 60 && Math.abs(bt.x - at.x) < 120, `the button sits by the mouse, inside the window (${JSON.stringify({ bt, at })})`);
   await page.mouse.click(bt.x + bt.w / 2, bt.y + bt.h / 2);
   await until(async () => (await linksSent()).length >= 1, 3000);
