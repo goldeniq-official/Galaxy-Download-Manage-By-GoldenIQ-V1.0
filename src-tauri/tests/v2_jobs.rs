@@ -55,7 +55,12 @@ async fn smart_folder_default_and_learned_type() {
     *lock(&app.settings) = app.merge_settings(serde_json::json!({ "categories": cats })).unwrap();
     let c = app.info_confirm(&b, None, Some("music".into()), true, None).await.unwrap();
     assert_ne!(c, b, "the job moved even though its type now belongs to Music");
-    assert_eq!(app.engine.job(&c).unwrap().dir, dl.join("Music"));
+    // the engine keeps the real path (fsx: macOS /var/folders is /private/var/folders), as g9_grabber compares
+    let dir = app.engine.job(&c).unwrap().dir;
+    assert_eq!(
+        (std::fs::canonicalize(dir.parent().unwrap()).unwrap(), dir.file_name().unwrap()),
+        (std::fs::canonicalize(&dl).unwrap(), "Music".as_ref())
+    );
     drop(app);
     let _ = std::fs::remove_dir_all(&d);
 }

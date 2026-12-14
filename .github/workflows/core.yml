@@ -110,6 +110,14 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install nightly --profile minimal; cargo install cargo-fuzz --version 0.13.1 --locked
+      # the targets link MSVC's ASan (clang_rt.asan_dynamic); its DLL is beside the x64 compiler, not on PATH, so every
+      # weekly run died at start with STATUS_DLL_NOT_FOUND (0xc0000135) until 2026-12-14
+      - name: MSVC ASan runtime on PATH
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $dll = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll" | Select-Object -Last 1
+          if (-not $dll) { throw "clang_rt.asan_dynamic-x86_64.dll not found under $vs" }
+          $dll.DirectoryName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - name: fuzz the filename sanitizer and the sidecar parser
         working-directory: fuzz
         run: |

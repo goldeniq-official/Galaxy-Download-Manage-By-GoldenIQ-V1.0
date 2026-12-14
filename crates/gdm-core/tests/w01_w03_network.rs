@@ -258,8 +258,16 @@ async fn w03_badssl_online() {
     }
     let t = engine("w03net", quick());
     for host in ["expired.badssl.com", "wrong.host.badssl.com", "self-signed.badssl.com", "untrusted-root.badssl.com"] {
-        let id = t.engine.add(NewJob { url: format!("https://{host}/"), dir: t.dl.clone(), ..Default::default() }).unwrap();
-        let r = t.engine.run(&id, Unverified::Ask, None).await;
+        // badssl.com itself sometimes times out from CI (2 of 5 nightly runs, 2026-12): a timeout is no TLS
+        // verdict, so only it is tried again; anything but a TLS failure still fails the test
+        let mut r = Err(Fail::Timeout);
+        for _ in 0..3 {
+            let id = t.engine.add(NewJob { url: format!("https://{host}/"), dir: t.dl.clone(), ..Default::default() }).unwrap();
+            r = t.engine.run(&id, Unverified::Ask, None).await;
+            if !matches!(r, Err(Fail::Timeout)) {
+                break;
+            }
+        }
         assert!(matches!(r, Err(Fail::Tls(_))), "{host}: {r:?}");
     }
     // positive control: a valid certificate over HTTPS, offered h2 + http/1.1 (the non-segmented client)
