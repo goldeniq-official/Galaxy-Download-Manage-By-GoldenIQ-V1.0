@@ -52,6 +52,13 @@ fn p_empty(h: &str) -> bool {
     h.is_empty() || h == ":80"
 }
 
+/// the stored proxy password changed: it is not part of the setting, so `apply` saw nothing new and kept the old
+/// Basic header until GDM restarted (every download failing with 407)
+pub fn refresh(p: &ProxySettings) {
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    apply(p);
+}
+
 /// (re)start the relay when the setting changed; the relay itself is created on the async runtime
 pub fn apply(p: &ProxySettings) {
     {

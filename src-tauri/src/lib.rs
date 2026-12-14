@@ -330,11 +330,24 @@ fn settings_get(app: A) -> Settings {
 }
 
 /// merge a partial settings object; fields that hold paths or updater state cannot be set from the UI
+// async (like popup_open): a sync command runs on the main thread, and building a window there (the drop
+// target, a download window) deadlocks on Windows; a file dialog there froze every window and the pipe
 #[tauri::command]
-fn settings_set(app: A, patch: Value) -> R<Settings> {
+async fn settings_set(app: A<'_>, patch: Value) -> R<Settings> {
+    // merge reads the settings and apply writes them: two saves at once (async, no longer one after another on
+    // the main thread) would each drop the other's change
+    let g = lock(&SETTINGS_WRITE);
     let s = app.merge_settings(patch)?;
-    apply_settings(app.inner(), s)
+    let r = apply_settings(app.inner(), s);
+    drop(g);
+    // every window reads settings again on a rev change: a download window kept the categories and queues it
+    // read when it was made, and its "Always put .x in" wrote that old list back over newer Smart Folder edits
+    app.bump();
+    r
 }
+
+/// held from reading the settings to storing the new ones (settings_set, a restored backup)
+static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 
 fn apply_settings(app: &Arc<App>, s: Settings) -> R<Settings> {
     let autostart = s.autostart;
@@ -440,7 +453,7 @@ fn queue_cancel_action(app: A, id: String) {
 /// Q-01: the ONLY way a hook is set. The program comes from the native file dialog (never a path string from
 /// the WebView); the arguments are a list. `pick: false` keeps the program and changes the arguments only.
 #[tauri::command]
-fn hook_set(app: A, queue: String, pick: bool, args: Vec<String>, clear: bool) -> R<Option<hook::Hook>> {
+async fn hook_set(app: A<'_>, queue: String, pick: bool, args: Vec<String>, clear: bool) -> R<Option<hook::Hook>> {
     // "scan" = the user's own virus scanner, run with {file} after each download (§04 Safety row)
     if queue != "scan" && !app.queue_defs().iter().any(|q| q.id == queue) {
         return Err("no-queue".into());
@@ -481,7 +494,7 @@ fn hook_set(app: A, queue: String, pick: bool, args: Vec<String>, clear: bool) -
 
 /// a custom WAV for an event, from the native file dialog only
 #[tauri::command]
-fn sound_pick(app: A, event: String) -> R<Option<String>> {
+async fn sound_pick(app: A<'_>, event: String) -> R<Option<String>> {
     if !matches!(event.as_str(), "complete" | "failed" | "queue") {
         return Err("bad-event".into());
     }
@@ -509,7 +522,7 @@ struct ImportPreview {
 
 /// Tasks > Import: the file comes from the native dialog; nothing is added before [Add] (I-03 preview)
 #[tauri::command]
-fn import_pick(app: A) -> R<Option<ImportPreview>> {
+async fn import_pick(app: A<'_>) -> R<Option<ImportPreview>> {
     let start = app::downloads_dir();
     let Some(p) = os::pick_file(&start, "IDM .ef2, text, GDM .json", "*.ef2;*.txt;*.json") else { return Ok(None) };
     let len = std::fs::metadata(&p).map_err(|e| e.to_string())?.len();
@@ -524,11 +537,12 @@ fn import_pick(app: A) -> R<Option<ImportPreview>> {
 }
 
 #[tauri::command]
-fn import_commit(app: A, queue: Option<String>, restore_settings: bool) -> R<usize> {
+async fn import_commit(app: A<'_>, queue: Option<String>, restore_settings: bool) -> R<usize> {
     let Some((items, set)) = lock(&app.import_pending).take() else { return Err("nothing".into()) };
     let ids = app.add_items(&items, queue.as_deref())?;
     if restore_settings {
         if let Some(v) = set {
+            let _g = lock(&SETTINGS_WRITE);
             apply_settings(app.inner(), app.restore_settings(v)?)?; // low-risk keys only, queue actions disarmed
         }
     }
@@ -536,7 +550,7 @@ fn import_commit(app: A, queue: Option<String>, restore_settings: bool) -> R<usi
 }
 
 #[tauri::command]
-fn export_pick(app: A) -> R<Option<String>> {
+async fn export_pick(app: A<'_>) -> R<Option<String>> {
     let Some(p) = os::pick_save(&app::downloads_dir(), "gdm-export.json") else { return Ok(None) };
     std::fs::write(&p, app.export_json()?).map_err(|e| e.to_string())?;
     Ok(Some(p.display().to_string()))
@@ -627,7 +641,7 @@ fn grab_cancel() {
 
 /// step 2 "save to": native folder picker; returns the folder to show (default Downloads\Grabber)
 #[tauri::command]
-fn grab_pick_dir(pick: bool) -> R<String> {
+async fn grab_pick_dir(pick: bool) -> R<String> {
     if pick {
         if let Some(p) = os::pick_folder(&grab_dir()) {
             gdm_core::fsx::Dir::open(&p).map_err(|e| e.to_string())?; // no junction on the way (N-03)
@@ -707,7 +721,7 @@ fn proxy_login_set(app: A, host: String, user: String, password: String, windows
     p.auth_host = gdm_core::relay::hostport(&host, 80);
     lock(&app.settings).proxy = p.clone();
     app.save_settings()?;
-    proxy::apply(&p);
+    proxy::refresh(&p);
     Ok(())
 }
 
@@ -782,7 +796,7 @@ fn known_types() -> std::collections::BTreeMap<&'static str, Vec<&'static str>> 
 
 /// P1 #19 "remember this folder for the category": the folder comes from the native picker only
 #[tauri::command]
-fn category_pick_dir(app: A, id: String, clear: bool) -> R<Option<String>> {
+async fn category_pick_dir(app: A<'_>, id: String, clear: bool) -> R<Option<String>> {
     let cur = lock(&app.settings).categories.iter().find(|c| c.id == id).cloned().ok_or("no-category")?;
     let dir = if clear {
         String::new()
@@ -859,7 +873,7 @@ fn login_delete(app: A, id: String) -> R<()> {
 }
 
 #[tauri::command]
-fn pick_download_dir(app: A) -> R<Option<String>> {
+async fn pick_download_dir(app: A<'_>) -> R<Option<String>> {
     let cur = std::path::PathBuf::from(&lock(&app.settings).download_dir);
     let Some(p) = os::pick_folder(&cur) else { return Ok(None) };
     lock(&app.settings).download_dir = p.display().to_string();
@@ -883,7 +897,7 @@ fn folder_check(app: A) -> FolderCheck {
 
 /// [+] / paste / drop: the user typed this URL (W-02: a LAN host is fine without asking)
 #[tauri::command]
-fn add_url(app: A, url: String, again: Option<bool>) -> R<String> {
+async fn add_url(app: A<'_>, url: String, again: Option<bool>) -> R<String> {
     let url = url.trim().to_string();
     if url.len() > gdm_bridge::MAX_URL {
         return Err("bad-url".into());
@@ -1059,7 +1073,8 @@ struct Detail {
 }
 
 #[tauri::command]
-fn job_detail(app: A, id: String) -> R<Detail> {
+fn job_detail(app: A, w: tauri::WebviewWindow, id: String) -> R<Detail> {
+    own(&w, &id)?; // a download window reads only its own job (its URL, referrer, folder)
     let j = app.engine.job(&id).map_err(|e| e.code())?;
     let st = lock(&app.engine.store);
     Ok(Detail {
@@ -1511,7 +1526,7 @@ fn quit(h: &AppHandle, app: Arc<App>) {
 
 fn notifier(h: AppHandle, app: &Arc<App>) {
     let a2 = Arc::downgrade(app);
-    *lock(&app.notify) = Some(Box::new(move |t: &app::Toast| {
+    *lock(&app.notify) = Some(Arc::new(move |t: &app::Toast| {
         use tauri_plugin_notification::NotificationExt;
         // v2: the "Download complete" window instead of the OS notification (push_toast already dropped it when silent)
         let done_view = a2.upgrade().is_some_and(|a| lock(&a.settings).show_done);

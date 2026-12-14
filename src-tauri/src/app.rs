@@ -609,7 +609,7 @@ pub struct App {
 
 pub type ImportPending = (Vec<crate::import::Item>, Option<serde_json::Value>);
 
-pub type Notify = Box<dyn Fn(&Toast) + Send + Sync>;
+pub type Notify = Arc<dyn Fn(&Toast) + Send + Sync>;
 
 pub const HANDOFFS_PER_MIN: usize = 30;
 
@@ -685,6 +685,11 @@ impl App {
     }
 
     pub fn save_settings(&self) -> Result<(), String> {
+        // one writer at a time (the drop target's move, the update timer, commands): two writing the same .tmp at
+        // once could leave a mixed file, set aside as .bad at the next start with every setting lost. The copy is
+        // taken inside the lock, so the last writer stores the newest settings
+        static SAVE: Mutex<()> = Mutex::new(());
+        let _g = lock(&SAVE);
         let s = serde_json::to_vec_pretty(&*lock(&self.settings)).map_err(|e| e.to_string())?;
         let tmp = self.data.join("settings.json.tmp");
         std::fs::write(&tmp, s).map_err(|e| e.to_string())?;
@@ -1114,7 +1119,10 @@ impl App {
         if lock(&self.settings).silent && (kind == "complete" || kind == "unprotected") {
             return;
         }
-        if let Some(f) = lock(&self.notify).as_ref() {
+        // called outside the lock: it may open the done window, which waits for the main thread, while the main
+        // thread (a sync command) waits for this lock to push its own toast
+        let f = lock(&self.notify).clone();
+        if let Some(f) = f {
             f(&t);
         }
         let mut q = lock(&self.toasts);

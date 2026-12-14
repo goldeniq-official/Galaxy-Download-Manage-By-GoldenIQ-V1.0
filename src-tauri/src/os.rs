@@ -515,7 +515,21 @@ pub fn sync_wake_tasks(old: &[crate::queue::Queue], new: &[crate::queue::Queue])
     if jobs.is_empty() {
         return;
     }
-    std::thread::spawn(move || {
+    // one worker, in the order the saves happened: a thread per save let quick day clicks run out of order
+    // (an older schedule written last) and share the one temp file
+    type Jobs = Vec<(String, Option<String>)>;
+    static WAKE: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Jobs>>> = std::sync::OnceLock::new();
+    let tx = WAKE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Jobs>();
+        std::thread::spawn(move || {
+            for jobs in rx {
+                run(jobs);
+            }
+        });
+        std::sync::Mutex::new(tx)
+    });
+    let _ = crate::app::lock(tx).send(jobs);
+    fn run(jobs: Jobs) {
         let schtasks = system32("schtasks.exe");
         for (name, xml) in jobs {
             match xml {
@@ -537,7 +551,7 @@ pub fn sync_wake_tasks(old: &[crate::queue::Queue], new: &[crate::queue::Queue])
                 }
             }
         }
-    });
+    }
 }
 
 #[cfg(test)]

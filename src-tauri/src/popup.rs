@@ -96,7 +96,9 @@ fn free(h: &AppHandle, i: usize) {
 /// was given another job since then changes nothing
 pub fn release(h: &AppHandle, label: &str, job: Option<&str>) {
     if let Some(i) = slot_of(label) {
-        if job.is_none_or(|j| lock(&SLOTS)[i].as_deref() == Some(j)) {
+        // no job named (a window that showed none): only a slot still empty. dl-0 is shown for a new job before
+        // its next tick tells it which, and an Esc then freed the new job's window
+        if lock(&SLOTS)[i].as_deref() == job {
             free(h, i);
         }
     }

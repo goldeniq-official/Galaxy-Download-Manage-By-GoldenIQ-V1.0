@@ -232,9 +232,12 @@ pub async fn serve(
                 if quit_after {
                     lock(&app.quit_after).insert(id.clone());
                 }
-                app.start(&id, gdm_core::Unverified::Ask);
-                if !silent {
-                    lock(&app.pending).push(id.clone()); // /n absent: the Download Info dialog, like IDM
+                if silent {
+                    app.start(&id, gdm_core::Unverified::Ask);
+                } else {
+                    // /n absent: the Download Info dialog, like IDM, and nothing starts before its Download
+                    // (the same rule as a browser catch and Add URL, 2e40323)
+                    lock(&app.pending).push(id.clone());
                     crate::capture(app, &id);
                 }
             }
