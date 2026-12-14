@@ -104,6 +104,8 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           node tests/e2e/ext-video.mjs $chrome.FullName
           if ($LASTEXITCODE) { exit 1 }
+          node tests/e2e/ext-select.mjs $chrome.FullName
+          if ($LASTEXITCODE) { exit 1 }
           Get-Process gdm -ErrorAction SilentlyContinue | Stop-Process -Force
           node tests/e2e/webview2.mjs "$env:LOCALAPPDATA\Galaxy Download Manager" $env:GDM_DATA docs/evidence/g6-shots
           if ($LASTEXITCODE) { exit 1 }

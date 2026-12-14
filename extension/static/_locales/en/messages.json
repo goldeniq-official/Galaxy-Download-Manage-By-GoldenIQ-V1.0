@@ -82,5 +82,13 @@
   },
   "audioButton": {
     "message": "Download audio"
+  },
+  "linksButton": {
+    "message": "Download links ($COUNT$)",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
   }
 }

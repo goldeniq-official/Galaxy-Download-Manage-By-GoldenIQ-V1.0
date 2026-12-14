@@ -82,5 +82,13 @@
   },
   "audioButton": {
     "message": "ទាញយកសំឡេង"
+  },
+  "linksButton": {
+    "message": "ទាញយកតំណ ($COUNT$)",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
   }
 }

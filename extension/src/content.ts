@@ -31,6 +31,31 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
 // can still cover or imitate it, so it is only a trigger: GDM checks what arrives like any other link.
 // A visible <audio> player (controls shown) gets "Download audio" the same way (IDM checks audio elements too); the
 // button sits just above it, since an audio bar is too low to hold it.
+// one look for the page buttons, in a closed shadow root; owner rule 8: no glow, no outline, hover is a fill change
+function chip(tag: string, word: string) {
+  const host = document.createElement(tag);
+  const root = host.attachShadow({ mode: "closed" });
+  const style = document.createElement("style");
+  style.textContent = `:host { all: initial; position: fixed; z-index: 2147483647; display: none; }
+    button { all: initial; display: flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 12px; cursor: pointer;
+      background: rgba(21, 23, 28, .92); color: #f1f3f7; font: 600 13px/1.2 system-ui, "Segoe UI", sans-serif; white-space: nowrap; }
+    button:hover { background: #2563eb; }
+    svg { width: 16px; height: 16px; flex: none; }`;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", "M12 4v11M7 10l5 5 5-5M5 20h14");
+  svg.append(path);
+  const label = document.createElement("span");
+  label.textContent = chrome.i18n.getMessage(word);
+  btn.append(svg, label);
+  root.append(style, btn);
+  return { host, btn, label };
+}
+
 const MEDIA = "video, audio";
 const isAudio = (v: HTMLMediaElement) => v.localName === "audio";
 // an audio bar big enough for the button (the same size the button needs)
@@ -53,27 +78,7 @@ void (async () => {
     setInterval(report, 2000);
     report();
   }
-  const host = document.createElement("gdm-video");
-  const root = host.attachShadow({ mode: "closed" });
-  const style = document.createElement("style");
-  // owner rule 8: no glow, no outline; hover is a fill change
-  style.textContent = `:host { all: initial; position: fixed; z-index: 2147483647; display: none; }
-    button { all: initial; display: flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 12px; cursor: pointer;
-      background: rgba(21, 23, 28, .92); color: #f1f3f7; font: 600 13px/1.2 system-ui, "Segoe UI", sans-serif; white-space: nowrap; }
-    button:hover { background: #2563eb; }
-    svg { width: 16px; height: 16px; flex: none; }`;
-  const btn = document.createElement("button");
-  btn.type = "button";
-  const NS = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(NS, "svg");
-  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
-  const path = document.createElementNS(NS, "path");
-  path.setAttribute("d", "M12 4v11M7 10l5 5 5-5M5 20h14");
-  svg.append(path);
-  const label = document.createElement("span");
-  label.textContent = chrome.i18n.getMessage("videoButton");
-  btn.append(svg, label);
-  root.append(style, btn);
+  const { host, btn, label } = chip("gdm-video", "videoButton");
   let target: HTMLMediaElement | null = null;
   let hideAt = 0;
   const visible = (v: HTMLMediaElement) => {
@@ -145,5 +150,61 @@ void (async () => {
     const page = /^https?:/i.test(src) ? src : location.href;
     void chrome.runtime.sendMessage({ t: "video", page }).catch(() => {});
     hideAt = Date.now();
+  });
+})();
+
+// "Download N links" next to the mouse when a selection holds links (IDM parity: IDM's content script reports the
+// mouse-up that ends a selection, with the mouse position, and shows its panel there). Its click sends the selected
+// links like the right-click "Download all links" on a selection: GDM lists them for the user to confirm. Shown only
+// while GDM is connected and catching on this site (the background decides, and decides again on the click).
+void (async () => {
+  if (!/^https?:/.test(location.href)) return;
+  const sel = chip("gdm-links", "linksButton");
+  let urls: string[] = [];
+  const hide = () => {
+    sel.host.style.display = "none";
+    urls = [];
+  };
+  const picked = () => {
+    const s = window.getSelection();
+    if (!s || s.isCollapsed) return [];
+    const all = [...document.querySelectorAll<HTMLAnchorElement>("a[href]")].filter((a) => s.containsNode(a, true));
+    return [...new Set(all.map((a) => a.href).filter((h) => /^https?:/i.test(h)))];
+  };
+  document.addEventListener(
+    "mouseup",
+    (e) => {
+      if (!e.isTrusted || e.button !== 0 || e.composedPath().includes(sel.host)) return;
+      setTimeout(async () => {
+        // after the mouse-up's own work the selection is final
+        const got = picked();
+        if (!got.length) return hide();
+        const ok = await chrome.runtime.sendMessage({ t: "selok" }).catch(() => null);
+        if (!ok?.on) return hide();
+        urls = got;
+        sel.label.textContent = chrome.i18n.getMessage("linksButton", [String(got.length)]);
+        if (sel.host.parentNode !== document.documentElement) document.documentElement.appendChild(sel.host);
+        sel.host.style.display = "block";
+        // below-right of the mouse, inside the window; above it when there is no room below
+        const w = sel.btn.offsetWidth, h = sel.btn.offsetHeight;
+        sel.host.style.left = `${Math.round(Math.max(4, Math.min(e.clientX + 8, innerWidth - w - 4)))}px`;
+        sel.host.style.top = `${Math.round(e.clientY + 12 + h <= innerHeight - 4 ? e.clientY + 12 : Math.max(4, e.clientY - h - 12))}px`;
+      }, 0);
+    },
+    true,
+  );
+  document.addEventListener("selectionchange", () => {
+    if (urls.length && window.getSelection()?.isCollapsed) hide();
+  });
+  addEventListener("scroll", hide, { passive: true, capture: true });
+  document.addEventListener("keydown", (e) => e.key === "Escape" && hide(), true);
+  // pressing the button must not clear the selection first (that would hide it before the click)
+  sel.btn.addEventListener("mousedown", (e) => e.preventDefault());
+  sel.btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.isTrusted || !urls.length) return; // a page script cannot click it for the user
+    void chrome.runtime.sendMessage({ t: "sel", urls }).catch(() => {});
+    hide();
   });
 })();

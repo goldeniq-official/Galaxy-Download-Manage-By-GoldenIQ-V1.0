@@ -347,9 +347,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const got: unknown = await chrome.tabs.sendMessage(tab.id, { t: "collect", selection: !!info.selectionText }).catch(() => []);
     urls = Array.isArray(got) ? got : [];
   }
-  const ok = [...new Set(urls.filter((u) => typeof u === "string" && /^https?:/i.test(u) && u.length <= 8192 && !onYouTube(u)))].slice(0, 500);
-  await sendLinks(ok, referrer, (tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
+  await sendLinks(pageLinks(urls), referrer, (tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
 });
+
+/** links that came from a page: http(s), bounded, no duplicates, never YouTube (M-07) */
+const pageLinks = (urls: unknown[]) => [...new Set(urls.filter((u): u is string => typeof u === "string" && /^https?:/i.test(u) && u.length <= 8192 && !onYouTube(u)))].slice(0, 500);
 
 /** links go with the browser's session like a caught download (IDM parity: a logged-in link must not give a
  * login page): one message per origin, each with that origin's cookie; split so no message nears MAX_MSG */
@@ -474,6 +476,21 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     const page = (sender.tab?.id != null ? top.get(sender.tab.id) : undefined) ?? sender.tab?.url ?? sender.url ?? "";
     void Promise.all([hello(), videoReady]).then(([p]) => reply({ on: !!p?.video && /^https?:/i.test(page) && videoOn(page) }), () => reply({ on: false }));
     return true;
+  }
+  if (m?.t === "selok" || m?.t === "sel") {
+    // the selection button: GDM connected, catching not paused, this site not turned off ("don't catch on this
+    // site"), not YouTube; asked when the button would show and again on its click
+    const page = sender.tab?.url ?? sender.url ?? "";
+    const allowed = Promise.all([hello(), localSkip()]).then(([p, { paused, sites }]) => !!p && !paused && /^https?:/i.test(page) && !sites.includes(hostOf(page)) && !onYouTube(page));
+    if (m.t === "selok") {
+      void allowed.then((on) => reply({ on }), () => reply({ on: false }));
+      return true;
+    }
+    if (Array.isArray(m.urls)) {
+      void allowed.then(async (on) => {
+        if (on) await sendLinks(pageLinks(m.urls as unknown[]), page, (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
+      });
+    }
   }
   if (m?.t === "videos" && sender.tab?.id != null && typeof m.n === "number") {
     players.set(sender.tab.id, m.n);
