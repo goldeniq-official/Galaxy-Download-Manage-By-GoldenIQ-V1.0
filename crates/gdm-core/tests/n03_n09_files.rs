@@ -281,3 +281,17 @@ fn n05_only_internet_zone_counts_as_protected() {
     assert!(!zone_internet(Some("[ZoneTransfer]\r\nZoneId=0\r\n")) && !zone_internet(Some("")) && !zone_internet(None));
     assert!(!zone_internet(Some("ZoneId=30")));
 }
+
+/// An empty file (Content-Length: 0; a range request answered 416 */0, RFC 9110 15.5.17) is a complete download
+/// of zero bytes. The segment table refused [0,0) (CHECK start < end) and the 416 read as "size changed".
+#[tokio::test(flavor = "multi_thread")]
+async fn n10_empty_file_completes() {
+    let a = fx().await;
+    let t = engine("n10", quick());
+    let id = t.engine.add(NewJob { name: Some("empty.txt".into()), ..t.job(&a.url("/file?size=0&seed=1")) }).unwrap();
+    let o = t.engine.run(&id, Unverified::Ask, None).await;
+    assert!(o.is_ok(), "an empty file: {o:?}");
+    let o = o.unwrap();
+    assert_eq!(std::fs::metadata(t.dl.join(&o.name)).map(|m| m.len()).ok(), Some(0), "{:?}", t.files());
+    assert!(!t.files().iter().any(|f| f.ends_with(".part")), "{:?}", t.files());
+}

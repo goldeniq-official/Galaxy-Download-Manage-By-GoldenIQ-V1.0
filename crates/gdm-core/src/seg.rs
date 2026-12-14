@@ -276,8 +276,12 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
         .unwrap_or_else(|| resume.as_ref().map_or(0, |s| s.total.unwrap_or(1).saturating_sub(1)));
     let mut probe_url = resume.as_ref().and_then(|r| Url::parse(&r.final_url).ok()).unwrap_or_else(|| rq.url.clone());
     let mut tries = 0;
+    let mut whole = false; // the server answered 416 */0 to bytes=0-: the file is empty, ask without a range
     let probe = loop {
-        let mut b = client.get(probe_url.clone()).header("Range", format!("bytes={first}-")).header("Accept-Encoding", "identity");
+        let mut b = client.get(probe_url.clone()).header("Accept-Encoding", "identity");
+        if !whole {
+            b = b.header("Range", format!("bytes={first}-"));
+        }
         if let Some(v) = resume.as_ref().and_then(|r| r.validator.as_ref()) {
             b = b.header("If-Range", v);
         }
@@ -297,6 +301,16 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
                 continue;
             }
         };
+        // RFC 9110 15.5.17: a range on an empty representation is unsatisfiable (416, Content-Range: bytes */0)
+        if r.status() == StatusCode::RANGE_NOT_SATISFIABLE
+            && first == 0
+            && resume.is_none()
+            && !whole
+            && r.headers().get("content-range").is_some_and(|v| v.as_bytes().trim_ascii() == b"bytes */0")
+        {
+            whole = true;
+            continue;
+        }
         match http::status(r.status().as_u16(), r.headers()) {
             Step::Accept => break r,
             // the saved redirect target was a short-lived signed link (GitHub release, S3, Drive) that expired:
@@ -376,6 +390,7 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
     }
     let mut segs: Vec<Seg> = match (&resume, ranged) {
         (Some(s), true) => s.segs.iter().map(|x| Seg::new(x[0], x[1], x[2])).collect(),
+        _ if total == Some(0) => vec![], // an empty file: nothing to fetch, the table refuses [0,0)
         _ => vec![Seg::new(0, total.unwrap_or(unknown_cap), 0)],
     };
     let snap = |segs: &[Seg], pos: &dyn Fn(&Seg) -> u64, epoch: u64| Snapshot {

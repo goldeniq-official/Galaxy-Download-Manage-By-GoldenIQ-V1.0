@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// how one destination is reached
@@ -42,6 +42,10 @@ pub type Router = Arc<dyn Fn(&url::Url) -> Vec<Route> + Send + Sync>;
 const BLOCKED_PORTS: &[u16] = &[0, 22, 23, 25, 110, 135, 139, 143, 445, 465, 587, 993, 995, 3389];
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_TUNNELS: usize = 256;
+/// a plain http response that stops sending (headers, then silence, the socket left open): the slot is freed after
+/// this, like `pump` does for CONNECT tunnels. Without it 256 such responses stalled every proxied download.
+const IDLE: Duration = Duration::from_secs(120);
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Relay {
     pub addr: SocketAddr,
@@ -49,8 +53,6 @@ pub struct Relay {
     clients: Mutex<HashMap<String, Weak<Policy>>>,
     router: Mutex<Router>,
     active: std::sync::atomic::AtomicUsize,
-    /// every CONNECT target the relay sent upstream (tests: never a name)
-    pub log: Mutex<Vec<String>>,
     /// requests (plain) and tunnels (CONNECT) this relay passed on
     pub served: std::sync::atomic::AtomicUsize,
     /// the last time the user's proxy itself failed: "proxy-unreachable" | "proxy-auth"
@@ -113,7 +115,6 @@ impl Relay {
             clients: Default::default(),
             router: Mutex::new(router),
             active: Default::default(),
-            log: Default::default(),
             served: Default::default(),
             refusal: Default::default(),
         });
@@ -232,7 +233,8 @@ impl Relay {
         order.sort_by_key(|a| a.is_ipv6());
         'outer: for r in &routes {
             for ip in order.iter().take(8) {
-                match self.open(r, *ip).await {
+                // a proxy that accepts and then never answers its handshake must not hold a slot forever
+                match tokio::time::timeout(OPEN_TIMEOUT, self.open(r, *ip)).await.unwrap_or_else(|_| Err("proxy timeout".into())) {
                     Ok(t) => {
                         up = Some(t);
                         break 'outer;
@@ -297,7 +299,8 @@ Connection: close
                     return Ok(());
                 }
                 let mut t = [0u8; 4096];
-                let n = up.read(&mut t).await?;
+                let Ok(n) = tokio::time::timeout(IDLE, up.read(&mut t)).await else { return Ok(()) };
+                let n = n?;
                 if n == 0 {
                     return Ok(());
                 }
@@ -330,11 +333,11 @@ Connection: close
                     let first = body.len().min(n as usize);
                     s.write_all(&body[..first]).await?;
                     let mut rest = (&mut up).take(n - first as u64);
-                    let _ = tokio::io::copy(&mut rest, &mut s).await;
+                    copy_idle(&mut rest, &mut s).await;
                 }
                 (None, _) => {
                     s.write_all(body).await?;
-                    let _ = tokio::io::copy(&mut up, &mut s).await;
+                    copy_idle(&mut up, &mut s).await;
                 }
             }
             let _ = s.shutdown().await;
@@ -352,7 +355,6 @@ Connection: close
             Route::Block(why) => Err(format!("no safe route: {why}")),
             Route::Http(proxy, auth) => {
                 let authority = ip.to_string(); // "1.2.3.4:443" or "[::1]:443"
-                self.log.lock().unwrap_or_else(|p| p.into_inner()).push(authority.clone());
                 let mut t = conn(proxy.clone()).await.map_err(|e| format!("proxy unreachable: {e}"))?;
                 let first = match auth {
                     ProxyAuth::Basic(b) => Some(b.clone()),
@@ -446,7 +448,6 @@ Connection: close
                     }
                 }
                 q.extend(ip.port().to_be_bytes());
-                self.log.lock().unwrap_or_else(|p| p.into_inner()).push(format!("socks5 {ip}"));
                 t.write_all(&q).await.map_err(e)?;
                 let mut h = [0u8; 4];
                 t.read_exact(&mut h).await.map_err(e)?;
@@ -507,6 +508,21 @@ async fn connect_once(t: &mut TcpStream, authority: &str, auth: Option<&str>) ->
 /// Both directions of a tunnel. It ends after `idle` with no byte either way, or `grace` after one side closed:
 /// when GDM drops a stalled connection the server side may never close, and a tunnel waiting on it forever
 /// would hold one of the MAX_TUNNELS slots until every proxied download stalls.
+/// `tokio::io::copy` that gives up after `IDLE` without a byte
+async fn copy_idle<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(r: &mut R, w: &mut W) {
+    let mut b = vec![0u8; 64 * 1024];
+    loop {
+        match tokio::time::timeout(IDLE, r.read(&mut b)).await {
+            Ok(Ok(n)) if n > 0 => {
+                if w.write_all(&b[..n]).await.is_err() {
+                    return;
+                }
+            }
+            _ => return,
+        }
+    }
+}
+
 async fn pump(a: &mut TcpStream, b: &mut TcpStream, idle: Duration, grace: Duration) {
     let (mut ar, mut aw) = a.split();
     let (mut br, mut bw) = b.split();

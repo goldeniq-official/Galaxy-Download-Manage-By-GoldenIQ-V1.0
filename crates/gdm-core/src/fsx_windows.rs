@@ -77,6 +77,38 @@ fn long_path(p: &Path) -> PathBuf {
     PathBuf::from(std::ffi::OsString::from_wide(&buf[..n]))
 }
 
+/// `p` with its drive letter replaced by what the drive's root resolves to. A mapped network drive (H: ->
+/// \\srv\share) or a SUBST drive is the user's own drive, and GetFinalPathNameByHandle names its target, so the
+/// plain comparison refused every folder on it as a junction. Only the root is resolved: a junction below it
+/// still makes the path differ.
+fn through_drive(p: &Path) -> PathBuf {
+    use std::path::{Component, Prefix};
+    let mut parts = p.components();
+    let Some(Component::Prefix(px)) = parts.next() else { return p.to_path_buf() };
+    if !matches!(px.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+        return p.to_path_buf();
+    }
+    let root = PathBuf::from(format!("{}\\", px.as_os_str().to_string_lossy()));
+    let w = wide(root.as_os_str());
+    let h = unsafe {
+        CreateFileW(
+            PCWSTR(w.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    };
+    let Ok(h) = h else { return p.to_path_buf() };
+    let h = unsafe { OwnedHandle::from_raw_handle(h.0 as _) };
+    match final_path(HANDLE(h.as_raw_handle())) {
+        Ok(r) => r.join(parts.filter(|c| !matches!(c, Component::RootDir)).collect::<PathBuf>()),
+        Err(_) => p.to_path_buf(),
+    }
+}
+
 /// A held destination directory.
 pub struct Dir {
     h: OwnedHandle,
@@ -109,7 +141,7 @@ impl Dir {
         let fp = final_path(raw)?;
         // 8.3 names (C:\Users\RUNNER~1) are the same folder, not a junction: compare the long form. GetLongPathNameW
         // only looks names up in each parent; it never follows a junction, so a swapped ancestor still differs.
-        if norm(&fp) != norm(&long_path(&abs)) {
+        if norm(&fp) != norm(&through_drive(&long_path(&abs))) {
             return Err(FsError::Reparse(format!("{} resolves to {}", abs.display(), fp.display())));
         }
         Ok(Dir { h, path: abs })
@@ -428,5 +460,33 @@ mod tests {
         drop(g);
         dir.delete("s.gdm").unwrap();
         assert!(!d.join("s.gdm").exists());
+    }
+
+    /// N-09: a SUBST drive (like a mapped network drive) resolves to its target, not to its letter; it is the
+    /// user's own drive, not a junction. A junction below it is still refused.
+    #[test]
+    fn subst_drive_is_not_a_junction() {
+        let d = std::env::temp_dir().join(format!("gdm-subst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        let free = (b'G'..=b'Y').rev().map(|c| c as char).find(|c| !Path::new(&format!("{c}:\\")).exists()).expect("a free drive letter");
+        let letter = format!("{free}:");
+        let ok = std::process::Command::new("subst").arg(&letter).arg(&d).status().unwrap().success();
+        assert!(ok, "subst {letter}");
+        let root = PathBuf::from(format!("{letter}\\"));
+        let r = Dir::open(&root.join("sub")).map(|_| ());
+        let real = d.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = d.join("link");
+        let mk = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&real).output().unwrap();
+        let through = Dir::open(&root.join("link").join("x"));
+        std::fs::create_dir_all(real.join("x")).unwrap();
+        let through2 = Dir::open(&root.join("link").join("x")).map(|_| ());
+        let _ = std::process::Command::new("subst").arg(&letter).arg("/D").status();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(r.is_ok(), "a folder on a SUBST drive: {r:?}");
+        assert!(mk.status.success());
+        drop(through);
+        assert!(matches!(through2, Err(FsError::Reparse(_))), "an ancestor junction below the SUBST drive: {through2:?}");
     }
 }

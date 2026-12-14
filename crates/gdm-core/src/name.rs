@@ -5,6 +5,10 @@
 use unicode_normalization::UnicodeNormalization;
 
 const MAX_UTF16: usize = 200;
+/// Linux/macOS name limit (ext4, APFS: 255 bytes): a Khmer character is 1 UTF-16 unit but 3 UTF-8 bytes, so
+/// ~85 Khmer characters already failed with ENAMETOOLONG. Windows counts UTF-16 units only (a unit is at
+/// most 3 UTF-8 bytes, so the Windows value never binds).
+const MAX_BYTES: usize = if cfg!(unix) { 255 } else { MAX_UTF16 * 3 };
 const DANGEROUS: &[&str] = &[
     "exe",
     "msi",
@@ -150,7 +154,7 @@ fn reserved(s: &str) -> bool {
 // ponytail: char boundary, not grapheme (N-06 medium wants grapheme for Khmer clusters); add
 // unicode-segmentation when N-06 is built.
 fn truncate(s: String) -> String {
-    if s.encode_utf16().count() <= MAX_UTF16 {
+    if s.encode_utf16().count() <= MAX_UTF16 && s.len() <= MAX_BYTES {
         return s;
     }
     let ext = match ext_start(&s) {
@@ -158,10 +162,11 @@ fn truncate(s: String) -> String {
         _ => String::new(),
     };
     let room = MAX_UTF16 - ext.encode_utf16().count();
+    let room_bytes = MAX_BYTES.saturating_sub(ext.len());
     let mut out = String::new();
     let mut n = 0;
     for c in s[..s.len() - ext.len()].chars() {
-        if n + c.len_utf16() > room {
+        if n + c.len_utf16() > room || out.len() + c.len_utf8() > room_bytes {
             break;
         }
         n += c.len_utf16();
