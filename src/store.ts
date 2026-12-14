@@ -5,7 +5,7 @@
 // window's own job, a dialog's job, a queue's file names) are kept in `rowsById`.
 import { useEffect } from "react";
 import { create } from "zustand";
-import { api, type Counts, type ImportPreview, type ListQ, type Live, type QueueView, type Row, type Sel, type Settings, type Tick, type Toast } from "./api";
+import { api, errText, type Counts, type ImportPreview, type ListQ, type Live, type QueueView, type Row, type Sel, type Settings, type Tick, type Toast } from "./api";
 import i18n from "./i18n";
 
 export type Nav = "all" | "unfinished" | "done" | "smart" | `cat:${string}` | `q:${string}`;
@@ -67,6 +67,8 @@ interface S {
   openSettings: (sec: string) => void;
   /** local notices (export saved, ...) use negative numbers so they never collide with backend toasts */
   notify: (kind: string, name: string, id?: string) => void;
+  /** an error as a floating toast (never a line that pushes the page) in plain words when the code is known */
+  say: (e: unknown, what?: string) => void;
 }
 
 let lastToast = 0;
@@ -163,7 +165,11 @@ export const useStore = create<S>((set, get) => ({
   setAdding: (adding) => set({ adding }),
   dismiss: (n) => set({ toasts: get().toasts.filter((t) => t.n !== n) }),
   saveSettings: async (p) => {
-    const s = await api.settingsSet(p);
+    // a refused setting (autostart, a folder) says why instead of the switch silently springing back (U5)
+    const s = await api.settingsSet(p).catch((e) => {
+      get().say(e);
+      throw e;
+    });
     set({ settings: s });
     applyLook(s);
   },
@@ -181,6 +187,11 @@ export const useStore = create<S>((set, get) => ({
   setDlg: (dlg) => set({ dlg }),
   openSettings: (sec) => set({ settingsOpen: true, sec }),
   notify: (kind, name, id = "") => set({ toasts: [...get().toasts, { n: -Date.now(), kind, id, name, dangerous: false }].slice(-4) }),
+  say: (e, what = "") => {
+    const code = errText(e);
+    const msg = i18n.t(`errs.${code.split(":")[0].trim()}`, { defaultValue: code });
+    get().notify("error", what ? `${what} · ${msg}` : msg);
+  },
 }));
 
 export function applyLook(s: Settings) {

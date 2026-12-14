@@ -22,8 +22,10 @@
     "speed": "Speed",
     "eta": "Time left",
     "added": "Added",
-    "hint": "Click to sort",
-    "progress": "Progress"
+    "hint": "Click to sort · right-click to choose columns",
+    "progress": "Progress",
+    "desc": "Description",
+    "choose": "Columns"
   },
   "empty": "No downloads yet. Press Ctrl+V to paste a link, drop one here, or click Add link.",
   "noMatch": "Nothing found",
@@ -99,7 +101,8 @@
     "limit": "Speed limit for this file (KB/s, 0 = none)",
     "close": "Close",
     "connsLess": "Fewer connections",
-    "connsMore": "More connections"
+    "connsMore": "More connections",
+    "ref": "Page it came from"
   },
   "info": {
     "title": "Download file info",
@@ -117,13 +120,17 @@
     "remember": "Remember a folder for {{c}}",
     "forget": "Forget the folder",
     "picked": "{{n}} selected",
-    "unknownN": "{{n}} unknown size"
+    "unknownN": "{{n}} unknown size",
+    "hidePages": "Hide web pages",
+    "hideImages": "Hide images"
   },
   "addDlg": {
     "title": "Add a download",
     "url": "Link (http or https)",
     "go": "Next",
-    "bad": "Not a valid link"
+    "bad": "Not a valid link",
+    "auth": "Use a login (user name and password)",
+    "authS": "Saved for this address in Settings › Site logins"
   },
   "toast": {
     "complete": "Downloaded",
@@ -680,7 +687,8 @@
     "whyExt": "GDM picked \"{{auto}}\" by itself because .{{ext}} files go there. You changed it to \"{{to}}\".",
     "whySite": "GDM picked \"{{auto}}\" by itself because of the website {{host}}. You changed it to \"{{to}}\".",
     "whyNone": "No smart folder takes .{{ext}}, so GDM picked \"{{auto}}\". You changed it to \"{{to}}\".",
-    "learn": "Always put .{{ext}} files in \"{{to}}\""
+    "learn": "Always put .{{ext}} files in \"{{to}}\"",
+    "openWith": "Open with…"
   },
   "sf": {
     "title": "Smart folders",
@@ -725,5 +733,13 @@
     "knownFind": "Find a type",
     "knownNone": "No type matches.",
     "knownClose": "Close"
+  },
+  "errs": {
+    "dangerous-folder": "GDM does not save into this folder (Windows, Program Files or Startup)",
+    "no-folder": "This folder no longer exists",
+    "dir": "The download folder cannot be created",
+    "bad-name": "A name needs 1 to 40 characters.",
+    "too-many": "You can have at most 64 smart folders.",
+    "bad-id": "This change could not be saved."
   }
 }

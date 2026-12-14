@@ -236,11 +236,19 @@ function useRows(el: RefObject<HTMLDivElement | null>, total: number) {
   return { items, height, scrollToIndex };
 }
 
-export type Col = "name" | "size" | "progress" | "speed" | "eta" | "added";
-const COLS: Col[] = ["name", "size", "progress", "speed", "eta", "added"];
-const GRID = "minmax(0,1fr) 84px 170px 210px 76px 108px";
+export type Col = "name" | "size" | "progress" | "speed" | "eta" | "added" | "desc";
+const COLS: Col[] = ["name", "size", "progress", "speed", "eta", "added", "desc"];
+const WIDTH: Record<Col, string> = { name: "minmax(0,1fr)", size: "84px", progress: "170px", speed: "210px", eta: "76px", added: "108px", desc: "180px" };
+const OPTIONAL: Col[] = ["size", "eta", "added", "desc"];
+const DEFAULT_ON = ["size", "eta", "added"];
 const GRID_NARROW = "minmax(0,1fr) 150px";
-export async function act(r: Row, a: Action | undefined, onWhy: (k: string) => void, why?: string) {
+/** the optional columns the user shows ("cols:size,desc"); none saved = the default three */
+const shownCols = (columns: string[]) => {
+  const e = columns.find((c) => c.startsWith("cols:"));
+  return e ? e.slice(5).split(",").filter(Boolean) : DEFAULT_ON;
+};
+export const act = (r: Row, a: Action | undefined, onWhy: (k: string) => void, why?: string) => run(r, a, onWhy, why).catch((e) => useStore.getState().say(e, r.name));
+async function run(r: Row, a: Action | undefined, onWhy: (k: string) => void, why?: string) {
   switch (a) {
     case "open":
       return openJob(r.id);
@@ -337,12 +345,30 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   // toolbar words need ~860 px beside the 196 px sidebar; below that the buttons are icons with their name as a tooltip
   const words = w >= 1100;
   const narrow = w < 760;
-  const grid = narrow ? GRID_NARROW : GRID;
-  const cols: Col[] = narrow ? ["name", "progress"] : COLS;
+  const shown = shownCols(settings!.columns);
+  const cols: Col[] = narrow ? ["name", "progress"] : COLS.filter((c) => !OPTIONAL.includes(c) || shown.includes(c));
+  const grid = narrow ? GRID_NARROW : cols.map((c) => WIDTH[c]).join(" ");
+  const keep = (prefix: string) => settings!.columns.filter((c) => !c.startsWith(prefix));
   const sortClick = (c: Col) => {
     const next: [Col, boolean] | null = sortBy !== c ? [c, false] : !desc ? [c, true] : null;
-    void useStore.getState().saveSettings({ columns: next ? [`sort:${next[0]}:${next[1] ? "desc" : "asc"}`] : [] });
+    void useStore.getState().saveSettings({ columns: [...keep("sort:"), ...(next ? [`sort:${next[0]}:${next[1] ? "desc" : "asc"}`] : [])] });
   };
+  const colMenu = (x: number, y: number) =>
+    setMenu({
+      x,
+      y,
+      label: t("cols.choose"),
+      groups: [
+        {
+          label: t("cols.choose"),
+          items: OPTIONAL.map((c) => ({
+            label: t(`cols.${c}`),
+            checked: shown.includes(c),
+            onClick: () => void useStore.getState().saveSettings({ columns: [...keep("cols:"), `cols:${OPTIONAL.filter((o) => (o === c ? !shown.includes(o) : shown.includes(o))).join(",")}`] }),
+          })),
+        },
+      ],
+    });
   const scroller = useRef<HTMLDivElement>(null);
   const v = useRows(scroller, total);
   const items = v.items;
@@ -548,7 +574,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     const paste = (e: ClipboardEvent) => {
       if (dialogOpen() || typing()) return;
       const s = e.clipboardData?.getData("text/plain")?.trim() ?? "";
-      if (LINK.test(s)) void addLink(s);
+      if (LINK.test(s)) void addLink(s)?.catch((e) => useStore.getState().say(e, fileName(s)));
     };
     window.addEventListener("keydown", k);
     window.addEventListener("paste", paste);
@@ -594,13 +620,26 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
           </label>
         </div>
         <div className="list" ref={scroller} role="grid" aria-label={title} aria-multiselectable="true" aria-rowcount={total + 1} onKeyDown={onKey}>
-          <div className="cols" role="row" aria-rowindex={1} style={{ gridTemplateColumns: grid }}>
+          <div
+            className="cols"
+            role="row"
+            aria-rowindex={1}
+            style={{ gridTemplateColumns: grid }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              if (!narrow) colMenu(e.clientX, e.clientY);
+            }}
+          >
             {cols.map((c) => (
               <span key={c} role="columnheader" aria-sort={sortBy === c ? (desc ? "descending" : "ascending") : undefined}>
-                <button type="button" className="fx colh" data-tip={t("cols.hint")} onClick={() => sortClick(c)}>
-                  {t(`cols.${c}`)}
-                  {sortBy === c && <Icon n="caret-down" />}
-                </button>
+                {c === "desc" ? (
+                  <span className="colh">{t("cols.desc")}</span>
+                ) : (
+                  <button type="button" className="fx colh" data-tip={t("cols.hint")} onClick={() => sortClick(c)}>
+                    {t(`cols.${c}`)}
+                    {sortBy === c && <Icon n="caret-down" />}
+                  </button>
+                )}
               </span>
             ))}
           </div>
@@ -630,7 +669,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
                     sel={selAll ? !sel.has(r.id) : sel.has(r.id)}
                     focusable={r.id === cur || (curIdx < 0 && it.index === 0)}
                     onWhy={onWhy}
-                    narrow={narrow}
+                    cols={cols}
                     grid={grid}
                     onClick={(e) => click(e, r, it.index)}
                     onMenu={(x, y) => {
@@ -701,7 +740,7 @@ function ToolBtn({ ic, label, words, menu, disabled, onClick }: { ic: string; la
   );
 }
 
-function RowView({ r, idx, sel, focusable, onWhy, narrow, grid, onClick, onMenu }: { r: Row; idx: number; sel: boolean; focusable: boolean; onWhy: (k: string) => void; narrow: boolean; grid: string; onClick: (e: RME) => void; onMenu: (x: number, y: number) => void }) {
+function RowView({ r, idx, sel, focusable, onWhy, cols, grid, onClick, onMenu }: { r: Row; idx: number; sel: boolean; focusable: boolean; onWhy: (k: string) => void; cols: Col[]; grid: string; onClick: (e: RME) => void; onMenu: (x: number, y: number) => void }) {
   const { t, i18n } = useTranslation();
   const l = useStore((s) => s.live[r.id]);
   const st = view(r, l);
@@ -726,27 +765,54 @@ function RowView({ r, idx, sel, focusable, onWhy, narrow, grid, onClick, onMenu 
         onMenu(e.clientX, e.clientY);
       }}
     >
-      <span role="gridcell" className="nm">
-        <span className={"ft " + ftClass(r.category)} aria-hidden="true">
-          <Icon n={ftIcon(r.category)} />
-        </span>
-        <b data-tip-overflow data-tip={r.name}>{r.name}</b>
-        {r.dangerous && r.ext && <span className="ext danger">{r.ext}</span>}
-      </span>
-      {!narrow && (
-        <span role="gridcell" className="num">
-          {bytes(l?.total || r.size)}
-        </span>
-      )}
-      <span role="gridcell" className="pc">
-        <span className={"bar" + (p.tone ? " " + p.tone : "")}>
-          <i style={{ width: `${p.pct}%` }} />
-        </span>
-        <span className={"pct " + p.tone}>{p.label}</span>
-      </span>
-      {!narrow && (
-        <>
-          <span role="gridcell" className={running ? "num" : "st " + st.tone}>
+      {cols.map((c) => {
+        switch (c) {
+          case "name":
+            return (
+              <span key={c} role="gridcell" className="nm">
+                <span className={"ft " + ftClass(r.category)} aria-hidden="true">
+                  <Icon n={ftIcon(r.category)} />
+                </span>
+                <b data-tip-overflow data-tip={r.name}>{r.name}</b>
+                {r.dangerous && r.ext && <span className="ext danger">{r.ext}</span>}
+              </span>
+            );
+          case "size":
+            return (
+              <span key={c} role="gridcell" className="num">
+                {bytes(l?.total || r.size)}
+              </span>
+            );
+          case "progress":
+            return (
+              <span key={c} role="gridcell" className="pc">
+                <span className={"bar" + (p.tone ? " " + p.tone : "")}>
+                  <i style={{ width: `${p.pct}%` }} />
+                </span>
+                <span className={"pct " + p.tone}>{p.label}</span>
+              </span>
+            );
+          case "eta":
+            return (
+              <span key={c} role="gridcell" className="num">
+                {running ? eta(t, l.total - l.done, l.speed) : "·"}
+              </span>
+            );
+          case "added":
+            return (
+              <span key={c} role="gridcell" className="num">
+                {added(t, i18n.language, r.created_at)}
+              </span>
+            );
+          case "desc":
+            return (
+              <span key={c} role="gridcell" className="dsc clip1" data-tip-overflow data-tip={r.description || undefined}>
+                {r.description ?? ""}
+              </span>
+            );
+        }
+        return (
+          <span key={c} role="gridcell" className={running ? "num" : "st " + st.tone}>
             {running ? (
               speed(l.speed)
             ) : isDone(r) && st.tone === "done" ? (
@@ -764,14 +830,8 @@ function RowView({ r, idx, sel, focusable, onWhy, narrow, grid, onClick, onMenu 
               </>
             )}
           </span>
-          <span role="gridcell" className="num">
-            {running ? eta(t, l.total - l.done, l.speed) : "·"}
-          </span>
-          <span role="gridcell" className="num">
-            {added(t, i18n.language, r.created_at)}
-          </span>
-        </>
-      )}
+        );
+      })}
     </div>
   );
 }
@@ -823,6 +883,9 @@ function UpdateBanner() {
   );
 }
 
+const PAGE_EXT = /^(html?|xhtml|shtml|php\d?|aspx?|jspx?|cgi)$/i;
+const IMAGE_EXT = /^(jpe?g|png|gif|webp|avif|bmp|ico|svg|tiff?|heic)$/i;
+
 function InfoDialog() {
   const { t, i18n } = useTranslation();
   const pending = useStore((s) => s.tick?.pending ?? NONE);
@@ -833,6 +896,7 @@ function InfoDialog() {
   // a capture shown in its own download window is decided there
   const items = pending.filter((p) => !closed.includes(p.id) && !popups?.includes(p.id));
   const [checked, setChecked] = useState<Record<string, boolean>>({});
+  const [filt, setFilt] = useState({ pages: false, images: false });
   const [name, setName] = useState("");
   const [cat, setCat] = useState("");
   const [armed, setArmed] = useState(false);
@@ -853,16 +917,27 @@ function InfoDialog() {
   if (!items.length) return null;
   const hide = (ids: string[]) => useStore.setState({ infoClosed: [...useStore.getState().infoClosed, ...ids] });
   const many = items.length > 1;
-  const isOn = (id: string) => checked[id] ?? true;
+  // IDM "Hide HTML files / Hide images": a hidden file is not downloaded (it is cancelled with the unticked ones)
+  const hidden = (it: Row) => (filt.pages && PAGE_EXT.test(it.ext ?? "")) || (filt.images && IMAGE_EXT.test(it.ext ?? ""));
+  const shown = items.filter((it) => !hidden(it));
+  const isOn = (id: string) => !hidden(items.find((i) => i.id === id)!) && (checked[id] ?? true);
+  const tickAll = (on: boolean) => setChecked(Object.fromEntries(items.map((i) => [i.id, on])));
   const confirm = async (later: boolean) => {
     hide(items.map((i) => i.id));
     const ids: string[] = [];
-    if (!many) ids.push(await api.infoConfirm(first.id, name, cat, later));
-    else
-      for (const it of items) {
-        if (isOn(it.id)) ids.push(await api.infoConfirm(it.id, null, null, later));
+    const failed: string[] = [];
+    // each file on its own: one that fails (its folder gone) is said and shown again, the others still go (U2)
+    for (const it of many ? items : [first]) {
+      try {
+        if (!many) ids.push(await api.infoConfirm(it.id, name, cat, later));
+        else if (isOn(it.id)) ids.push(await api.infoConfirm(it.id, null, null, later));
         else await api.infoCancel(it.id);
+      } catch (e) {
+        failed.push(it.id);
+        useStore.getState().say(e, it.name);
       }
+    }
+    if (failed.length) useStore.setState({ infoClosed: useStore.getState().infoClosed.filter((x) => !failed.includes(x)) });
     // IDM "Download later" with the queue selection panel: the files wait in the chosen queue
     if (later && ids.length) {
       await api.queuePut(ids, queue);
@@ -889,8 +964,24 @@ function InfoDialog() {
         <span>{started ? t("info.note") : t("info.notStarted")}</span>
       </div>
       {many ? (
+        <>
+        <div className="prow tight btools">
+          <button type="button" className="fx btn btn-g" onClick={() => tickAll(true)}>
+            {t("grab.all")}
+          </button>
+          <button type="button" className="fx btn btn-g" onClick={() => tickAll(false)}>
+            {t("grab.none")}
+          </button>
+          <span className="sp" />
+          {(["pages", "images"] as const).map((k) => (
+            <button key={k} type="button" className="fx check" role="checkbox" aria-checked={filt[k]} onClick={() => setFilt({ ...filt, [k]: !filt[k] })}>
+              <i>{filt[k] && <Icon n="check" />}</i>
+              <span>{t(k === "pages" ? "info.hidePages" : "info.hideImages")}</span>
+            </button>
+          ))}
+        </div>
         <div className="batch" role="group" aria-label={t("info.batch", { n: items.length })}>
-          {items.map((it) => (
+          {shown.map((it) => (
             <button key={it.id} type="button" className="fx check" role="checkbox" aria-checked={isOn(it.id)} onClick={() => setChecked({ ...checked, [it.id]: !isOn(it.id) })}>
               <i>{isOn(it.id) && <Icon n="check" />}</i>
               <span className="clip1" data-tip-overflow data-tip={it.name}>
@@ -900,6 +991,7 @@ function InfoDialog() {
             </button>
           ))}
         </div>
+        </>
       ) : (
         <>
           <label className="fld">
@@ -969,7 +1061,10 @@ function InfoDialog() {
 function AddDialog() {
   const { t } = useTranslation();
   const [url, setUrl] = useState("");
-  const [bad, setBad] = useState(false);
+  const [bad, setBad] = useState<string | false>(false);
+  const [auth, setAuth] = useState(false);
+  const [user, setUser] = useState("");
+  const [pass, setPass] = useState("");
   const close = () => useStore.getState().setAdding(false);
   // a link already on the clipboard is filled in; the WebView may refuse clipboard reads, then the field stays empty
   useEffect(() => {
@@ -979,12 +1074,14 @@ function AddDialog() {
       .catch(() => {});
   }, []);
   const go = async () => {
-    if (!LINK.test(url.trim())) return setBad(true);
+    if (!LINK.test(url.trim())) return setBad(t("addDlg.bad"));
     try {
+      if (auth && user.trim()) await api.loginSet(url.trim(), user.trim(), pass);
       await addLink(url);
       close();
-    } catch {
-      setBad(true);
+    } catch (e) {
+      const c = errText(e);
+      setBad(c === "bad-url" ? t("addDlg.bad") : t(`errs.${c.split(":")[0].trim()}`, { defaultValue: c }));
     }
   };
   return (
@@ -993,10 +1090,33 @@ function AddDialog() {
       <label className="fld">
         <span>{t("addDlg.url")}</span>
         <span className="in">
-          <input className="mono" value={url} aria-invalid={bad} onChange={(e) => (setUrl(e.target.value), setBad(false))} onKeyDown={(e) => e.key === "Enter" && void go()} />
+          <input className="mono" value={url} aria-invalid={!!bad} onChange={(e) => (setUrl(e.target.value), setBad(false))} onKeyDown={(e) => e.key === "Enter" && void go()} />
         </span>
       </label>
-      <ErrLine msg={bad && t("addDlg.bad")} />
+      <ErrLine msg={bad} />
+      <button type="button" className="fx check" role="checkbox" aria-checked={auth} onClick={() => setAuth(!auth)}>
+        <i>{auth && <Icon n="check" />}</i>
+        <span>
+          {t("addDlg.auth")}
+          <small className="meta block">{t("addDlg.authS")}</small>
+        </span>
+      </button>
+      {auth && (
+        <div className="two">
+          <label className="fld">
+            <span>{t("px.user")}</span>
+            <span className="in">
+              <input value={user} autoComplete="off" onChange={(e) => setUser(e.target.value)} />
+            </span>
+          </label>
+          <label className="fld">
+            <span>{t("px.pass")}</span>
+            <span className="in">
+              <input type="password" value={pass} autoComplete="new-password" onChange={(e) => setPass(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void go()} />
+            </span>
+          </label>
+        </div>
+      )}
       <div className="mfoot">
         <span className="sp" />
         <button type="button" className="fx btn btn-g" onClick={close}>
@@ -1106,7 +1226,7 @@ function Toasts() {
               {t("act.openFolder")}
             </button>
           )}
-          <button type="button" className="fx mini" aria-label={t("toast.close")} onClick={() => useStore.getState().dismiss(x.n)}>
+          <button type="button" className="fx mini" aria-label={t("toast.close")} data-tip={t("toast.close")} onClick={() => useStore.getState().dismiss(x.n)}>
             <Icon n="x" />
           </button>
         </div>

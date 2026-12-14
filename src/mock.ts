@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: RPL-1.5
 // Scripted backend for UI tests only (`vite --mode test`); never part of the production bundle.
 // ?scene=states|empty|info|batch|xss|big&onboarded=0|1&lang=km|en&theme=dark|light
-// v2 download window: ?w=dl&mockState=a|b|c (capture, progress, complete)
+// v2 download window: ?w=dl&mockState=a|b|c|c2 (capture, progress, complete; c2 = a document without a checksum)
 // v2 follow-ups: &browsers=0 (no browser said hello) &missing=1 (Open finds no file) &outdated=1 &skipped=N &limit=N
 // scale (docs/v2/scale.md): ?scene=huge&n=1000000 = a million finished rows made up by index, never held in an array
 // G7: &countdown=1 (a queue's shutdown countdown starts) &comp=0 (video components not installed) &refresh=strong|html
@@ -118,14 +118,15 @@ const dropOnce = () => {
 };
 const POP = P.get("w") === "dl" ? (P.get("mockState") ?? "a") : "";
 function popScene(): Row[] {
-  const km = settings.lang === "km" && POP === "a";
+  const km = (settings.lang === "km" && POP === "a") || POP === "c2";
   const name = km ? "សៀវភៅណែនាំ-គណិតវិទ្យា-ថ្នាក់ទី១២.pdf" : "vscode-setup-x64-1.96.2.exe";
   const size = km ? 18 * MB : 104.6 * MB;
   const url = km ? "https://moeys.gov.kh/files/" + encodeURIComponent(name) : "https://update.code.visualstudio.com/1.96.2/win32-x64/" + name;
   // A asks first (2e40323): the job waits, paused at 0 bytes, until Download; it never downloads while asking
-  const done = POP === "c" ? size : POP === "b" ? 49.2 * MB : 0;
-  const r = row(name, POP === "c" ? "complete" : POP === "b" ? "downloading" : "paused", size, done, { url });
-  if (POP === "c") Object.assign(r, { sha256: "a3f1" + "0".repeat(56) + "9c02", finished_at: r.created_at + 11 });
+  const c = POP.startsWith("c");
+  const done = c ? size : POP === "b" ? 49.2 * MB : 0;
+  const r = row(name, c ? "complete" : POP === "b" ? "downloading" : "paused", size, done, { url });
+  if (c) Object.assign(r, { finished_at: r.created_at + 11 }, POP === "c" ? { sha256: "a3f1" + "0".repeat(56) + "9c02" } : { sha256: null });
   return [r];
 }
 

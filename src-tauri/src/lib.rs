@@ -987,11 +987,14 @@ fn finished_path(app: &App, id: &str) -> R<(std::path::PathBuf, gdm_core::store:
 
 /// X-02: the path comes from the database; only a finished, protected, non-dangerous file opens directly
 #[tauri::command]
-fn job_open(app: A, w: tauri::WebviewWindow, id: String) -> R<()> {
+fn job_open(app: A, w: tauri::WebviewWindow, id: String, with: Option<bool>) -> R<()> {
     own(&w, &id)?;
     let (p, j) = finished_path(&app, &id)?;
     if j.state != "complete" {
         return Err("not-openable".into());
+    }
+    if with == Some(true) {
+        return os::open_with(&p, &j.name); // IDM's "Open with..."
     }
     os::open_file(&p, &j.name)
 }

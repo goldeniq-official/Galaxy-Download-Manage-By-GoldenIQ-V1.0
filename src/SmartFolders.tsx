@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as RKE } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { api, errText, type Category, type Settings } from "./api";
+import { api, type Category, type Settings } from "./api";
 import { useStore } from "./store";
 import { catName } from "./App";
 import { rememberDir } from "./Dialogs";
@@ -55,7 +55,6 @@ export function SmartFolders() {
   const s = useStore((x) => x.settings)!;
   const sfNew = useStore((x) => x.sfNew);
   const [note, setNote] = useState<Note | null>(null);
-  const [err, setErr] = useState("");
   const [known, setKnown] = useState<Record<string, string[]>>({});
   const [view, setView] = useState<{ name: string; exts: string[] } | null>(null);
   useEffect(() => void api.knownTypes().then(setKnown, () => {}), []);
@@ -69,12 +68,10 @@ export function SmartFolders() {
       const { cats, note: n } = mk(prev);
       try {
         await useStore.getState().saveSettings({ categories: cats });
-        setErr("");
         setNote(n ? { ...n, prev } : null);
         return true;
-      } catch (e) {
-        setErr(t(`sf.e.${errText(e)}`, { defaultValue: t("sf.e.bad-id") }));
-        return false;
+      } catch {
+        return false; // saveSettings said why, as a toast: nothing on the page moves (U13)
       }
     });
     chain = run;
@@ -99,7 +96,6 @@ export function SmartFolders() {
             </button>
           )}
         </div>
-        <ErrLine msg={err} />
         {note?.at === "top" && <NoteLine text={note.text} onUndo={undo} />}
         {sfNew && (
           <NewFolder

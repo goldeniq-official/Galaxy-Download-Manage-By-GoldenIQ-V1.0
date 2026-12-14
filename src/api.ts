@@ -117,7 +117,7 @@ export const api = {
   start: (id: string, decision?: "restart" | "continue") => call<void>("job_start", { id, decision: decision ?? null }),
   pause: (id: string) => call<void>("job_pause", { id }),
   remove: (id: string, deleteFile: boolean) => call<void>("job_remove", { id, deleteFile }),
-  open: (id: string) => call<void>("job_open", { id }),
+  open: (id: string, withApp = false) => call<void>("job_open", { id, with: withApp }),
   folder: (id: string) => call<void>("job_folder", { id }),
   /** the done window's file dragged out to Explorer or an app (Windows; the mouse button must still be down) */
   drag: (id: string) => call<void>("job_drag", { id }),

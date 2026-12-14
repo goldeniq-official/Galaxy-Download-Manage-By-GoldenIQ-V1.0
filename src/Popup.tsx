@@ -210,7 +210,14 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
   const pickDir = () => void api.pickJobDir(r.id).then((d) => d && setDir(d));
   const total = l?.total || r.size || 0;
   const meta = [bytes(total || null), host(r.url), r.url.startsWith("https:") ? "HTTPS" : "HTTP"].join(" · ");
-  const confirm = async (later: boolean) => {
+  const [err, setErr] = useState("");
+  const confirm = (later: boolean) =>
+    go(later).catch((e) => {
+      const c = errText(e);
+      setErr(t(`errs.${c.split(":")[0].trim()}`, { defaultValue: c }));
+    });
+  const go = async (later: boolean) => {
+    setErr("");
     if (desc !== (r.description ?? "")) await api.desc(r.id, desc).catch(() => {});
     const own = mode === "smart" && cat !== auto.id;
     // "Always put .x in <folder>": the type moves there first, so this and every later .x file goes there
@@ -332,7 +339,9 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
         {l && <Conns id={r.id} n={l.conns} />}
       </More>
       <div className="pacts">
-        <span className="sp" />
+        <span className="sp err-t clip1" role="alert" data-tip-overflow data-tip={err || undefined}>
+          {err}
+        </span>
         <button type="button" className="fx btn btn-g" onClick={cancel}>
           {t("info.cancel")}
         </button>
@@ -421,15 +430,14 @@ function ViewB({ r }: { r: Row }) {
       <span className={"bar pbar" + (st.barTone === "warn" || (!running && st.tone === "warn") ? " warn" : "")}>
         <i style={{ width: `${pct}%` }} />
       </span>
-      {segs.length > 1 && (
-        <div className="psegs" style={{ gridTemplateColumns: `repeat(${Math.min(segs.length, 32)}, 1fr)` }} aria-hidden="true">
-          {segs.slice(0, 32).map(([a, b, w], i) => (
+      <div className="psegs" style={{ gridTemplateColumns: `repeat(${Math.max(1, Math.min(segs.length, 32))}, 1fr)` }} aria-hidden="true">
+        {segs.length > 1 &&
+          segs.slice(0, 32).map(([a, b, w], i) => (
             <i key={i}>
               <b style={{ width: `${b > a ? Math.min(100, Math.max(0, ((w - a) / (b - a)) * 100)) : 0}%` }} />
             </i>
           ))}
-        </div>
-      )}
+      </div>
       <div className="pstats">
         <div>
           {t("d.conns")} <b>{l?.conns ?? "·"}</b>
@@ -462,6 +470,12 @@ function ViewB({ r }: { r: Row }) {
         <div className="url">{r.sha256 ?? t("d.shaWait")}</div>
         <span className="plab">{t("d.url")}</span>
         <div className="url">{readable(d?.final_url ?? r.url)}</div>
+        {d?.referrer && (
+          <>
+            <span className="plab">{t("d.ref")}</span>
+            <div className="url">{readable(d.referrer)}</div>
+          </>
+        )}
       </More>
       <Acts ask={ask} setAsk={setAsk}>
         <Check on={showDone} label={t("pop.showDone")} onChange={() => void useStore.getState().saveSettings({ show_done: !showDone })} />
@@ -480,6 +494,9 @@ function ViewB({ r }: { r: Row }) {
     </>
   );
 }
+
+// "Open with..." is Windows' own program chooser
+const WIN = navigator.userAgent.includes("Windows");
 
 function ViewC({ r }: { r: Row }) {
   const { t } = useTranslation();
@@ -523,6 +540,16 @@ function ViewC({ r }: { r: Row }) {
             {t("pop.saveTo")} <b className="pdir">{r.dir}</b>
           </span>
         </div>
+        {/* where it came from fills the band a file without a checksum or a scan left; the window keeps its one size */}
+        {1 + (sha ? 1 : 0) + (r.protection === "protected" || r.state === "unprotected" ? 1 : 0) < 3 && (
+        <div className="prow tight">
+          <Icon n="link" />
+          <span className="pnone">{t("d.url")}</span>
+          <b className="clip1 pdir mono" data-tip-overflow data-tip={readable(r.url)}>
+            {readable(r.url)}
+          </b>
+        </div>
+        )}
         {sha && (
             <div className="prow tight">
               <Icon n="check-circle" />
@@ -547,6 +574,11 @@ function ViewC({ r }: { r: Row }) {
           {t("d.close")}
         </button>
         <span className="sp" />
+        {!r.dangerous && WIN && (
+          <button type="button" className="fx btn btn-s" onClick={() => run(api.open(r.id, true))}>
+            {t("pop.openWith")}
+          </button>
+        )}
         <button type="button" className={"fx btn " + (r.dangerous ? "btn-p fx-strong" : "btn-s")} onClick={folder}>
           <Icon n="folder-open" />
           {t("act.openFolder")}

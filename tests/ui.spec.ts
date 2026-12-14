@@ -106,7 +106,7 @@ test("C-03: Enter right after Download Info opens never confirms; Start works af
 test("C-03: five downloads at once = one dialog with five rows", async ({ page }) => {
   await open(page, "scene=batch", 1100, 700);
   await expect(page.locator(".modal")).toHaveCount(1);
-  await expect(page.locator(".modal .check")).toHaveCount(5);
+  await expect(page.locator(".modal .batch .check")).toHaveCount(5);
 });
 
 // owner 2026-11-13: nothing may push the layout. Notices go to the fixed footer, dialogs hang from a fixed top,
@@ -620,6 +620,19 @@ test("v2 window C: a program opens its folder on Enter; Open asks before running
   await expect.poll(async () => (await calls(page, "job_open")).length).toBe(1);
 });
 
+test.describe("Windows", () => {
+  test.use({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36" });
+  test("v2 window C: the address it came from is listed and Open with… asks Windows' own chooser (IDM's complete dialog)", async ({ page }) => {
+    await open(page, "w=dl&mockState=c2&lang=en", 520, 388);
+    await expect(page.locator(".psafe")).toContainText("moeys.gov.kh/files/");
+    await page.locator(".pacts button", { hasText: "Open with…" }).click();
+    await expect.poll(async () => (await calls(page, "job_open")).map((c) => (c as { with?: boolean }).with)).toEqual([true]);
+    expect(await page.evaluate(() => document.querySelector(".ppad")!.scrollHeight - document.querySelector(".ppad")!.clientHeight)).toBe(0);
+    await open(page, "w=dl&mockState=c&lang=en", 520, 388);
+    await expect(page.locator(".pacts button", { hasText: "Open with…" })).toHaveCount(0); // a program: never
+  });
+});
+
 test("v2 window C: the file is dragged out by its header after 4 px (IDM's complete dialog); a click is not a drag; A and B have no drag", async ({ page }) => {
   await open(page, "w=dl&mockState=c&lang=en", 520, 388);
   const head = page.locator(".prow.pdrag");
@@ -762,6 +775,48 @@ test("a focused file row in the many-file dialog is a blue wash like a list row,
   const [r, g, b] = bg.match(/[\d.]+/g)!.map(Number);
   expect(await row.evaluate((e) => e.matches(":focus-visible"))).toBe(true);
   expect(Math.min(r, g, b), `background ${bg}`).toBeLessThan(150);
+});
+
+test("many files (IDM's download-all-links list): Select none leaves none, Select all takes every file", async ({ page }) => {
+  await open(page, "scene=batch&lang=en", 1100, 700);
+  await page.locator(".btools button", { hasText: "Select none" }).click();
+  await expect(page.locator('.batch .check[aria-checked="true"]')).toHaveCount(0);
+  await page.locator(".btools button", { hasText: "Select all" }).click();
+  await expect(page.locator('.batch .check[aria-checked="true"]')).toHaveCount(5);
+  await page.locator(".btools .check", { hasText: "Hide web pages" }).click();
+  await expect(page.locator(".batch .check")).toHaveCount(5); // none of these is a page
+  await page.locator(".mfoot .btn-p").click();
+  await expect.poll(async () => (await calls(page, "info_confirm")).length).toBe(5);
+});
+
+test("Add URL with a login (IDM's Use authorization): the login is saved for that address, then the link is added", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await page.locator(".top .btn-p").click();
+  await page.locator(".modal input.mono").fill("https://files.example.com/private/report.pdf");
+  await page.locator(".modal .check", { hasText: "Use a login" }).click();
+  await page.locator(".modal .two input").first().fill("ana");
+  await page.locator(".modal input[type=password]").fill("s3cret");
+  await page.locator(".modal .btn-p").click();
+  await expect.poll(async () => (await calls(page, "add_url")).length).toBe(1);
+  expect(await calls(page, "login_set")).toEqual([{ prefix: "https://files.example.com/private/report.pdf", user: "ana", password: "s3cret" }]);
+});
+
+test("columns (IDM's Customize columns): right-click the header to show Description or hide Time left; the sort is kept", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  const heads = () => page.locator(".cols [role=columnheader]").allInnerTexts();
+  expect(await heads()).toEqual(["Name", "Size", "Progress", "Speed", "Time left", "Added"]);
+  await page.locator(".cols").click({ button: "right" });
+  await page.locator(".menu .mi", { hasText: "Description" }).click();
+  await expect.poll(heads).toEqual(["Name", "Size", "Progress", "Speed", "Time left", "Added", "Description"]);
+  await page.locator(".cols").click({ button: "right" });
+  await page.locator(".menu .mi", { hasText: "Time left" }).click();
+  await expect.poll(heads).toEqual(["Name", "Size", "Progress", "Speed", "Added", "Description"]);
+  await page.locator(".cols button", { hasText: "Size" }).click();
+  const last = (await calls(page, "settings_set")).at(-1) as { patch?: { columns?: string[] }; p?: { columns?: string[] } };
+  expect(JSON.stringify(last)).toContain("cols:size,added,desc");
+  expect(JSON.stringify(last)).toContain("sort:size:asc");
+  const row = page.locator(".row").first();
+  expect(await row.evaluate((e) => getComputedStyle(e).gridTemplateColumns.split(" ").length)).toBe(6);
 });
 
 test("drop target (IDM): links dropped on the tile go to drop_links; a drag over it fills it, nothing drawn round it", async ({ page }) => {

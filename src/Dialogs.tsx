@@ -21,7 +21,7 @@ const errMsg = (t: TFunction, group: string, e: unknown) => {
 
 /** P1 #19 "Remember this folder for <category>": the folder comes from the native picker only */
 export async function rememberDir(id: string, clear: boolean) {
-  const r = await api.categoryPickDir(id, clear).catch(() => null);
+  const r = await api.categoryPickDir(id, clear).catch((e) => (useStore.getState().say(e), null));
   if (r != null) useStore.setState({ settings: await api.settingsGet() });
 }
 
@@ -267,7 +267,7 @@ function RefreshDialog({ id }: { id: string }) {
   const ck = c?.check;
   const good = c && !c.error && ck;
   return (
-    <Modal label={t("ref.title")} onClose={() => void decide("cancel")} wide tall>
+    <Modal label={t("ref.title")} onClose={() => void decide("cancel")} wide>
       <h2>{t("ref.title")}</h2>
       {job && (
         <p className="meta clip1" data-tip-overflow data-tip={job.name}>
@@ -437,16 +437,14 @@ export function Components({ onDone, auto }: { onDone?: () => void; auto?: boole
 export function HelperUpdate({ onDone }: { onDone?: () => void }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
   const go = async () => {
     setBusy(true);
-    setErr("");
     try {
       const got = await api.componentsInstall();
       useStore.getState().notify(got.length ? "helperUpdated" : "helperCurrent", got.join(", "));
       onDone?.();
     } catch (e) {
-      setErr(errText(e));
+      useStore.getState().notify("error", t("vid.installErr", { e: errText(e) }));
     }
     setBusy(false);
   };
@@ -457,7 +455,6 @@ export function HelperUpdate({ onDone }: { onDone?: () => void }) {
         <Icon n="arrow-clockwise" />
         {t("set.helperUpdate")}
       </button>
-      {err && <ErrLine msg={t("vid.installErr", { e: err })} />}
     </>
   );
 }

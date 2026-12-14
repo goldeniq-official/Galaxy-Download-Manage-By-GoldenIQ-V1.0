@@ -24,10 +24,16 @@ select.sel option { background: var(--shell); color: var(--tx-1); }
 .modal > .mfoot { margin-top: auto; padding-top: 20px; }
 .modal.tall { height: min(620px, calc(100vh - clamp(16px, 9vh, 72px) - 16px)); }
 /* one reserved line for a dialog error: it appears without moving anything */
+.in:has(input[aria-invalid="true"]) { background: color-mix(in srgb, var(--err) 14%, var(--field)); }
+.pacts > .sp.err-t { margin: 0; min-width: 0; }
 .err-line { min-height: 1.7em; margin: 6px 0 0; font-size: 12px; color: var(--err); }
 .err-line.clip1 { height: 2.2em; }   /* ErrLine: exactly one line (Khmer line box + .2em clip1 padding), so a long error never moves anything */
 .batch { display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow: auto; margin-top: 8px; }
 .batch .check { margin-top: 0; width: 100%; }
+.btools { margin-top: 8px; flex-wrap: wrap; }
+.grab-list { max-height: 300px; overflow: auto; }
+.row > .dsc { color: var(--tx-3); min-width: 0; }
+.btools .check { margin-top: 0; }
 .batch .check .clip1 { flex: 1; min-width: 0; }
 .why { color: var(--tx-2); margin: 12px 0 0; line-height: 1.7; }
 .warn-t { color: var(--warn); font-size: 12px; margin: 8px 16px; }
@@ -329,7 +335,7 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .pcol.right .st { padding: 0; font-size: 12px; max-width: 100%; }
 .pcol.right .act { margin: 0; }
 .bar.pbar { display: block; height: 6px; margin-top: 12px; }
-.psegs { display: grid; gap: 3px; margin-top: 10px; }
+.psegs { display: grid; gap: 3px; margin-top: 10px; min-height: 6px; }
 .psegs > i { position: relative; display: block; height: 6px; border-radius: var(--r-xs); background: var(--seg-idle); overflow: hidden; }
 .psegs > i > b { position: absolute; inset-block: 0; inset-inline-start: 0; border-radius: var(--r-xs); background: var(--accent); }
 .pstats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; margin-top: 14px; font-size: 12px; }
@@ -338,6 +344,7 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .pstats b.ok-t { color: var(--done); }
 .psafe { display: flex; flex-direction: column; gap: 7px; margin-top: 14px; padding: 12px; border-radius: var(--r-box); background: var(--row); font-size: 12px; color: var(--tx-3); }
 .psafe .ico { width: 16px; height: 16px; color: var(--done); }
+.psafe .prow > .clip1 { min-width: 0; } .psafe .pnone { flex: none; }
 .psafe .warn-l .ico { color: var(--warn); }
 .bar.pbar.done { margin-top: 14px; }
 .row.is-selected .ext.danger { color: var(--tx-1); }

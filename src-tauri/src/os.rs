@@ -82,6 +82,33 @@ pub fn open_file(path: &Path, name: &str) -> Result<(), String> {
     shell_open(&path.display().to_string(), "open")
 }
 
+/// IDM's complete dialog "Open with...": Windows' own program chooser. The same checks as open_file; the chooser
+/// can wait for the user, so it runs on its own thread (never the main thread that runs every window).
+pub fn open_with(path: &Path, name: &str) -> Result<(), String> {
+    if gdm_core::name::dangerous(name) {
+        return Err("dangerous".into());
+    }
+    if !path.is_file() {
+        return Err("missing".into());
+    }
+    #[cfg(windows)]
+    {
+        let p = path.display().to_string();
+        // SHOpenWithDialog, not ShellExecute "openas": Windows 10/11 answer that verb with "no application is
+        // associated" (tried 2026-12-15); the dialog starts OpenWith.exe and waits for the user's choice
+        std::thread::spawn(move || unsafe {
+            use windows::Win32::UI::Shell::{SHOpenWithDialog, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO};
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            let file = HSTRING::from(p.as_str());
+            let info = OPENASINFO { pcszFile: PCWSTR(file.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC };
+            let _ = SHOpenWithDialog(None, &info);
+        });
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    Err("unsupported".into())
+}
+
 /// the shell's own data object for a file: what Explorer itself puts on the drag (CF_HDROP and the shell formats)
 #[cfg(windows)]
 fn data_object(path: &Path) -> Result<windows::Win32::System::Com::IDataObject, String> {
@@ -568,6 +595,8 @@ mod tests {
         }
         assert_eq!(open_file(Path::new("C:/Windows/System32/calc.exe"), "calc.exe"), Err("dangerous".into()), "dangerous types never open directly");
         assert_eq!(open_file(Path::new("C:/definitely/missing.pdf"), "missing.pdf"), Err("missing".into()));
+        assert_eq!(open_with(Path::new("C:/Windows/System32/calc.exe"), "calc.exe"), Err("dangerous".into()), "Open with: same rule");
+        assert_eq!(open_with(Path::new("C:/definitely/missing.pdf"), "missing.pdf"), Err("missing".into()));
     }
 
     /// a settings save that changes no wake task runs no schtasks.exe (each run flashed a console on every click);
