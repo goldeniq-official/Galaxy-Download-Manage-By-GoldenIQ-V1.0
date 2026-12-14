@@ -34,6 +34,9 @@ jobs:
         run: pnpm audit
       - name: ESLint (react/no-danger, no eval, no innerHTML) + types
         run: pnpm lint; pnpm exec tsc --noEmit; pnpm exec tsc -p extension/tsconfig.json
+      # the extension's catch rules in a node vm (no browser); it was broken unnoticed while no job ran it
+      - name: Extension catch decisions (M-07, C-02, B-05)
+        run: node tests/ext-catch.mjs
       - run: pnpm build
       - name: Playwright UI (km/en x dark/light, axe 0 serious, rule 8, Khmer clipping, XSS, C-03)
         run: pnpm exec playwright install chromium; pnpm test:ui

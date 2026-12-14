@@ -43,7 +43,7 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
     },
     action: { setBadgeText: (b) => (log.push(`badge:${b.text}`), ok()) },
     tabs: { query: async () => [], onRemoved: ev(), onUpdated: ev() },
-    webRequest: { onBeforeRequest: ev() },
+    webRequest: { onBeforeRequest: ev(), onHeadersReceived: ev() },
     contextMenus: { onClicked: ev(), removeAll() {}, create() {} },
     cookies: { getAll: async () => [] },
     i18n: { getMessage: (k) => k },
@@ -102,6 +102,11 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   check((await d({ url: "data:application/zip;base64,AA", filename: "a.zip" })) === "local", "data: left to the browser");
   check((await d({ url: "blob:https://h.test/1", filename: "a.png", mime: "image/png" })) === "local", "blob: left to the browser");
   check((await d({ incognito: true })) === "other", "private window: left to the browser");
+  // M-07 (Chrome build): YouTube, its embedded player, short links and media hosts never reach GDM
+  for (const u of ["https://r3---sn-x.googlevideo.com/videoplayback?id=1", "https://www.youtube.com/x.zip", "https://youtu.be/abc", "https://www.youtube-nocookie.com/embed/x"])
+    check((await d({ url: u, filename: "v.mp4", mime: "video/mp4" })) === "other", `M-07: ${new URL(u).host} left to the browser`);
+  check((await d({ url: "https://cdn.h.test/v.mp4", referrer: "https://www.youtube.com/watch?v=1", filename: "v.mp4", mime: "video/mp4" })) === "other", "M-07: a file whose page is YouTube left to the browser");
+  check((await d({ url: "https://notyoutube.com/v.mp4", filename: "v.mp4", mime: "video/mp4" })) === "", "M-07 matches hosts, not look-alikes: notyoutube.com caught");
   w.click("https://h.test/f/alt.png", "alt");
   check((await d({ url: "https://h.test/f/alt.png", filename: "alt.png", mime: "image/png" })) === "bypass", "bypass key: browser");
   w.click("https://h.test/f/page.html", "ctrl");

@@ -130,6 +130,7 @@ async function early(item: chrome.downloads.DownloadItem, bypass = policy?.bypas
   if (item.incognito || item.byExtensionId) return "other";
   const url = item.finalUrl || item.url;
   if (!/^https?:/i.test(url)) return "local"; // blob:, data:, file:
+  if (onYouTube(url) || onYouTube(item.referrer)) return "other"; // M-07: the browser keeps it
   const { paused, sites } = await localSkip();
   if (paused) return "paused";
   // "don't catch on this site" is set from the popup for the PAGE's host; the file itself often comes from a
@@ -338,16 +339,23 @@ const ready = () => {
 };
 chrome.runtime.onInstalled.addListener(ready);
 chrome.runtime.onStartup.addListener(ready);
-const onYouTube = (u?: string) => BUILD === "chrome" && !!u && /^https?:\/\/([^/]+\.)?youtube\.com\//i.test(u); // M-07
+// M-07: every Chrome path refuses YouTube, its embedded player (youtube-nocookie.com), short links (youtu.be) and
+// its media hosts (googlevideo.com); youtube.com alone let an embedded player and youtu.be links through
+const onYouTube = (u?: string | null) =>
+  BUILD === "chrome" && !!u && /^https?:\/\/([^/?#]+\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com)(:\d+)?([/?#]|$)/i.test(u);
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (onYouTube(tab?.url)) return;
-  const referrer = tab?.url && /^https?:/.test(tab.url) ? tab.url : null;
+  // the frame the user clicked in is the referrer a file host checks (a download widget in an iframe), else the tab
+  const referrer = [info.frameUrl, tab?.url].find((u) => !!u && /^https?:/i.test(u)) ?? null;
   let urls: string[] = [];
-  const one = info.mediaType === "video" || info.mediaType === "audio" ? info.srcUrl : info.linkUrl;
+  // a video's own address; a blob:/data: video inside a link (a hover preview) gives the link instead of nothing
+  const media = (info.mediaType === "video" || info.mediaType === "audio") && /^https?:/i.test(info.srcUrl ?? "");
+  const one = media ? info.srcUrl : info.linkUrl;
   if (info.menuItemId === "gdm-link" && one) urls = [one];
   else if (info.menuItemId === "gdm-all" && tab?.id != null) {
-    const got: unknown = await chrome.tabs.sendMessage(tab.id, { t: "collect", selection: !!info.selectionText }).catch(() => []);
+    // only the clicked frame answers: every frame runs the content script and the first answer won (an ad iframe)
+    const got: unknown = await chrome.tabs.sendMessage(tab.id, { t: "collect", selection: !!info.selectionText }, { frameId: info.frameId ?? 0 }).catch(() => []);
     urls = Array.isArray(got) ? got : [];
   }
   await sendLinks(pageLinks(urls), referrer, (tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
@@ -491,7 +499,8 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     }
     if (Array.isArray(m.urls)) {
       void allowed.then(async (on) => {
-        if (on) await sendLinks(pageLinks(m.urls as unknown[]), page, (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
+        const ref = sender.url && /^https?:/i.test(sender.url) ? sender.url : page; // the selection's own frame
+        if (on) await sendLinks(pageLinks(m.urls as unknown[]), ref, (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
       });
     }
   }

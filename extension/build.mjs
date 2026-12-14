@@ -30,7 +30,7 @@ const targets = {
     ...base,
     key, // fixed id khgpllebdmknoollimkfkggepiembabi for unpacked/dev builds; the stores assign their own
     background: { service_worker: "background.js" },
-    content_scripts: [{ matches: ["http://*/*", "https://*/*"], exclude_matches: ["*://*.youtube.com/*", "*://youtube.com/*"], js: ["content.js"], run_at: "document_start", all_frames: true }],
+    content_scripts: [{ matches: ["http://*/*", "https://*/*"], exclude_matches: ["*://*.youtube.com/*", "*://youtube.com/*", "*://*.youtube-nocookie.com/*", "*://youtube-nocookie.com/*"], js: ["content.js"], run_at: "document_start", all_frames: true }],
     minimum_chrome_version: "120",
   },
   firefox: {
