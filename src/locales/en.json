@@ -178,6 +178,9 @@
     "total": "Total",
     "hint": "double-click: open a finished file, or show progress"
   },
+  "drop": {
+    "tip": "Drop links here · double-click opens GDM"
+  },
   "set": {
     "general": "General",
     "downloads": "Downloads",
@@ -213,7 +216,9 @@
     "force": "Force GDM",
     "bypass": "Let the browser download",
     "video": "Video button on web pages",
-    "videoS": "Off by default",
+    "videoS": "Shows when the mouse is over a video or audio player; turn it off for one site in the extension",
+    "drop": "Drop target",
+    "dropS": "A small tile that stays on top: drag links from the browser onto it",
     "installExt": "Install extension",
     "unpacked": "Paste {{page}} in the address bar (copied) › turn on “Developer mode” › drag the “extension” folder GDM opened onto that page",
     "connected": "Connected",

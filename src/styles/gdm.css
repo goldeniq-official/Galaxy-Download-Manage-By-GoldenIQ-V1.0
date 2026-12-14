@@ -413,3 +413,9 @@ button.sfchip.more:hover { background: var(--chip-hover); }
 .pwhy { margin: 6px 0 0; line-height: 1.6; }
 .pfield .check.pchk { margin-top: 6px; }
 .sficon.ft.fx:focus-visible { background: var(--focus-strong); color: var(--on-focus-strong); opacity: 1; filter: none; }
+
+/* the drop target window (DropTarget.tsx): only the tile is painted, its corners are the window's; fill shows state */
+html.droppage, html.droppage body, html.droppage #root { background: transparent; overflow: hidden; }
+.droptile { width: 56px; height: 56px; display: grid; place-items: center; border-radius: var(--r-box); background: var(--shell); cursor: grab; user-select: none; }
+.droptile:hover { background: var(--chip-hover); }
+.droptile.is-over { background: var(--accent-grad); }

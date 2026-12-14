@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "drop",
+  "description": "the drop target (IDM parity): only the drop window; it moves itself and hands dropped links to the main window, nothing else",
+  "windows": [
+    "drop"
+  ],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "allow-settings-get",
+    "allow-drop-links"
+  ]
+}

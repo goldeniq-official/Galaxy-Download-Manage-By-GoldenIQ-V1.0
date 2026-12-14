@@ -104,11 +104,11 @@ button, input, select { font: inherit; color: inherit; border: 0; outline: none;
 .mono { font-family: var(--f-mono), var(--f-khmer), monospace; font-size: 12px; }
 
 /* keyboard focus = fill (D6). :focus-visible is the native keyboard-only signal. */
-.fx:where(:not(.row, .nav)):focus-visible { background: var(--focus-plate); color: var(--on-focus); }
-.fx:where(:not(.row, .nav)):focus-visible * { color: var(--on-focus); }
+.fx:where(:not(.row, .nav, .batch .check)):focus-visible { background: var(--focus-plate); color: var(--on-focus); }
+.fx:where(:not(.row, .nav, .batch .check)):focus-visible * { color: var(--on-focus); }
 /* list rows (owner 2026-11-13: the white focused row was unreadable): focus = a stronger blue wash than selection,
    every text keeps its own colour */
-.row.fx:focus-visible { background: var(--row-focus); }
+.row.fx:focus-visible, .batch .check.fx:focus-visible { background: var(--row-focus); } /* the file rows of a many-file dialog too (they still were a white slab) */
 /* navigation items (rail, settings sections) like rows: never a white slab; selected = stronger blue wash, others = brighter fill */
 .nav.fx:focus-visible { background: var(--chip-hover); color: var(--tx-1); }
 .nav.fx.is-selected:focus-visible { background: var(--row-focus); color: var(--accent); }

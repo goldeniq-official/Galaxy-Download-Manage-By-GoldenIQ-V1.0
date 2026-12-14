@@ -360,6 +360,10 @@ pub struct Settings {
     pub show_progress: bool,
     /// v2 small windows: the "Download complete" view opens (off: the OS notification only)
     pub show_done: bool,
+    /// IDM's drop target: a small always-on-top tile that takes links dragged from a browser (off by default)
+    pub drop_target: bool,
+    /// where the user left the tile (physical px); used only while it still fits on a screen
+    pub drop_pos: Option<(i32, i32)>,
 }
 
 impl Default for Settings {
@@ -406,6 +410,8 @@ impl Default for Settings {
             hash_sidecar: true,
             show_progress: true,
             show_done: true,
+            drop_target: false,
+            drop_pos: None,
         }
     }
 }

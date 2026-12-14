@@ -717,3 +717,55 @@ for (const lang of ["en", "km"])
     }
     expect([...footers], "the buttons sit at the same place in A, B and C").toHaveLength(1);
   });
+
+test("the Added column in Khmer names the month in Khmer (WebView2's ICU has no km-KH data)", async ({ page }) => {
+  await open(page, "scene=states&lang=km", 1100, 700);
+  const cells = await page.locator("[role=row]").allInnerTexts();
+  expect(cells.join("\n")).not.toMatch(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/);
+  expect(cells.join("\n")).toMatch(/\d{1,2} (មករា|កុម្ភៈ|មីនា|មេសា|ឧសភា|មិថុនា|កក្កដា|សីហា|កញ្ញា|តុលា|វិច្ឆិកា|ធ្នូ)/);
+});
+
+test("a focused file row in the many-file dialog is a blue wash like a list row, never a white slab (owner 2026-11-13)", async ({ page }) => {
+  await open(page, "scene=batch&lang=km&theme=dark", 1100, 700);
+  const row = page.locator(".batch .check").first();
+  await row.focus();
+  await page.keyboard.press("Shift"); // a keyboard event: :focus-visible applies
+  const bg = await row.evaluate((e) => getComputedStyle(e).backgroundColor);
+  const [r, g, b] = bg.match(/[\d.]+/g)!.map(Number);
+  expect(await row.evaluate((e) => e.matches(":focus-visible"))).toBe(true);
+  expect(Math.min(r, g, b), `background ${bg}`).toBeLessThan(150);
+});
+
+test("drop target (IDM): links dropped on the tile go to drop_links; a drag over it fills it, nothing drawn round it", async ({ page }) => {
+  await page.setViewportSize({ width: 56, height: 56 });
+  await page.goto("/?w=drop&lang=km&theme=dark");
+  const tile = page.locator(".droptile");
+  await expect(tile).toBeVisible();
+  const look = () => tile.evaluate((e) => { const s = getComputedStyle(e); return { bg: s.backgroundColor, ring: s.outlineStyle + s.boxShadow + s.borderStyle, page: getComputedStyle(document.body).backgroundColor }; });
+  const rest = await look();
+  expect(rest.ring).toBe("nonenonenone");
+  expect(rest.page).toBe("rgba(0, 0, 0, 0)"); // the window is transparent round the tile's corners
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/uri-list", "https://a.example.org/1.zip\r\njavascript:alert(1)\r\nhttps://a.example.org/2.zip");
+    const t = document.querySelector(".droptile")!;
+    t.dispatchEvent(new DragEvent("dragover", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  });
+  const over = await look();
+  expect(over.bg).not.toBe(rest.bg);
+  expect(over.ring).toBe("nonenonenone");
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.setData("text/uri-list", "https://a.example.org/1.zip\r\njavascript:alert(1)\r\nhttps://a.example.org/2.zip");
+    document.querySelector(".droptile")!.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  });
+  await expect.poll(async () => (await calls(page, "drop_links")).map((c) => c.urls)).toEqual([["https://a.example.org/1.zip", "https://a.example.org/2.zip"]]);
+  await tile.dblclick();
+  await expect.poll(async () => (await calls(page, "drop_links")).length).toBe(2);
+  expect(await calls(page, "tick")).toHaveLength(0); // the tile runs no tick loop
+});
+
+test("drop target (IDM): the main window adds a link the tile handed over, like a drop on itself", async ({ page }) => {
+  await open(page, "scene=states&lang=en&dropped=https://b.example.org/tool.zip", 1100, 700);
+  await expect.poll(async () => (await calls(page, "add_url")).map((c) => c.url)).toEqual(["https://b.example.org/tool.zip"]);
+});

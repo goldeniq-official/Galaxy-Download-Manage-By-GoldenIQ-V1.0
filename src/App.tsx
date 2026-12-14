@@ -271,6 +271,18 @@ export async function act(r: Row, a: Action | undefined, onWhy: (k: string) => v
   }
 }
 
+/** dropped links (on the window or the drop target): a video page opens Add video (the first one; one dialog at
+ * a time), every other link is a download */
+async function takeLinks(urls: string[]) {
+  let video = false;
+  for (const u of urls) {
+    if (videoPage(u)) {
+      if (!video) void addLink(u);
+      video = true;
+    } else await addLink(u)?.catch((e) => useStore.getState().notify("error", `${fileName(u)} · ${errText(e)}`));
+  }
+}
+
 /** double-click / Enter: a finished file opens (a program opens its folder instead), anything else opens its window */
 const openRow = (r: Row, onWhy: (k: string) => void) =>
   isDone(r) ? void act(r, view(r).action, onWhy) : void api.popupOpen(r.id).catch((e) => errText(e) === "busy" && useStore.getState().notify("busy", r.name));
@@ -283,8 +295,12 @@ function added(t: TFunction, lang: string, sec: number) {
   const loc = lang === "km" ? "km-KH" : "en-GB";
   if (diff === 0) return t("list.today", { t: d.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit", hour12: false }) });
   if (diff === 1) return t("list.yesterday");
-  return d.toLocaleDateString(loc, { day: "numeric", month: "short" });
+  const year = d.getFullYear() !== new Date().getFullYear() ? ` ${d.getFullYear()}` : ""; // "8 Dec" alone is ambiguous a year on
+  // WebView2's ICU has no Khmer data: km-KH came out as "Sep 21" in the Khmer UI (names below = full ICU, Node)
+  if (lang === "km") return `${d.getDate()} ${KM_MONTHS[d.getMonth()]}${year}`;
+  return d.toLocaleDateString(loc, { day: "numeric", month: "short" }) + year;
 }
+const KM_MONTHS = ["មករា", "កុម្ភៈ", "មីនា", "មេសា", "ឧសភា", "មិថុនា", "កក្កដា", "សីហា", "កញ្ញា", "តុលា", "វិច្ឆិកា", "ធ្នូ"];
 
 /** the Progress cell: bar + percent, or the word for a finished or failed download */
 function progress(t: TFunction, r: Row, st: View, l?: Live): { pct: number; label: string; tone: string } {
@@ -544,15 +560,15 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   // P1 #21: links dropped on the window (the WebView gets the drop: dragDropEnabled is false), at most 50
   const onDrop = async (e: DragEvent) => {
     e.preventDefault();
-    // a dropped video page opens Add video (the first one; one dialog at a time), every other link is a download
-    let video = false;
-    for (const u of droppedLinks(e.dataTransfer.getData("text/uri-list"), e.dataTransfer.getData("text/plain"))) {
-      if (videoPage(u)) {
-        if (!video) void addLink(u);
-        video = true;
-      } else await addLink(u)?.catch((e) => useStore.getState().notify("error", `${fileName(u)} · ${errText(e)}`));
-    }
+    await takeLinks(droppedLinks(e.dataTransfer.getData("text/uri-list"), e.dataTransfer.getData("text/plain")));
   };
+  // links dropped on the drop target (its own small window) take the same path, in the order they came
+  const dropped = useStore((s) => s.dropped);
+  useEffect(() => {
+    if (!dropped.length) return;
+    useStore.setState({ dropped: [] });
+    void takeLinks(dropped);
+  }, [dropped]);
   const upd = tick?.update;
   const banner = tick?.banner;
   const browsers = useBrowsers();

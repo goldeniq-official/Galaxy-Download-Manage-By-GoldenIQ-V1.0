@@ -44,6 +44,8 @@ let settings: Settings = {
   show_info: true,
   show_progress: true,
   show_done: true,
+  drop_target: false,
+  drop_pos: null,
   video_hover: true,
   clipboard: false,
   update_mode: "auto",
@@ -107,6 +109,13 @@ const XSS = [
   `<textarea autofocus onfocus=window.__xss=1>.zip`, `<select autofocus onfocus=window.__xss=1>.zip`,
 ];
 
+// ?dropped=<url>: the first tick hands the main window a link dropped on the drop target
+let dropPending = P.get("dropped");
+const dropOnce = () => {
+  const d = dropPending;
+  dropPending = null;
+  return d ? [d] : [];
+};
 const POP = P.get("w") === "dl" ? (P.get("mockState") ?? "a") : "";
 function popScene(): Row[] {
   const km = settings.lang === "km" && POP === "a";
@@ -273,6 +282,8 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
   switch (cmd) {
     case "settings_get":
       return { ...settings, hooks: { ...hooks } };
+    case "drop_links":
+      return (args.urls as string[]).length;
     case "settings_set":
       settings = { ...settings, ...(args.patch as Partial<Settings>) };
       if ((args.patch as Partial<Settings>).categories) {
@@ -318,7 +329,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
         .filter((j) => j.state === "downloading")
         .map((j) => (POP ? popLive(j) : { id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]], resumable: true }));
       return {
-        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), popups: POP ? jobs.map((j) => j.id) : [], nav: null, toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
+        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), popups: POP ? jobs.map((j) => j.id) : [], nav: null, dropped: dropOnce(), toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
         update: { state: P.get("update") ?? "idle", version: "0.9.1", security: P.get("update") === "ready", notes_km: null, notes_en: null, error: null },
       };
     }

@@ -7,6 +7,7 @@ pub mod cli;
 pub mod clip;
 pub mod components;
 pub mod creds;
+pub mod droptarget;
 pub mod hook;
 pub mod import;
 pub mod media;
@@ -240,12 +241,15 @@ struct Tick {
     popups: Vec<String>,
     /// main window only, once: "add" | "settings" | "job:<id>"
     nav: Option<String>,
+    /// main window only, once: links dropped on the drop target (it adds them like a drop on itself)
+    dropped: Vec<String>,
 }
 
 #[tauri::command]
 fn tick(app: A, w: tauri::WebviewWindow, toast_after: u64) -> R<Tick> {
     popup::gc(w.app_handle(), &app);
     let nav = if w.label() == "main" { lock(&NAV).take() } else { None };
+    let dropped = if w.label() == "main" { droptarget::drain() } else { vec![] };
     let pend = lock(&app.pending).clone();
     let pending = if pend.is_empty() { vec![] } else { app.rows_by_id(&pend)? };
     Ok(Tick {
@@ -260,6 +264,7 @@ fn tick(app: A, w: tauri::WebviewWindow, toast_after: u64) -> R<Tick> {
         store_build: cfg!(feature = "store"),
         popups: popup::jobs(),
         nav,
+        dropped,
     })
 }
 
@@ -280,6 +285,17 @@ fn popup_job(w: tauri::WebviewWindow) -> Option<String> {
 #[tauri::command]
 fn popup_close(w: tauri::WebviewWindow, id: Option<String>) {
     popup::release(w.app_handle(), w.label(), id.as_deref());
+}
+
+/// the drop target's only command: links dropped on it (none: a double-click) go to the main window, which shows
+#[tauri::command]
+fn drop_links(app: A, w: tauri::WebviewWindow, urls: Vec<String>) -> R<usize> {
+    if w.label() != droptarget::LABEL {
+        return Err("not the drop target".into());
+    }
+    let n = droptarget::take(urls);
+    show_main(&app, true);
+    Ok(n)
 }
 
 #[tauri::command]
@@ -355,6 +371,7 @@ fn apply_settings(app: &Arc<App>, s: Settings) -> R<Settings> {
             }
         }
         let _ = rebuild_tray(h, app);
+        droptarget::sync(h, app);
         if let Some(e) = failed {
             return Err(e);
         }
@@ -1266,20 +1283,20 @@ async fn install_update(app: &Arc<App>) {
     }
 }
 
-fn tray_labels(lang: &str) -> [&'static str; 7] {
+fn tray_labels(lang: &str) -> [&'static str; 8] {
     if lang == "en" {
-        ["Add link…", "Open GDM", "Pause all", "Resume all", "Speed limit", "Settings", "Exit"]
+        ["Add link…", "Open GDM", "Pause all", "Resume all", "Speed limit", "Settings", "Exit", "Drop target"]
     } else {
-        ["បន្ថែមតំណ…", "បើក GDM", "ផ្អាកទាំងអស់", "បន្តទាំងអស់", "កំណត់ល្បឿន", "ការកំណត់", "ចាកចេញ"]
+        ["បន្ថែមតំណ…", "បើក GDM", "ផ្អាកទាំងអស់", "បន្តទាំងអស់", "កំណត់ល្បឿន", "ការកំណត់", "ចាកចេញ", "ផ្ទាំងទម្លាក់តំណ"]
     }
 }
 
-/// tray menu (v2 mockup e): Add link…, Open GDM | Pause all, Resume all, Speed limit (ticked = on) | Settings, Exit
+/// tray menu (v2 mockup e): Add link…, Open GDM | Pause all, Resume all, Speed limit, Drop target (ticked = on) | Settings, Exit
 fn rebuild_tray(h: &AppHandle, app: &App) -> tauri::Result<()> {
     use tauri::menu::{CheckMenuItem, PredefinedMenuItem};
-    let (lang, on) = {
+    let (lang, on, drop) = {
         let s = lock(&app.settings);
-        (s.lang.clone(), s.limit_on)
+        (s.lang.clone(), s.limit_on, s.drop_target)
     };
     let l = tray_labels(&lang);
     let menu = Menu::with_items(
@@ -1291,6 +1308,7 @@ fn rebuild_tray(h: &AppHandle, app: &App) -> tauri::Result<()> {
             &MenuItem::with_id(h, "pause", l[2], true, None::<&str>)?,
             &MenuItem::with_id(h, "resume", l[3], true, None::<&str>)?,
             &CheckMenuItem::with_id(h, "limit", l[4], true, on, None::<&str>)?,
+            &CheckMenuItem::with_id(h, "drop", l[7], true, drop, None::<&str>)?,
             &PredefinedMenuItem::separator(h)?,
             &MenuItem::with_id(h, "settings", l[5], true, None::<&str>)?,
             &MenuItem::with_id(h, "quit", l[6], true, None::<&str>)?,
@@ -1599,6 +1617,7 @@ GDM cannot open its data and will close.
     builder
         .manage(app.clone())
         .invoke_handler(tauri::generate_handler![
+            drop_links,
             list_page,
             list_counts,
             list_ids,
@@ -1731,6 +1750,16 @@ GDM cannot open its data and will close.
                         a2.bump(); // the window re-reads its settings (the footer pill shows the new state)
                         let _ = rebuild_tray(h, &a2);
                     }
+                    "drop" => {
+                        {
+                            let mut s = lock(&a2.settings);
+                            s.drop_target = !s.drop_target;
+                        }
+                        let _ = a2.save_settings();
+                        a2.bump(); // Settings shows the same switch
+                        droptarget::sync(h, &a2);
+                        let _ = rebuild_tray(h, &a2);
+                    }
                     "resume" => {
                         let _ = resume_paused(&a2);
                     }
@@ -1747,6 +1776,7 @@ GDM cannot open its data and will close.
                 })
                 .build(&h)?;
             rebuild_tray(&h, &app)?;
+            droptarget::sync(&h, &app);
             if let Some(w) = h.get_webview_window("main") {
                 attach_main(&h, &w); // fits the window to the screen before it is first seen
                 if !background {

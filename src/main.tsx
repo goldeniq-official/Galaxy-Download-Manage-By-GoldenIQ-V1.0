@@ -8,13 +8,15 @@ import "./styles/tooltip.css";
 import "./i18n";
 import App from "./App";
 import Popup from "./Popup";
+import DropTarget from "./DropTarget";
 import { TooltipLayer } from "./Tooltip";
-import { boot } from "./store";
+import { boot, bootLook } from "./store";
 
-void boot().then(() =>
+const w = new URLSearchParams(location.search).get("w");
+void (w === "drop" ? bootLook() : boot()).then(() =>
   createRoot(document.getElementById("root") as HTMLElement).render(
     <StrictMode>
-      {new URLSearchParams(location.search).get("w") === "dl" ? <Popup /> : <App />}
+      {w === "drop" ? <DropTarget /> : w === "dl" ? <Popup /> : <App />}
       <TooltipLayer />
     </StrictMode>,
   ),

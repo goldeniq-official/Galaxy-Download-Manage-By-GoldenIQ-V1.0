@@ -37,6 +37,8 @@ interface S {
   toasts: Toast[];
   tick: Tick | null;
   adding: boolean;
+  /** links dropped on the drop target, for the main window to add like a drop on itself */
+  dropped: string[];
   infoClosed: string[];
   queues: QueueView[];
   dlg: Dlg | null;
@@ -87,6 +89,7 @@ export const useStore = create<S>((set, get) => ({
   toasts: [],
   tick: null,
   adding: false,
+  dropped: [],
   infoClosed: [],
   queues: [],
   dlg: null,
@@ -187,10 +190,16 @@ export function applyLook(s: Settings) {
   if (i18n.language !== s.lang) void i18n.changeLanguage(s.lang);
 }
 
-export async function boot() {
+/** settings, language and theme only: what the drop target needs (it runs no tick) */
+export async function bootLook() {
   const s = await api.settingsGet();
   useStore.setState({ settings: s });
   applyLook(s);
+  return s;
+}
+
+export async function boot() {
+  await bootLook();
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
     const cur = useStore.getState().settings;
     if (cur) applyLook(cur);
@@ -216,6 +225,7 @@ export async function boot() {
       // within one tick too: the newest toast per download wins
       const fresh = t.toasts.filter((x, i, all) => x.kind !== "countdown" && (!x.id || !all.slice(i + 1).some((y) => y.id === x.id && y.kind !== "countdown")));
       const ids = new Set(fresh.map((x) => x.id).filter(Boolean));
+      if (t.dropped?.length) set({ dropped: [...st.dropped, ...t.dropped] });
       if (t.nav === "add") set({ adding: true });
       else if (t.nav === "settings") set({ settingsOpen: true });
       else if (t.nav?.startsWith("job:")) {

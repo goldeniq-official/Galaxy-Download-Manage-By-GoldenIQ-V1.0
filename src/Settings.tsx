@@ -281,6 +281,9 @@ export function SettingsView() {
               <Opt title={t("set.video")} sub={t("set.videoS")}>
                 <Toggle on={s.video_hover} label={t("set.video")} onChange={(v) => void save({ video_hover: v })} />
               </Opt>
+              <Opt title={t("set.drop")} sub={t("set.dropS")}>
+                <Toggle on={s.drop_target} label={t("set.drop")} onChange={(v) => void save({ drop_target: v })} />
+              </Opt>
               {comp && !compOk && (
                 <div className="opt col-opt">
                   <Components onDone={loadComp} />

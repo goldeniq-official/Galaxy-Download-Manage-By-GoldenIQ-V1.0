@@ -69,6 +69,7 @@ const COMMANDS: &[&str] = &[
     "popup_job",
     "popup_close",
     "show_main_job",
+    "drop_links",
     "pick_job_dir",
     "popup_open",
 ];

@@ -30,13 +30,13 @@ export interface Toast { n: number; kind: string; id: string; name: string; dang
 export interface UpdateStatus { state: string; version: string | null; security: boolean; notes_km: string | null; notes_en: string | null; error: string | null }
 /** popups: jobs shown in a download window (dl-*), the main window's Info dialog skips them;
  *  nav: one-shot request for the main window ("add", "settings", "job:<id>") from the tray or a download window */
-export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast[]; update: UpdateStatus; banner: string | null; store_build: boolean; popups: string[]; nav: string | null }
+export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast[]; update: UpdateStatus; banner: string | null; store_build: boolean; popups: string[]; nav: string | null; dropped: string[] }
 export interface Category { id: string; name_km: string; name_en: string; sub: string; exts: string[]; sites: string[]; dir: string; icon: string }
 export interface Settings {
   lang: string; theme: string; onboarded: boolean; download_dir: string; max_conns: number; limit_on: boolean; limit_kbps: number;
   catch_enabled: boolean; catch_mode: "all" | "list"; catch_exts: string[]; catch_min_kb: number; catch_skip: string[]; force_key: string; bypass_key: string;
   show_info: boolean; video_hover: boolean; clipboard: boolean; update_mode: string; update_channel: string; silent: boolean;
-  autostart: boolean; columns: string[]; categories: Category[]; show_progress: boolean; show_done: boolean;
+  autostart: boolean; columns: string[]; categories: Category[]; show_progress: boolean; show_done: boolean; drop_target: boolean; drop_pos: [number, number] | null;
   queues: Queue[]; total_conns: number; host_limits: HostLimit[]; quota_mb: number; quota_hours: number;
   proxy: Proxy; sounds: Partial<Record<SoundEvent, string>>;
   user_agent: string; site_agents: { host: string; ua: string }[]; hash_sidecar: boolean;
@@ -173,6 +173,8 @@ export const api = {
   popupJob: () => call<string | null>("popup_job").then((id) => ((boundJob = id), id)),
   popupClose: () => call<void>("popup_close", { id: boundJob }),
   showMainJob: (id: string) => call<void>("show_main_job", { id }),
+  /** the drop target only: links dropped on it go to the main window (none: just show it) */
+  dropLinks: (urls: string[]) => call<number>("drop_links", { urls }),
   pickJobDir: (id: string) => call<string | null>("pick_job_dir", { id }),
   popupOpen: (id: string) => call<void>("popup_open", { id }),
 };
