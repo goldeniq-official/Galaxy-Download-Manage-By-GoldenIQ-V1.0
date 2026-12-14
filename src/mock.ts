@@ -44,7 +44,7 @@ let settings: Settings = {
   show_info: true,
   show_progress: true,
   show_done: true,
-  video_button: false,
+  video_hover: true,
   clipboard: false,
   update_mode: "auto",
   update_channel: "stable",

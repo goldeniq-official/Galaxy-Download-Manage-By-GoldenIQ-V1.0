@@ -214,7 +214,7 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             let s = lock(&app.settings).clone();
             json!({"ok": true, "ver": env!("CARGO_PKG_VERSION"), "catch": {
                 "enabled": s.catch_enabled, "mode": s.catch_mode, "exts": s.catch_exts, "min_kb": s.catch_min_kb, "skip": s.catch_skip,
-                "force": s.force_key, "bypass": s.bypass_key, "video": s.video_button }})
+                "force": s.force_key, "bypass": s.bypass_key, "video": s.video_hover }})
         }
         Msg::Status {} => {
             let rows = lock(&app.engine.store).list(None, 5).unwrap_or_default();

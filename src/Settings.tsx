@@ -279,7 +279,7 @@ export function SettingsView() {
                 <Tabs value={s.force_key} label={t("set.force")} items={KEYS} onChange={(v) => void save({ force_key: v })} />
               </Opt>
               <Opt title={t("set.video")} sub={t("set.videoS")}>
-                <Toggle on={s.video_button} label={t("set.video")} onChange={(v) => void save({ video_button: v })} />
+                <Toggle on={s.video_hover} label={t("set.video")} onChange={(v) => void save({ video_hover: v })} />
               </Opt>
               {comp && !compOk && (
                 <div className="opt col-opt">
@@ -852,7 +852,7 @@ export function Onboarding() {
           {step === 3 && (
             <div className="card list-card">
               <Opt title={t("set.video")} sub={t("ob.videoS")}>
-                <Toggle on={s.video_button} label={t("set.video")} onChange={(v) => void save({ video_button: v })} />
+                <Toggle on={s.video_hover} label={t("set.video")} onChange={(v) => void save({ video_hover: v })} />
               </Opt>
               <Opt title={t("set.clipboard")} sub={t("ob.clipS")}>
                 <Toggle on={s.clipboard} label={t("set.clipboard")} onChange={(v) => void save({ clipboard: v })} />

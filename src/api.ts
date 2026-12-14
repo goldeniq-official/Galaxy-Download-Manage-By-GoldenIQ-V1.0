@@ -35,7 +35,7 @@ export interface Category { id: string; name_km: string; name_en: string; sub: s
 export interface Settings {
   lang: string; theme: string; onboarded: boolean; download_dir: string; max_conns: number; limit_on: boolean; limit_kbps: number;
   catch_enabled: boolean; catch_mode: "all" | "list"; catch_exts: string[]; catch_min_kb: number; catch_skip: string[]; force_key: string; bypass_key: string;
-  show_info: boolean; video_button: boolean; clipboard: boolean; update_mode: string; update_channel: string; silent: boolean;
+  show_info: boolean; video_hover: boolean; clipboard: boolean; update_mode: string; update_channel: string; silent: boolean;
   autostart: boolean; columns: string[]; categories: Category[]; show_progress: boolean; show_done: boolean;
   queues: Queue[]; total_conns: number; host_limits: HostLimit[]; quota_mb: number; quota_hours: number;
   proxy: Proxy; sounds: Partial<Record<SoundEvent, string>>;

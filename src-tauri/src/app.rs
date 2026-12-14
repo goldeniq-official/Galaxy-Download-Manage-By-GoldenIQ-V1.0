@@ -322,7 +322,9 @@ pub struct Settings {
     pub force_key: String,
     pub bypass_key: String,
     pub show_info: bool,
-    pub video_button: bool,
+    /// the "Download video" button over a playing video on any page (owner 2026-12-14: IDM parity, on by default;
+    /// a new name so installs that saved the old opt-in default `video_button: false` get it too)
+    pub video_hover: bool,
     pub clipboard: bool,
     /// auto | notify | off (§07)
     pub update_mode: String,
@@ -378,7 +380,7 @@ impl Default for Settings {
             force_key: "ctrl".into(),
             bypass_key: "alt".into(),
             show_info: true,
-            video_button: false,
+            video_hover: true,
             clipboard: false,
             update_mode: "auto".into(),
             update_channel: "stable".into(),
@@ -1667,7 +1669,7 @@ mod tests {
         // is on (owner 2026-12-10: IDM-like instant open; a cold start measured ~4 s), in the tray
         {
             let s = lock(&app.settings);
-            assert!(!s.video_button && !s.clipboard && s.autostart && !s.silent && s.show_info && s.catch_enabled);
+            assert!(s.video_hover && !s.clipboard && s.autostart && !s.silent && s.show_info && s.catch_enabled);
             assert!(s.show_progress && s.show_done, "v2 small windows on by default");
             assert_eq!(
                 (s.update_mode.as_str(), s.max_conns, s.catch_min_kb, s.force_key.as_str(), s.bypass_key.as_str()),

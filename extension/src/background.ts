@@ -10,7 +10,7 @@ const HOST = "com.goldeniq.gdm";
 const VER = chrome.runtime.getManifest().version;
 
 // mode: "all" = every download that is a file, not a page; "list" = only `exts` (IDM's way; a GDM before v2 sends no mode)
-interface Catch { enabled: boolean; mode?: "all" | "list"; exts: string[]; min_kb: number; skip: string[]; force: string; bypass: string }
+interface Catch { enabled: boolean; mode?: "all" | "list"; exts: string[]; min_kb: number; skip: string[]; force: string; bypass: string; video?: boolean }
 let policy: Catch | null = null; // null = GDM not reachable: catch nothing
 let lastHello = 0;
 let lastError = ""; // "untrusted" = the pipe is served by a GDM that is not the installed one, "offline" = none
@@ -385,13 +385,15 @@ const STREAM = /\.(m3u8|mpd|mp4|webm|m4v|mov)$/i;
 const streams = new Map<number, { url: string; kind: string }[]>();
 const players = new Map<number, number>();
 const top = new Map<number, string>(); // tab -> the page it shows
-let videoSites = new Set<string>();
-const loadVideoSites = () =>
-  chrome.storage.local.get("videoSites").then((v) => (videoSites = new Set(Array.isArray(v.videoSites) ? (v.videoSites as string[]) : [])));
-void loadVideoSites();
+// the video button and stream detection are on everywhere (owner 2026-12-14, IDM parity) except the sites the user
+// turned off in the popup ("videoOff"; the old opt-in list "videoSites" is no longer read)
+let videoOff = new Set<string>();
+const loadVideoOff = () => chrome.storage.local.get("videoOff").then((v) => (videoOff = new Set(Array.isArray(v.videoOff) ? (v.videoOff as string[]) : [])));
+const videoReady = loadVideoOff();
 chrome.storage.onChanged.addListener((c) => {
-  if (c.videoSites) void loadVideoSites();
+  if (c.videoOff) void loadVideoOff();
 });
+const videoOn = (page: string) => !videoOff.has(hostOf(page)) && !onYouTube(page);
 const badge = (tabId: number) => {
   const n = (players.get(tabId) ?? 0) + (streams.get(tabId)?.length ?? 0);
   // a tab's text overrides the global one: the not-connected "!" wins over a stream count
@@ -416,7 +418,7 @@ chrome.webRequest.onBeforeRequest.addListener(
     } catch {
       return undefined;
     }
-    if (!STREAM.test(path) || !videoSites.has(hostOf(page)) || onYouTube(page) || onYouTube(frame) || d.url.length > 8192) return undefined;
+    if (!STREAM.test(path) || !videoOn(page) || onYouTube(frame) || d.url.length > 8192) return undefined;
     const list = streams.get(d.tabId) ?? [];
     if (!list.some((s) => s.url === d.url) && list.length < 20) {
       list.push({ url: d.url, kind: path.match(STREAM)![1].toLowerCase() });
@@ -436,8 +438,15 @@ chrome.tabs.onUpdated.addListener((id, info) => {
   if (info.url) top.set(id, info.url);
 });
 
-chrome.runtime.onMessage.addListener((m, sender) => {
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (sender.id !== chrome.runtime.id) return;
+  if (m?.t === "vhover") {
+    // a frame asks whether to show the video button: GDM connected and allowing it, and not turned off for the
+    // TAB's site (an embedded player follows the page it is on)
+    const page = (sender.tab?.id != null ? top.get(sender.tab.id) : undefined) ?? sender.tab?.url ?? sender.url ?? "";
+    void Promise.all([hello(), videoReady]).then(([p]) => reply({ on: !!p?.video && /^https?:/i.test(page) && videoOn(page) }), () => reply({ on: false }));
+    return true;
+  }
   if (m?.t === "videos" && sender.tab?.id != null && typeof m.n === "number") {
     players.set(sender.tab.id, m.n);
     badge(sender.tab.id);

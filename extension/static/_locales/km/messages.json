@@ -42,7 +42,7 @@
     "message": "Ctrl + ចុច = GDM · Alt + ចុច = browser"
   },
   "videoSite": {
-    "message": "បង្ហាញវីដេអូលើគេហទំព័រនេះ"
+    "message": "ប៊ូតុងវីដេអូលើគេហទំព័រនេះ"
   },
   "videoGet": {
     "message": "ទាញវីដេអូពីទំព័រនេះ"
@@ -76,5 +76,8 @@
   },
   "why_lost_resume": {
     "message": "server មិនអាចបន្តបន្ទាប់ពីផ្អាក សូមចាប់ផ្ដើមវាម្ដងទៀតពីទំព័រនោះ"
+  },
+  "videoButton": {
+    "message": "ទាញយកវីដេអូ"
   }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: RPL-1.5
 // Stream detection on REAL public players (internet needed; not part of CI): the real extension in real Chromium,
-// native port stubbed (nothing reaches the user's GDM). For each site the video button is turned on, the page is
+// native port stubbed (nothing reaches the user's GDM). For each site (stream capture is on by default) the page is
 // played, and the popup must offer the stream the player really loaded.
 //   HLS  : hls.js demo page (loads an .m3u8 through XHR/fetch)
 //   DASH : DASH-IF reference player (loads an .mpd)
@@ -12,7 +12,11 @@ import path from "node:path";
 import os from "node:os";
 
 const [exe] = process.argv.slice(2);
-const ext = path.resolve("extension", "dist", "chrome");
+// a copy without the manifest "key": its own extension id, which the installed GDM's native host does not allow, so
+// the worker's first hello (sent before the stub below is in place) cannot start or reach the user's GDM
+const ext = fs.mkdtempSync(path.join(os.tmpdir(), "gdm-ext-"));
+fs.cpSync(path.resolve("extension", "dist", "chrome"), ext, { recursive: true });
+fs.writeFileSync(path.join(ext, "manifest.json"), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8")), key: undefined }));
 const SITES = [
   { name: "hls", url: "https://hls-js.netlify.app/demo/", want: "m3u8" },
   { name: "dash", url: "https://reference.dashif.org/dash.js/latest/samples/getting-started/auto-load-single-video.html", want: "mpd" },
@@ -32,15 +36,7 @@ try {
   for (const s of SITES) {
     const page = await ctx.newPage();
     try {
-      // the user's way: open the site, turn the video button on for it in the popup (the page reloads)
       await page.goto(s.url, { waitUntil: "domcontentloaded", timeout: 45_000 });
-      const host = new URL(page.url()).host; // after redirects (hls-js.netlify.app -> hlsjs.video-dev.org)
-      await sw.evaluate(async (h) => {
-        const v = (await chrome.storage.local.get("videoSites")).videoSites ?? [];
-        await chrome.storage.local.set({ videoSites: [...v, h] });
-      }, host);
-      await sleep(300);
-      await page.reload({ waitUntil: "domcontentloaded", timeout: 45_000 });
       await page.evaluate(() => document.querySelectorAll("video").forEach((v) => v.play().catch(() => {}))).catch(() => {});
       const tabId = await sw.evaluate(async (u) => (await chrome.tabs.query({})).find((t) => t.url === u)?.id, page.url());
       let st = [];
@@ -63,6 +59,7 @@ try {
   }
 } finally {
   await ctx.close();
+  for (const d of [ext, prof]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); // leave nothing behind
 }
 fs.writeFileSync(path.join(os.tmpdir(), "gdm-live-streams.json"), JSON.stringify(out));
 console.log(fails ? `${fails} FAIL` : "ALL PASS");

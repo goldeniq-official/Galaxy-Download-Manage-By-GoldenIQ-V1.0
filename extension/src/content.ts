@@ -23,24 +23,105 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
   reply(pick.map((a) => a.href).filter((h) => /^https?:/i.test(h)));
 });
 
-// D5 page video button: only on sites the user turned it on for. Counts <video> elements that play something,
-// including MSE players (blob: sources: most video sites), since only the page address goes to GDM (yt-dlp reads
-// the page); a count of players, not proof that a download is possible. Tells the extension icon.
+// The "Download video" button over a playing video (IDM parity, owner 2026-12-14): on every site and in every frame
+// (players are often iframes from another host) unless the user turned it off for the tab's site in the popup, or
+// in GDM (Settings, video_hover). Nothing leaves the browser until the user clicks it. A <video> with a direct
+// http(s) source sends that file; an MSE player (blob:, most video sites) sends the address of the frame that plays
+// it, which GDM reads with yt-dlp. The button lives in a closed shadow root over the video's visible part; the page
+// can still cover or imitate it, so it is only a trigger: GDM checks what arrives like any other link.
+const playable = (v: HTMLVideoElement) => /^(https?|blob):/i.test(v.currentSrc || v.src || v.querySelector("source")?.src || "");
 void (async () => {
-  if (window.top !== window || !/^https?:/.test(location.href)) return;
-  const v = await chrome.storage.local.get("videoSites").catch(() => ({}) as Record<string, unknown>);
-  const sites = Array.isArray((v as { videoSites?: unknown }).videoSites) ? ((v as { videoSites: string[] }).videoSites) : [];
-  if (!sites.includes(location.host)) return;
-  const count = () =>
-    [...document.querySelectorAll("video")].filter((e) => /^(https?|blob):/i.test(e.currentSrc || e.src || e.querySelector("source")?.src || "")).length;
-  let last = -1;
-  const report = () => {
-    const n = count();
-    if (n !== last) {
-      last = n;
-      void chrome.runtime.sendMessage({ t: "videos", n }).catch(() => {});
-    }
+  if (!/^https?:/.test(location.href)) return;
+  const top = await chrome.runtime.sendMessage({ t: "vhover" }).catch(() => null);
+  if (!top?.on) return;
+  // the toolbar icon counts players in the top page (a count, not proof that a download is possible)
+  if (window.top === window) {
+    let last = -1;
+    const report = () => {
+      const n = [...document.querySelectorAll("video")].filter(playable).length;
+      if (n !== last) void chrome.runtime.sendMessage({ t: "videos", n: (last = n) }).catch(() => {});
+    };
+    setInterval(report, 2000);
+    report();
+  }
+  const host = document.createElement("gdm-video");
+  const root = host.attachShadow({ mode: "closed" });
+  const style = document.createElement("style");
+  // owner rule 8: no glow, no outline; hover is a fill change
+  style.textContent = `:host { all: initial; position: fixed; z-index: 2147483647; display: none; }
+    button { all: initial; display: flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 12px; cursor: pointer;
+      background: rgba(21, 23, 28, .92); color: #f1f3f7; font: 600 13px/1.2 system-ui, "Segoe UI", sans-serif; white-space: nowrap; }
+    button:hover { background: #2563eb; }
+    svg { width: 16px; height: 16px; flex: none; }`;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", "M12 4v11M7 10l5 5 5-5M5 20h14");
+  svg.append(path);
+  const label = document.createElement("span");
+  label.textContent = chrome.i18n.getMessage("videoButton");
+  btn.append(svg, label);
+  root.append(style, btn);
+  let target: HTMLVideoElement | null = null;
+  let hideAt = 0;
+  const visible = (v: HTMLVideoElement) => {
+    const r = v.getBoundingClientRect();
+    const x1 = Math.max(r.left, 0), y1 = Math.max(r.top, 0), x2 = Math.min(r.right, innerWidth), y2 = Math.min(r.bottom, innerHeight);
+    return x2 - x1 >= 200 && y2 - y1 >= 112 ? { x1, y1, x2, y2 } : null; // no button on thumbnails and hover previews
   };
-  setInterval(report, 2000);
-  report();
+  const place = () => {
+    const r = target && target.isConnected ? visible(target) : null;
+    if (!r) return void (host.style.display = "none");
+    // in fullscreen only the fullscreen element is painted: the button goes inside it (not over a bare <video>)
+    const fs = document.fullscreenElement;
+    const parent = fs && fs !== target && fs.contains(target) ? fs : document.documentElement;
+    if (host.parentNode !== parent) parent.appendChild(host);
+    host.style.display = "block";
+    host.style.left = `${Math.round(r.x2 - btn.offsetWidth - 12)}px`;
+    host.style.top = `${Math.round(r.y1 + 12)}px`;
+  };
+  // pointer over a video's box, even when the site's own controls lie on top of it (they take the mouse events)
+  let pending = false;
+  document.addEventListener(
+    "pointermove",
+    (e) => {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(() => {
+        pending = false;
+        if (e.composedPath().includes(host)) return void (hideAt = 0);
+        const hit = [...document.querySelectorAll("video")].find((v) => {
+          if (!playable(v)) return false;
+          const r = visible(v);
+          return !!r && e.clientX >= r.x1 && e.clientX <= r.x2 && e.clientY >= r.y1 && e.clientY <= r.y2;
+        });
+        if (hit) {
+          target = hit;
+          hideAt = 0;
+          place();
+        } else if (target && !hideAt) hideAt = Date.now() + 1500;
+      });
+    },
+    { passive: true, capture: true },
+  );
+  setInterval(() => {
+    if (hideAt && Date.now() > hideAt) {
+      hideAt = 0;
+      target = null;
+    }
+    place();
+  }, 250);
+  addEventListener("scroll", place, { passive: true, capture: true });
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.isTrusted || !target) return; // a page script cannot click it for the user
+    const src = target.currentSrc || target.src;
+    const page = /^https?:/i.test(src) ? src : location.href;
+    void chrome.runtime.sendMessage({ t: "video", page }).catch(() => {});
+    hideAt = Date.now();
+  });
 })();

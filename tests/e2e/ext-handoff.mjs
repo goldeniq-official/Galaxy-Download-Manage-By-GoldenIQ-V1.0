@@ -18,7 +18,11 @@ import path from "node:path";
 import os from "node:os";
 
 const [exe] = process.argv.slice(2);
-const ext = path.resolve("extension", "dist", "chrome");
+// a copy without the manifest "key": its own extension id, which the installed GDM's native host does not allow, so
+// the worker's first hello (sent before the stub below is in place) cannot start or reach the user's GDM
+const ext = fs.mkdtempSync(path.join(os.tmpdir(), "gdm-ext-"));
+fs.cpSync(path.resolve("extension", "dist", "chrome"), ext, { recursive: true });
+fs.writeFileSync(path.join(ext, "manifest.json"), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8")), key: undefined }));
 let fails = 0;
 const check = (ok, what) => {
   console.log(`${ok ? "PASS" : "FAIL"} ${what}`);
@@ -133,7 +137,7 @@ try {
 } finally {
   await ctx.close();
   srv.close();
-  fs.rmSync(prof, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); // leave nothing behind
+  for (const d of [ext, prof]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); // leave nothing behind
 }
 console.log(fails ? `${fails} FAILED` : "ALL PASS");
 process.exit(fails ? 1 : 0);

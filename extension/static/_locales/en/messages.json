@@ -42,7 +42,7 @@
     "message": "Ctrl + click = GDM · Alt + click = browser"
   },
   "videoSite": {
-    "message": "Show videos on this site"
+    "message": "Video button on this site"
   },
   "videoGet": {
     "message": "Download a video from this page"
@@ -76,5 +76,8 @@
   },
   "why_lost_resume": {
     "message": "the server could not continue after the pause; start it again from the page"
+  },
+  "videoButton": {
+    "message": "Download video"
   }
 }

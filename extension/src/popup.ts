@@ -32,33 +32,35 @@ void (async () => {
     site.textContent = next.includes(host) ? `${msg("siteSkipped")}: ${host}` : `${msg("thisSite")}: ${host}`;
   };
   const r = await chrome.runtime.sendMessage({ t: "popup", tab: tab?.id }).catch(() => null);
-  // D5: the page video button is off everywhere until the user turns it on for this site (and GDM allows it)
+  // the page video button (GDM allows it: Settings video_hover)
   const vrow = $("vrow");
   const vt = $("video");
   const vget = $("vget") as HTMLButtonElement;
   $("lVideo").textContent = msg("videoSite");
   vt.setAttribute("aria-label", msg("videoSite"));
   vget.textContent = msg("videoGet");
-  const vs = await chrome.storage.local.get("videoSites");
-  const vsites: string[] = Array.isArray(vs.videoSites) ? vs.videoSites : [];
+  // on for every site (owner 2026-12-14, IDM parity) until the user turns it off for this one
+  const vs = await chrome.storage.local.get("videoOff");
+  const voff: string[] = Array.isArray(vs.videoOff) ? vs.videoOff : [];
+  const von = !voff.includes(host);
   vrow.hidden = !host || !r?.policy?.video;
-  vt.setAttribute("aria-checked", String(vsites.includes(host)));
+  vt.setAttribute("aria-checked", String(von));
   vt.onclick = async () => {
-    const cur: string[] = ((await chrome.storage.local.get("videoSites")).videoSites as string[]) ?? [];
-    const on = !cur.includes(host);
-    await chrome.storage.local.set({ videoSites: on ? [...cur, host].slice(-500) : cur.filter((x) => x !== host) });
+    const cur: string[] = ((await chrome.storage.local.get("videoOff")).videoOff as string[]) ?? [];
+    const on = cur.includes(host);
+    await chrome.storage.local.set({ videoOff: on ? cur.filter((x) => x !== host) : [...cur, host].slice(-500) });
     vt.setAttribute("aria-checked", String(on));
     if (tab?.id != null) await chrome.tabs.reload(tab.id);
   };
   const count = tab?.id != null ? await chrome.action.getBadgeText({ tabId: tab.id }).catch(() => "") : "";
-  vget.hidden = vrow.hidden || !vsites.includes(host) || !count;
+  vget.hidden = vrow.hidden || !von || !count;
   vget.onclick = async () => {
     await chrome.runtime.sendMessage({ t: "video", page: tab?.url }).catch(() => null);
     window.close();
   };
   // streams seen on the network (HLS / DASH / direct media): each one can go to GDM by itself (IDM parity)
   const sl = $("streams");
-  const found = vrow.hidden || !vsites.includes(host) ? [] : ((r?.streams as { url: string; kind: string }[] | undefined) ?? []);
+  const found = vrow.hidden || !von ? [] : ((r?.streams as { url: string; kind: string }[] | undefined) ?? []);
   for (const s of found.slice(0, 8)) {
     const b = document.createElement("button");
     b.className = "btn";
