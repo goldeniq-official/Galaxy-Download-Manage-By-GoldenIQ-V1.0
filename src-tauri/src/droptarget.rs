@@ -4,7 +4,7 @@
 //! them through its next tick and runs the same code as a drop on itself (Download Info, or Add video for a video
 //! page), so there is one add path. One switch (Settings › General, tray) opens and closes it through `sync`.
 use crate::app::App;
-use crate::lock;
+use crate::{lock, popup};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -70,26 +70,22 @@ fn build(h: &AppHandle, app: &Arc<App>) -> tauri::Result<()> {
 /// resolution or scale changed since); else the bottom-right of the primary screen's work area, above the tray
 fn place(w: &WebviewWindow, saved: Option<(i32, i32)>) {
     let mons = w.available_monitors().unwrap_or_default();
-    let fits = |x: i32, y: i32| {
-        mons.iter().any(|m| {
-            let (a, side) = (m.work_area(), (SIZE * m.scale_factor()) as i32);
-            x >= a.position.x
-                && y >= a.position.y
-                && x + side <= a.position.x + a.size.width as i32
-                && y + side <= a.position.y + a.size.height as i32
-        })
-    };
     let at = match saved {
-        Some((x, y)) if fits(x, y) => Some((x, y)),
+        Some(p) if mons.iter().any(|m| inside(popup::area(m), p, (SIZE * m.scale_factor()) as i32)) => Some(p),
         _ => w.primary_monitor().ok().flatten().map(|m| {
-            let (a, s) = (m.work_area(), m.scale_factor());
-            let (side, gap) = ((SIZE * s) as i32, (24.0 * s) as i32);
-            (a.position.x + a.size.width as i32 - side - gap, a.position.y + a.size.height as i32 - side - gap)
+            let s = m.scale_factor();
+            let side = (SIZE * s) as i32;
+            popup::corner(popup::area(&m), side, side, (24.0 * s) as i32)
         }),
     };
     if let Some((x, y)) = at {
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     }
+}
+
+/// a `side`×`side` tile at `(x, y)` lies wholly in the work area `(ax, ay, aw, ah)`
+fn inside((ax, ay, aw, ah): (i32, i32, i32, i32), (x, y): (i32, i32), side: i32) -> bool {
+    x >= ax && y >= ay && x + side <= ax + aw && y + side <= ay + ah
 }
 
 /// a drag fires Moved for every step: the place is kept at once, written once the tile has rested 500 ms
@@ -147,5 +143,20 @@ mod tests {
         assert!(drain().is_empty());
         assert_eq!(take((0..80).map(|i| format!("https://e.com/{i}")).collect()), MAX);
         drain();
+    }
+
+    /// the saved spot survives only while a screen still holds the whole tile: a screen left of the primary one
+    /// (negative x), a tile half off an edge, a screen unplugged since
+    #[test]
+    fn saved_spot_kept_only_if_wholly_on_a_screen() {
+        let (primary, left) = ((0, 0, 1920, 1040), (-2560, 0, 2560, 1400));
+        assert!(inside(primary, (1840, 960), 56));
+        assert!(!inside(primary, (1880, 960), 56), "half off the right edge");
+        assert!(!inside(primary, (100, 1000), 56), "over the taskbar");
+        assert!(inside(left, (-2500, 700), 84), "left screen at 150 %");
+        assert!(![primary].iter().any(|&a| inside(a, (-2500, 700), 56)), "that screen unplugged: back to the corner");
+        let p = popup::corner(primary, 56, 56, 24);
+        assert_eq!(p, (1840, 960));
+        assert!(inside(primary, p, 56));
     }
 }

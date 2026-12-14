@@ -159,10 +159,8 @@ pub fn open_focused(h: &AppHandle, job: &str) -> bool {
     if !w.is_visible().unwrap_or(false) {
         let m = h.cursor_position().ok().and_then(|p| h.monitor_from_point(p.x, p.y).ok().flatten()).or_else(|| h.primary_monitor().ok().flatten());
         if let Some(m) = m {
-            let (a, s) = (m.work_area(), m.scale_factor());
-            let (pw, ph) = ((W * s) as i32, (H * s) as i32);
-            let x = a.position.x + (a.size.width as i32 - pw) / 2;
-            let y = a.position.y + (a.size.height as i32 - ph) / 2;
+            let s = m.scale_factor();
+            let (x, y) = centre(area(&m), (W * s) as i32, (H * s) as i32);
             let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
         }
     }
@@ -191,10 +189,8 @@ pub fn open_done(h: &AppHandle, job: &str) -> bool {
     if let Some(m) =
         h.cursor_position().ok().and_then(|p| h.monitor_from_point(p.x, p.y).ok().flatten()).or_else(|| h.primary_monitor().ok().flatten())
     {
-        let (a, s) = (m.work_area(), m.scale_factor());
-        let off = ((GAP + GAP * i as f64) * s) as i32;
-        let x = a.position.x + a.size.width as i32 - (W * s) as i32 - off;
-        let y = a.position.y + a.size.height as i32 - (H * s) as i32 - off;
+        let s = m.scale_factor();
+        let (x, y) = corner(area(&m), (W * s) as i32, (H * s) as i32, ((GAP + GAP * i as f64) * s) as i32);
         let _ = w.set_size(tauri::LogicalSize::new(W, H));
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     }
@@ -216,11 +212,54 @@ fn show_quiet(w: &WebviewWindow) {
     let _ = w.show();
 }
 
+/// a monitor's work area as (x, y, width, height) in physical px; a screen left of or above the primary one has a
+/// negative x or y, and every screen has its own scale
+pub(crate) fn area(m: &tauri::Monitor) -> (i32, i32, i32, i32) {
+    let a = m.work_area();
+    (a.position.x, a.position.y, a.size.width as i32, a.size.height as i32)
+}
+
+/// top-left for a `w`×`h` (physical) window `off` px in from the bottom-right of a work area
+pub(crate) fn corner((x, y, aw, ah): (i32, i32, i32, i32), w: i32, h: i32, off: i32) -> (i32, i32) {
+    (x + aw - w - off, y + ah - h - off)
+}
+
+/// top-left for a `w`×`h` (physical) window centred on a work area
+pub(crate) fn centre((x, y, aw, ah): (i32, i32, i32, i32), w: i32, h: i32) -> (i32, i32) {
+    (x + (aw - w) / 2, y + (ah - h) / 2)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{centre, corner};
+
     #[test]
     fn only_pool_labels_have_slots() {
         assert_eq!((super::slot_of("dl-0"), super::slot_of("dl-3")), (Some(0), Some(3)));
         assert_eq!((super::slot_of("dl-4"), super::slot_of("main"), super::slot_of("dl-x")), (None, None, None));
+    }
+
+    /// layouts that exist on real desks: one 1080p screen at 100 %, a 4K screen at 150 % left of it (negative x),
+    /// a screen above (negative y); the window lands wholly inside the screen it was asked for
+    #[test]
+    fn windows_land_inside_the_asked_screen() {
+        let screens = [
+            (0, 0, 1920, 1040, 1.0),        // primary, taskbar 40 px
+            (-3840, -200, 3840, 2100, 1.5), // left, 4K at 150 %
+            (0, -1440, 2560, 1440, 1.25),   // above
+        ];
+        for (x, y, aw, ah, s) in screens {
+            let a = (x, y, aw, ah);
+            let (w, h) = ((520.0 * s) as i32, (388.0 * s) as i32);
+            for slot in 0..4 {
+                let off = ((24.0 + 24.0 * slot as f64) * s) as i32;
+                let (px, py) = corner(a, w, h, off);
+                assert!(px >= x && py >= y && px + w <= x + aw && py + h <= y + ah, "slot {slot} on {a:?}");
+                assert_eq!((x + aw - (px + w), y + ah - (py + h)), (off, off), "same gap right and bottom");
+            }
+            let (cx, cy) = centre(a, w, h);
+            assert!((x + aw - (cx + w) - (cx - x)).abs() <= 1 && (y + ah - (cy + h) - (cy - y)).abs() <= 1, "centred on {a:?}");
+        }
+        assert_eq!(corner((-3840, -200, 3840, 2100), 780, 582, 36), (-816, 1282));
     }
 }
