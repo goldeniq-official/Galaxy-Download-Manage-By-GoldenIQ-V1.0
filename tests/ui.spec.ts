@@ -769,3 +769,24 @@ test("drop target (IDM): the main window adds a link the tile handed over, like 
   await open(page, "scene=states&lang=en&dropped=https://b.example.org/tool.zip", 1100, 700);
   await expect.poll(async () => (await calls(page, "add_url")).map((c) => c.url)).toEqual(["https://b.example.org/tool.zip"]);
 });
+
+test("one shape for buttons (contract §3): every painted button from 30 px up is 12 px round, icon-only ones too", async ({ page }) => {
+  const odd: string[] = [];
+  for (const [q, then] of [["scene=states&lang=km", null], ["scene=states&lang=km", "settings"], ["scene=info&lang=km", null], ["w=dl&mockState=c&lang=km", null]] as const) {
+    await open(page, q, q.startsWith("w=dl") ? 520 : 1100, q.startsWith("w=dl") ? 388 : 700);
+    if (then) await page.locator(".rail .nav").last().click();
+    await page.waitForTimeout(300);
+    odd.push(
+      ...(await page.evaluate(() =>
+        [...document.querySelectorAll("button")]
+          .filter((b) => {
+            const s = getComputedStyle(b), r = b.getBoundingClientRect();
+            const painted = s.backgroundColor !== "rgba(0, 0, 0, 0)" || s.backgroundImage !== "none";
+            return painted && r.height >= 30 && !b.matches("[role=tab], [role=switch], .pill, .toggle") && s.borderTopLeftRadius !== "12px";
+          })
+          .map((b) => `${b.className} [${(b.getAttribute("aria-label") || b.textContent || "").trim().slice(0, 20)}] ${getComputedStyle(b).borderTopLeftRadius}`),
+      )),
+    );
+  }
+  expect(odd).toEqual([]);
+});

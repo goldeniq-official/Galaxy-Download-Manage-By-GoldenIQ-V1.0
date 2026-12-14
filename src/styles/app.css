@@ -41,7 +41,7 @@ html, body { height: 100%; overflow: hidden; }
 .btn-s:hover { background: var(--chip-hover); }
 .btn-g { background: transparent; color: var(--tx-3); font-weight: 600; }
 .btn-g:hover { background: var(--chip); }
-.chip { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--chip); color: var(--tx-3); cursor: pointer; transition: background var(--motion-hover); flex: none; }
+.chip { width: 34px; height: 34px; border-radius: var(--r-ctl); display: grid; place-items: center; background: var(--chip); color: var(--tx-3); cursor: pointer; transition: background var(--motion-hover); flex: none; }
 .chip:hover { background: var(--chip-hover); color: var(--tx-1); }
 
 /* list (v2 d.png): dense 34 px rows, six fixed columns, one line each */

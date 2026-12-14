@@ -174,8 +174,8 @@ pub fn open_focused(h: &AppHandle, job: &str) -> bool {
     true
 }
 
-/// complete view (C): a job that still shows its window keeps it; otherwise a free slot at the bottom-right of
-/// the work area, cascaded 24 px per slot, shown without taking focus. false = all slots busy.
+/// complete view (C): a job that still shows its window keeps it (where the user left it); otherwise a free slot at
+/// the bottom-right of the work area of the screen with the mouse, cascaded 24 px per slot, shown without taking focus. false = all slots busy.
 pub fn open_done(h: &AppHandle, job: &str) -> bool {
     if let Some(i) = slot_with(job) {
         if h.get_webview_window(&label(i)).is_some_and(|w| w.is_visible().unwrap_or(false)) {
@@ -187,7 +187,10 @@ pub fn open_done(h: &AppHandle, job: &str) -> bool {
         free(h, i);
         return false;
     };
-    if let Some(m) = h.primary_monitor().ok().flatten() {
+    // the screen the user works on (the mouse), like the capture window; the primary one only as a fallback
+    if let Some(m) =
+        h.cursor_position().ok().and_then(|p| h.monitor_from_point(p.x, p.y).ok().flatten()).or_else(|| h.primary_monitor().ok().flatten())
+    {
         let (a, s) = (m.work_area(), m.scale_factor());
         let off = ((GAP + GAP * i as f64) * s) as i32;
         let x = a.position.x + a.size.width as i32 - (W * s) as i32 - off;
