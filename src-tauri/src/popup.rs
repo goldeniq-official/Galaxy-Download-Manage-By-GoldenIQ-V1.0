@@ -7,12 +7,10 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 pub const N: usize = 4;
+/// one size for every view (src/Popup.tsx POP_W/POP_H, owner 2026-12-14)
 const W: f64 = 520.0;
-const H: f64 = 360.0;
+const H: f64 = 388.0;
 const GAP: f64 = 24.0;
-/// the complete view's own size (Khmer, the taller language): it opens at the corner without a gap
-const C_W: f64 = 460.0;
-const C_H: f64 = 282.0;
 static SLOTS: Mutex<[Option<String>; N]> = Mutex::new([None, None, None, None]);
 /// jobs info_confirm is re-creating under a new id: gc leaves their windows alone until `rebind`
 static MOVING: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -192,9 +190,9 @@ pub fn open_done(h: &AppHandle, job: &str) -> bool {
     if let Some(m) = h.primary_monitor().ok().flatten() {
         let (a, s) = (m.work_area(), m.scale_factor());
         let off = ((GAP + GAP * i as f64) * s) as i32;
-        let x = a.position.x + a.size.width as i32 - (C_W * s) as i32 - off;
-        let y = a.position.y + a.size.height as i32 - (C_H * s) as i32 - off;
-        let _ = w.set_size(tauri::LogicalSize::new(C_W, C_H));
+        let x = a.position.x + a.size.width as i32 - (W * s) as i32 - off;
+        let y = a.position.y + a.size.height as i32 - (H * s) as i32 - off;
+        let _ = w.set_size(tauri::LogicalSize::new(W, H));
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     }
     show_quiet(&w);

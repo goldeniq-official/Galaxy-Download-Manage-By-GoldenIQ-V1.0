@@ -662,7 +662,7 @@
     "back": "Back",
     "cancelAsk": "This download stops and leaves the list.",
     "cancelYes": "Cancel download",
-    "in": "{{size}} in {{t}} · average {{v}}",
+    "took": "average · took {{t}}",
     "checked": "Complete and checked: SHA-256 {{h}}",
     "scanned": "Checked by your antivirus: no threat found",
     "danger": "This is a program (.{{ext}}). Open it only if you trust where it came from.",

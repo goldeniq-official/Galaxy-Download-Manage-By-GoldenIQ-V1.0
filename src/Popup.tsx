@@ -15,20 +15,27 @@ import { catPath, moveTo } from "./SmartFolders";
 
 type Ask = { text: string; yes: string; go: () => void } | null;
 
-/** each view has its own width; the height follows the content (Khmer lines are taller, More opens) */
-const WIDTH: Record<string, number> = { a: 520, b: 460, c: 460, gone: 460 };
+/** one window size for capture, progress and complete, in both languages (owner 2026-12-14: the window changed
+ *  size A 520x375 -> B 460x313 -> C 460x290 and looked like a different window). The buttons sit on the bottom
+ *  edge; only the user's own "More" makes it taller (as IDM's "Show details"). Same numbers as popup.rs W/H. */
+export const POP_W = 520;
+export const POP_H = 388;
 
-/** the window fits its view: no empty band, no scroll bar (a window taller than the screen scrolls instead).
- *  Measured after every render and after each resize: a new width wraps the text again. */
+/** the window keeps POP_W x POP_H unless its content needs more (More open, a long error): then it grows to fit,
+ *  never past the screen (the content scrolls instead). The content is measured without the pinned footer's
+ *  free space, so closing More shrinks it back. Measured after every render and after each resize. */
 function useFit(k: string) {
   useLayoutEffect(() => {
     const fit = () => {
       const pad = document.querySelector<HTMLElement>(".ppad");
-      const last = pad?.lastElementChild;
-      if (!pad || !last || !k) return;
-      const bottom = last.getBoundingClientRect().bottom - pad.getBoundingClientRect().top + pad.scrollTop + parseFloat(getComputedStyle(pad).paddingBottom);
-      const w = WIDTH[k];
-      const h = Math.min(Math.ceil(pad.offsetTop + bottom), screen.availHeight);
+      const acts = pad?.querySelector<HTMLElement>(":scope > .pacts");
+      const before = acts?.previousElementSibling;
+      if (!pad || !acts || !before || !k) return;
+      const top = pad.getBoundingClientRect().top - pad.scrollTop;
+      const css = getComputedStyle(pad);
+      const need = before.getBoundingClientRect().bottom - top + 16 + acts.offsetHeight + parseFloat(css.paddingBottom);
+      const w = POP_W;
+      const h = Math.min(Math.max(POP_H, Math.ceil(pad.offsetTop + need)), screen.availHeight);
       document.documentElement.dataset.fit = `${w}x${h}`;
       if (inTauri && (w !== window.innerWidth || Math.abs(h - window.innerHeight) > 1)) void getCurrentWindow().setSize(new LogicalSize(w, h));
     };
@@ -79,7 +86,7 @@ export default function Popup() {
   document.title = title;
   return (
     <div id="pop" className="pop">
-      <TitleBar title={title} min={k !== "c"} max={false} onClose={k === "a" ? () => void api.infoCancel(row!.id).finally(close) : close} />
+      <TitleBar title={title} min max={false} onClose={k === "a" ? () => void api.infoCancel(row!.id).finally(close) : close} />
       <div className="ppad">
         {k === "a" ? <ViewA key={row!.id} r={row!} onId={setId} /> : k === "b" ? <ViewB key={row!.id} r={row!} /> : k === "c" ? <ViewC key={row!.id} r={row!} /> : <Gone />}
       </div>
@@ -359,9 +366,12 @@ function ViewB({ r }: { r: Row }) {
   const showDone = settings.show_done !== false;
   const cancel = () => setAsk({ text: t("pop.cancelAsk"), yes: t("pop.cancelYes"), go: () => void api.remove(r.id, false).finally(() => void api.popupClose()) });
   useKeys(() => {}, () => (ask ? setAsk(null) : void api.popupClose()));
+  // the same header as the capture and complete views: the file stays where it was when the view changes
+  const meta = [host(r.url), r.url.startsWith("https:") ? "HTTPS" : "HTTP"].join(" · ");
   return (
     <>
-      <div className="prow end">
+      <Head r={r} meta={meta} />
+      <div className="prow end pfig">
         <div className="pbig">{pct}%</div>
         <div className="meta pof">{t("pop.of", { a: bytes(done), b: bytes(total || null) })}</div>
         <span className="sp" />
@@ -455,7 +465,8 @@ function ViewC({ r }: { r: Row }) {
   const [ask, setAsk] = useState<Ask>(null);
   const size = r.size ?? r.done;
   const secs = r.finished_at ? r.finished_at - r.created_at : 0;
-  const meta = secs > 0 ? t("pop.in", { size: bytes(size), t: dur(t, secs), v: speed(size / secs) }) : bytes(size);
+  // the progress view's rows with their final values: completing changes numbers, not the layout
+  const meta = [host(r.url), r.url.startsWith("https:") ? "HTTPS" : "HTTP"].join(" · ");
   const close = () => void api.popupClose();
   // a file moved or deleted since: say so on the same line and offer Remove from list, instead of closing silently
   const run = (p: Promise<void>) =>
@@ -469,12 +480,29 @@ function ViewC({ r }: { r: Row }) {
   return (
     <>
       <Head r={r} meta={meta} />
+      <div className="prow end pfig">
+        <div className="pbig">100%</div>
+        <div className="meta pof">{bytes(size)}</div>
+        <span className="sp" />
+        {secs > 0 && (
+          <div className="pcol right">
+            <div className="pspd num">{speed(size / secs)}</div>
+            <div className="meta">{t("pop.took", { t: dur(t, secs) })}</div>
+          </div>
+        )}
+      </div>
       <span className="bar pbar done">
         <i style={{ width: "100%" }} />
       </span>
-      {(sha || r.protection === "protected" || r.state === "unprotected") && (
-        <div className="psafe">
-          {sha && (
+      {/* always shown (a file without a checksum made C shorter than other files): where it went comes first */}
+      <div className="psafe">
+        <div className="prow tight">
+          <Icon n="folder-open" />
+          <span className="clip1" data-tip-overflow data-tip={r.dir}>
+            {t("pop.saveTo")} <b className="pdir">{r.dir}</b>
+          </span>
+        </div>
+        {sha && (
             <div className="prow tight">
               <Icon n="check-circle" />
               <span>{t("pop.checked", { h: sha.slice(0, 4) + "…" + sha.slice(-4) })}</span>
@@ -492,8 +520,7 @@ function ViewC({ r }: { r: Row }) {
               <span>{t("st.unprotected")}</span>
             </div>
           )}
-        </div>
-      )}
+      </div>
       <Acts ask={ask} setAsk={setAsk}>
         <button type="button" className="fx btn btn-g" onClick={() => void api.popupClose()}>
           {t("d.close")}

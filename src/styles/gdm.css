@@ -279,7 +279,10 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 /* ---------- v2 download window (Popup.tsx; design/mockups/v2 a, b, c) ---------- */
 #root:has(> .pop) { display: block; }
 .pop { height: 100vh; display: flex; flex-direction: column; background: var(--sunk); color: var(--tx-2); }
-.ppad { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px 18px; }
+.ppad { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px 18px; display: flex; flex-direction: column; }
+.ppad > .pacts { margin-top: auto; } /* one window size: the buttons stay on the bottom edge (useFit keeps >= 16px above) */
+.pfig { margin-top: 14px; }
+.pdir { font-weight: 500; color: var(--tx-2); }
 .prow { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .prow.tight { gap: 8px; }
 .prow.end { align-items: flex-end; }

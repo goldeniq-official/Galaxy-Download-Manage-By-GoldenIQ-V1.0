@@ -18,9 +18,9 @@ fs.mkdirSync(SHOTS, { recursive: true });
 const SCREENS: Record<string, { q: string; w: number; h: number; then?: (p: Page) => Promise<void> }> = {
   list: { q: "scene=states", w: 1100, h: 700 },
   v2: { q: "scene=v2", w: 1120, h: 640, then: async (p) => p.locator(".row").first().click() },
-  "pop-a": { q: "w=dl&mockState=a", w: 520, h: 360 },
-  "pop-b": { q: "w=dl&mockState=b", w: 460, h: 310 },
-  "pop-c": { q: "w=dl&mockState=c", w: 460, h: 290 },
+  "pop-a": { q: "w=dl&mockState=a", w: 520, h: 388 },
+  "pop-b": { q: "w=dl&mockState=b", w: 520, h: 388 },
+  "pop-c": { q: "w=dl&mockState=c", w: 520, h: 388 },
   info: { q: "scene=info", w: 1100, h: 700 },
   batch: { q: "scene=batch", w: 1100, h: 700 },
   settings: { q: "scene=states", w: 1100, h: 700, then: async (p) => p.locator(".rail .nav").last().click() },
@@ -564,7 +564,7 @@ test("G7 copied video link: a toast asks first, Choose quality opens the quality
 
 // ---------- v2: the download window (?w=dl, Popup.tsx) and the dense main list ----------
 test("v2 window A: Change picks a folder for this job, Download confirms with it and the window becomes B", async ({ page }) => {
-  await open(page, "w=dl&mockState=a&lang=en", 520, 360);
+  await open(page, "w=dl&mockState=a&lang=en", 520, 388);
   await expect(page.locator(".hdr b")).toHaveText("Download file");
   await expect(page.locator(".plive")).toContainText("Already downloading while you choose");
   await page.getByRole("radio", { name: "Choose folder" }).click();
@@ -576,11 +576,11 @@ test("v2 window A: Change picks a folder for this job, Download confirms with it
 });
 
 test("v2 window A: Esc cancels the capture and closes; Later queues it", async ({ page }) => {
-  await open(page, "w=dl&mockState=a&lang=en", 520, 360);
+  await open(page, "w=dl&mockState=a&lang=en", 520, 388);
   await page.keyboard.press("Escape");
   await expect.poll(async () => (await calls(page, "popup_close")).length).toBe(1);
   expect(await calls(page, "info_cancel")).toHaveLength(1);
-  await open(page, "w=dl&mockState=a&lang=en", 520, 360);
+  await open(page, "w=dl&mockState=a&lang=en", 520, 388);
   await page.locator(".pacts button", { hasText: "Later" }).click();
   await expect.poll(async () => (await calls(page, "popup_close")).length).toBe(1);
   expect((await calls(page, "info_confirm"))[0]).toMatchObject({ later: true });
@@ -588,7 +588,7 @@ test("v2 window A: Esc cancels the capture and closes; Later queues it", async (
 });
 
 test("v2 window B: connection bars, Show when done is a setting, Cancel asks first, Hide only closes", async ({ page }) => {
-  await open(page, "w=dl&mockState=b&lang=en", 460, 310);
+  await open(page, "w=dl&mockState=b&lang=en", 520, 388);
   await expect(page.locator(".pbig")).toHaveText("47%");
   await expect(page.locator(".psegs > i")).toHaveCount(8);
   await page.locator(".pchk").click();
@@ -597,18 +597,18 @@ test("v2 window B: connection bars, Show when done is a setting, Cancel asks fir
   expect(await calls(page, "job_remove")).toHaveLength(0);
   await page.locator(".pacts .btn-p", { hasText: "Cancel download" }).click();
   await expect.poll(async () => (await calls(page, "job_remove")).length).toBe(1);
-  await open(page, "w=dl&mockState=b&lang=en", 460, 310);
+  await open(page, "w=dl&mockState=b&lang=en", 520, 388);
   await page.locator(".pacts button", { hasText: "Hide" }).click();
   await expect.poll(async () => (await calls(page, "popup_close")).length).toBe(1);
   expect(await calls(page, "job_remove")).toHaveLength(0);
 });
 
 test("v2 window C: a program opens its folder on Enter; Open asks before running it", async ({ page }) => {
-  await open(page, "w=dl&mockState=c&lang=en", 460, 290);
+  await open(page, "w=dl&mockState=c&lang=en", 520, 388);
   await expect(page.locator(".psafe")).toContainText("SHA-256 a3f1…9c02");
   await page.keyboard.press("Enter");
   await expect.poll(async () => (await calls(page, "job_folder")).length).toBe(1);
-  await open(page, "w=dl&mockState=c&lang=en", 460, 290);
+  await open(page, "w=dl&mockState=c&lang=en", 520, 388);
   await page.locator(".pacts button", { hasText: /^Open$/ }).click();
   await expect(page.locator(".pacts[role=alert]")).toContainText(".exe");
   expect(await calls(page, "job_open")).toHaveLength(0);
@@ -669,7 +669,7 @@ test("v2 open a moved file: the list says so and offers Remove; the download win
   await expect(toast).toContainText("podcast-episode-112.mp3");
   await toast.locator("button", { hasText: "Remove from list" }).click();
   await expect.poll(async () => calls(page, "job_remove")).toEqual([{ id: expect.any(String), deleteFile: false }]);
-  await open(page, "w=dl&mockState=c&lang=en&missing=1", 460, 290);
+  await open(page, "w=dl&mockState=c&lang=en&missing=1", 520, 388);
   await page.keyboard.press("Enter");
   await expect(page.locator(".pacts[role=alert]")).toContainText("moved or deleted");
   expect(await calls(page, "popup_close")).toHaveLength(0);
@@ -692,15 +692,21 @@ test("v2 import: skipped lines are counted in the preview", async ({ page }) => 
 });
 
 for (const lang of ["en", "km"])
-  test(`v2 download window fits each view without scrolling (${lang})`, async ({ page }) => {
-    for (const [st, w] of [["a", 520], ["b", 460], ["c", 460]] as const) {
+  // owner 2026-12-14: capture, progress and complete are ONE window size, and its buttons never move
+  test(`v2 download window: one size for every view, buttons at the same place, no scrolling (${lang})`, async ({ page }) => {
+    const footers = new Set<string>();
+    for (const st of ["a", "b", "c"] as const) {
       // a tall first viewport: headless Chrome's screen is the viewport, and the fit is capped at screen.availHeight
       await open(page, `w=dl&mockState=${st}&lang=${lang}`, 520, 700);
       const fit = await page.evaluate(() => document.documentElement.dataset.fit ?? "");
       const [fw, fh] = fit.split("x").map(Number);
-      expect(fw).toBe(w);
-      expect(fh).toBeGreaterThan(200);
+      expect(fit, `${st} size`).toBe("520x388");
       await page.setViewportSize({ width: fw, height: fh });
+      await page.waitForTimeout(150);
+      const r = await page.locator(".ppad > .pacts").boundingBox();
+      footers.add(`${r!.y}+${r!.height}`);
+      const head = await page.locator(".ppad > .prow").first().boundingBox();
+      expect(head!.y, `${st} header`).toBeLessThan(70);
       await page.waitForTimeout(150);
       expect(await page.evaluate(() => document.documentElement.dataset.fit)).toBe(fit);
       const pad = await page.evaluate(() => {
@@ -709,4 +715,5 @@ for (const lang of ["en", "km"])
       });
       expect(pad, `${st} scrolls`).toBeLessThanOrEqual(0);
     }
+    expect([...footers], "the buttons sit at the same place in A, B and C").toHaveLength(1);
   });
