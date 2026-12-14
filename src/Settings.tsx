@@ -315,9 +315,16 @@ export function SettingsView() {
                 <label className="fld wide-fld">
                   <span>{t("set.catchExts")}</span>
                   <span className="in">
-                    <input key={s.catch_mode} disabled={s.catch_mode !== "list"} defaultValue={s.catch_exts.join(" ")} onBlur={(e) => void save({ catch_exts: e.target.value.split(/\s+/).filter(Boolean).map((x) => x.replace(/^\./, "").toLowerCase()) })} />
+                    <input key={s.catch_mode + s.catch_exts.join(" ")} disabled={s.catch_mode !== "list"} defaultValue={s.catch_exts.join(" ")} onBlur={(e) => void save({ catch_exts: e.target.value.split(/\s+/).filter(Boolean).map((x) => x.replace(/^\./, "").toLowerCase()) })} />
                   </span>
                 </label>
+                {s.catch_mode === "list" && (
+                  <div className="row-btns flush">
+                    <button type="button" className="fx btn btn-g sm" onClick={() => void api.catchDefault().then((d) => save({ catch_exts: d }))}>
+                      {t("set.catchDefault")}
+                    </button>
+                  </div>
+                )}
                 <label className="fld wide-fld">
                   <span>{t("set.skip")}</span>
                   <span className="in">
@@ -704,6 +711,18 @@ function LoginsSection() {
             <span className="clip1" data-tip-overflow data-tip={l.user}>
               {l.user}
             </span>
+            <button
+              type="button"
+              className="fx btn btn-g sm"
+              onClick={() => {
+                setPrefix(l.prefix);
+                setUser(l.user);
+                setPass("");
+                document.getElementById("lg-pass")?.focus();
+              }}
+            >
+              {t("lg.edit")}
+            </button>
             <button type="button" className="fx mini" aria-label={t("lg.delete", { p: l.prefix })} data-tip={t("lg.delete", { p: l.prefix })} onClick={() => void api.loginDelete(l.id).then(() => api.loginList().then(setList))}>
               <Icon n="trash" />
             </button>
@@ -712,7 +731,7 @@ function LoginsSection() {
       </div>
       <div className="opt col-opt">
         <div className="t">
-          <b>{t("lg.new")}</b>
+          <b>{list.some((l) => l.prefix === prefix.trim()) ? t("lg.editing") : t("lg.new")}</b>
           <small>{t("px.passS")}</small>
         </div>
         <label className="fld wide-fld">
@@ -731,7 +750,7 @@ function LoginsSection() {
           <label className="fld">
             <span>{t("px.pass")}</span>
             <span className="in">
-              <input type="password" value={pass} autoComplete="new-password" onChange={(e) => setPass(e.target.value)} />
+              <input id="lg-pass" type="password" value={pass} autoComplete="new-password" onChange={(e) => setPass(e.target.value)} />
             </span>
           </label>
         </div>

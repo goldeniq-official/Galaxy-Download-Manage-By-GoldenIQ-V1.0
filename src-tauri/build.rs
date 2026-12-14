@@ -57,6 +57,7 @@ const COMMANDS: &[&str] = &[
     "refresh_decide",
     "login_list",
     "login_set",
+    "catch_default",
     "login_delete",
     "proxy_login_set",
     "media_probe",

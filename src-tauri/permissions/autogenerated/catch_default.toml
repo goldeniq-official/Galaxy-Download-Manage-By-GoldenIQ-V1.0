@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-catch-default"
+description = "Enables the catch_default command without any pre-configured scope."
+commands.allow = ["catch_default"]
+
+[[permission]]
+identifier = "deny-catch-default"
+description = "Denies the catch_default command without any pre-configured scope."
+commands.deny = ["catch_default"]

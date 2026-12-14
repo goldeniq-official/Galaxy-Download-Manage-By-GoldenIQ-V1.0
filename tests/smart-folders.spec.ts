@@ -158,6 +158,9 @@ test("Settings › Browsers: catch every file or only these types; the list is e
   await expect(list).toHaveAttribute("aria-checked", "true");
   await expect(types).toBeEnabled();
   await expect(types).toHaveValue("zip exe iso mp4");
+  // IDM's "Default": GDM's own list comes back from the backend, nothing is kept in the page
+  await page.locator(".btn", { hasText: "Default list" }).click();
+  await expect(types).toHaveValue("zip rar 7z exe msi iso mp4 mkv mp3 pdf");
   await page.locator(".setdlg").screenshot({ path: "test-results/set-catch.png" });
   await every.click();
   await expect(types).toBeDisabled();

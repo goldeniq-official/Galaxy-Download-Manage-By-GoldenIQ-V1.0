@@ -159,6 +159,7 @@ export const api = {
   refreshDecide: (id: string, choice: "resume" | "continue" | "restart" | "cancel") => call<string>("refresh_decide", { id, choice }),
   loginList: () => call<SiteLogin[]>("login_list"),
   loginSet: (prefix: string, user: string, password: string) => call<SiteLogin>("login_set", { prefix, user, password }),
+  catchDefault: () => call<string[]>("catch_default"),
   loginDelete: (id: string) => call<void>("login_delete", { id }),
   proxyLoginSet: (host: string, user: string, password: string, windows: boolean) => call<void>("proxy_login_set", { host, user, password, windows }),
   componentsState: () => call<{ ytdlp: boolean; ffmpeg: boolean }>("components_state"),

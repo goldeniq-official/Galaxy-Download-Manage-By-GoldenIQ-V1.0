@@ -519,6 +519,22 @@ test("G7 site login: the password is sent once and never kept in the form", asyn
   expect(await calls(page, "login_set")).toEqual([{ prefix: "https://dl.example.com/members/", user: "me", password: "s3cret" }]);
 });
 
+test("site login: Edit fills the address and user; saving the same address replaces the login (IDM Edit)", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await setSec(3)(page);
+  const row = page.locator(".sbody .hl-row").first();
+  const prefix = (await row.locator(".mono").innerText()).trim();
+  await row.locator("button", { hasText: "Edit" }).click();
+  await expect(page.locator(".sbody input").nth(0)).toHaveValue(prefix);
+  await expect(page.locator("#lg-pass")).toBeFocused();
+  await expect(page.locator(".sbody .t b", { hasText: "Change login" })).toHaveCount(1);
+  await page.locator("#lg-pass").fill("n3w");
+  await page.locator(".sbody button", { hasText: "Save login" }).click();
+  await expect.poll(async () => (await calls(page, "login_set")).length).toBe(1);
+  expect((await calls(page, "login_set"))[0]).toMatchObject({ prefix, password: "n3w" });
+  await expect(page.locator(".sbody .hl-row")).toHaveCount(1);
+});
+
 test("G7 P1 #21: several links dropped on the main window each go to add_url", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1100, 700);
   await page.evaluate(() => {

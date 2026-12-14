@@ -492,6 +492,8 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return args.choice === "restart" ? "m" + ++seq : args.id;
     case "login_list":
       return logins;
+    case "catch_default":
+      return ["zip", "rar", "7z", "exe", "msi", "iso", "mp4", "mkv", "mp3", "pdf"];
     case "login_set": {
       const l = { id: "l-" + (logins.length + 1), prefix: String(args.prefix), user: String(args.user) };
       if (!/^https?:\/\/\S+$/i.test(l.prefix) || !l.user) return fail("bad-login");

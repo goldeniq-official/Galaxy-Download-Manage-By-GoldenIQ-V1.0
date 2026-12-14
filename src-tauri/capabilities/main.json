@@ -66,6 +66,7 @@
     "allow-refresh-decide",
     "allow-login-list",
     "allow-login-set",
+    "allow-catch-default",
     "allow-login-delete",
     "allow-proxy-login-set",
     "allow-media-probe",

@@ -880,6 +880,12 @@ fn login_set(app: A, prefix: String, user: String, password: String) -> R<creds:
     app.login_set(&prefix, &user, &password)
 }
 
+/// IDM's "Default" next to the file types: GDM's own list
+#[tauri::command]
+fn catch_default() -> Vec<String> {
+    app::CATCH_EXTS.split(' ').map(String::from).collect()
+}
+
 #[tauri::command]
 fn login_delete(app: A, id: String) -> R<()> {
     app.login_delete(&id)
@@ -1734,6 +1740,7 @@ GDM cannot open its data and will close.
             refresh_decide,
             login_list,
             login_set,
+            catch_default,
             login_delete,
             proxy_login_set,
             media_probe,

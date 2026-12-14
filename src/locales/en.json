@@ -219,6 +219,7 @@
     "catch": "Catch downloads from browsers",
     "catchS": "The extension sends only the link, the name and that site's cookie",
     "catchExts": "File types to catch",
+    "catchDefault": "Default list",
     "minSize": "Minimum size (KB)",
     "skip": "Sites never caught (* = anything, one per line)",
     "force": "Force GDM",
@@ -464,6 +465,8 @@
     "prefix": "Address (applies to everything under it)",
     "empty": "No site logins yet",
     "new": "New login",
+    "edit": "Edit",
+    "editing": "Change login (a new password replaces the old one)",
     "delete": "Delete login {{p}}",
     "save": "Save login",
     "e": {
