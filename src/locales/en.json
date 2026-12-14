@@ -651,7 +651,7 @@
     "live": "Already downloading while you choose",
     "saveTo": "Save to",
     "change": "Change",
-    "moreA": "More: link, rename, queue, connections, note",
+    "moreA": "More: rename, queue, connections",
     "moreB": "More: connections, speed limit, note, SHA-256, link",
     "queue": "Queue for Later",
     "later": "Later",

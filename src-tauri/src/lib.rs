@@ -239,6 +239,9 @@ struct Tick {
     store_build: bool,
     /// jobs shown in a small window: the main window does not open Download Info for them
     popups: Vec<String>,
+    /// a download window (dl-*) only: the job its slot holds now. Every tick carries it, so the window that is
+    /// kept hidden between downloads (dl-0) fills as soon as it is given a job: being shown fires no event in it
+    job: Option<String>,
     /// main window only, once: "add" | "settings" | "job:<id>"
     nav: Option<String>,
     /// main window only, once: links dropped on the drop target (it adds them like a drop on itself)
@@ -263,6 +266,7 @@ fn tick(app: A, w: tauri::WebviewWindow, toast_after: u64) -> R<Tick> {
             .or_else(|| (app.check.load(std::sync::atomic::Ordering::Relaxed) == gdm_core::store::CHECK_FAILED).then(|| "damaged".to_string())),
         store_build: cfg!(feature = "store"),
         popups: popup::jobs(),
+        job: popup::job_of(w.label()),
         nav,
         dropped,
     })
@@ -275,11 +279,6 @@ fn own(w: &tauri::WebviewWindow, id: &str) -> R<()> {
     } else {
         Err("not-this-window".into())
     }
-}
-
-#[tauri::command]
-fn popup_job(w: tauri::WebviewWindow) -> Option<String> {
-    popup::job_of(w.label())
 }
 
 #[tauri::command]
@@ -1697,7 +1696,6 @@ GDM cannot open its data and will close.
             known_types,
             job_set_url,
             job_move,
-            popup_job,
             popup_close,
             show_main_job,
             pick_job_dir,

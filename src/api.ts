@@ -30,7 +30,7 @@ export interface Toast { n: number; kind: string; id: string; name: string; dang
 export interface UpdateStatus { state: string; version: string | null; security: boolean; notes_km: string | null; notes_en: string | null; error: string | null }
 /** popups: jobs shown in a download window (dl-*), the main window's Info dialog skips them;
  *  nav: one-shot request for the main window ("add", "settings", "job:<id>") from the tray or a download window */
-export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast[]; update: UpdateStatus; banner: string | null; store_build: boolean; popups: string[]; nav: string | null; dropped: string[] }
+export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast[]; update: UpdateStatus; banner: string | null; store_build: boolean; popups: string[]; job: string | null; nav: string | null; dropped: string[] }
 export interface Category { id: string; name_km: string; name_en: string; sub: string; exts: string[]; sites: string[]; dir: string; icon: string }
 export interface Settings {
   lang: string; theme: string; onboarded: boolean; download_dir: string; max_conns: number; limit_on: boolean; limit_kbps: number;
@@ -172,7 +172,8 @@ export const api = {
   jobSetUrl: (id: string, url: string) => call<void>("job_set_url", { id, url }),
   jobMove: (id: string) => call<string | null>("job_move", { id }),
   // v2 download windows (docs/v2/contract.md §1)
-  popupJob: () => call<string | null>("popup_job").then((id) => ((boundJob = id), id)),
+  /** a download window: the job tick says it holds (popup_close names it) */
+  bindJob: (id: string | null) => void (boundJob = id),
   popupClose: () => call<void>("popup_close", { id: boundJob }),
   showMainJob: (id: string) => call<void>("show_main_job", { id }),
   /** the drop target only: links dropped on it go to the main window (none: just show it) */

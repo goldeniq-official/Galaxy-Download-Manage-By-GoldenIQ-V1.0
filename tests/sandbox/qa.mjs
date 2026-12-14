@@ -326,7 +326,7 @@ const dlShown = () => gdmWins().filter(isDl);
 const mainShown = () => gdmWins().some((r) => !isDl(r));
 const dlConns = new Map(); // DevTools target id -> Cdp
 // what a small window shows; null = its slot is free (hidden dl-0 keeps its old page, so the slot is asked first)
-const POP = `(async () => { const id = await window.__TAURI_INTERNALS__.invoke("popup_job"); if (!id) return null;
+const POP = `(async () => { const id = (await window.__TAURI_INTERNALS__.invoke("tick", { toastAfter: 0 })).job; if (!id) return null;
   const q = (s) => document.querySelector(s);
   const v = q(".pfield") ? "a" : q(".pbig") ? "b" : q(".pbar.done") ? "c" : "";
   return { id, v, name: q(".pname")?.textContent ?? "", title: document.title }; })()`;

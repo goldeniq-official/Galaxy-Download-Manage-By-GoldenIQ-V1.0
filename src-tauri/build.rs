@@ -67,7 +67,6 @@ const COMMANDS: &[&str] = &[
     "known_types",
     "job_set_url",
     "job_move",
-    "popup_job",
     "popup_close",
     "show_main_job",
     "drop_links",

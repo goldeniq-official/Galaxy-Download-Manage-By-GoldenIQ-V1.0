@@ -329,7 +329,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
         .filter((j) => j.state === "downloading")
         .map((j) => (POP ? popLive(j) : { id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]], resumable: true }));
       return {
-        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), popups: POP ? jobs.map((j) => j.id) : [], nav: null, dropped: dropOnce(), toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
+        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), popups: POP ? jobs.map((j) => j.id) : [], job: POP ? jobs[0]?.id ?? null : null, nav: null, dropped: dropOnce(), toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
         update: { state: P.get("update") ?? "idle", version: "0.9.1", security: P.get("update") === "ready", notes_km: null, notes_en: null, error: null },
       };
     }
@@ -539,8 +539,6 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
     case "job_folder":
     case "job_drag":
       return P.get("missing") === "1" ? fail("missing") : null;
-    case "popup_job":
-      return POP ? jobs[0]?.id ?? null : null;
     case "pick_job_dir":
       return "D:\\Setup";
     case "job_move": {

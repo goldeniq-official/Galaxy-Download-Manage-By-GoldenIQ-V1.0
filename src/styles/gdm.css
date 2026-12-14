@@ -298,7 +298,7 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .plive b { color: var(--tx-1); font-weight: 600; }
 .plive .ico { width: 16px; height: 16px; color: var(--accent); }
 .plive .bar { margin-top: 7px; }
-.pfield { margin-top: 12px; }
+.pfield { margin-top: 8px; }
 .plab { display: block; font-size: 11px; font-weight: 500; color: var(--tx-muted); margin: 10px 0 5px; }
 .pfield .plab { margin-top: 0; }
 .pfield .in { height: 36px; min-height: 36px; font-size: 13px; color: var(--tx-1); }
@@ -306,6 +306,10 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .grow { flex: 1; min-width: 0; }
 .in > .mono.grow { color: var(--tx-1); }
 .btn.sm { min-height: 28px; height: 28px; padding: 0 10px; font-size: 12px; }
+/* the capture view's link and note, label beside the field like IDM's Download File Info: both fit the one window size */
+.fld.pinl { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.fld.pinl > span:not(.in) { flex: 0 0 84px; margin-bottom: 0; }
+.fld.pinl > .in { flex: 1; min-width: 0; height: 34px; min-height: 34px; font-size: 13px; }
 .pmore { display: flex; align-items: center; gap: 6px; max-width: 100%; margin-top: 10px; padding: 2px 6px 2px 0; border-radius: var(--r-ctl); background: transparent; font-size: 12px; color: var(--tx-muted); cursor: pointer; }
 .pmore:hover { color: var(--tx-2); }
 .pmore .ico { width: 14px; height: 14px; }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: RPL-1.5
 // The small download window (docs/v2/contract.md §1, design/mockups/v2 a/b/c): one window per download, three views.
 // A = a browser capture waits for Download / Later / Cancel; B = progress; C = complete. The window learns its job
-// from popup_job (the slot can be reused for another job, so it asks again whenever it is shown).
+// from every tick (the slot can be reused for another job; dl-0 is kept hidden between jobs and gets no event when shown).
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
@@ -60,17 +60,12 @@ function useFit(k: string) {
 export default function Popup() {
   const { t } = useTranslation();
   const [id, setId] = useState<string | null | undefined>(undefined);
+  const job = useStore((s) => s.tick?.job);
   useEffect(() => {
-    const ask = () => void api.popupJob().then(setId, () => {});
-    const vis = () => document.visibilityState === "visible" && ask();
-    ask();
-    window.addEventListener("focus", ask);
-    document.addEventListener("visibilitychange", vis);
-    return () => {
-      window.removeEventListener("focus", ask);
-      document.removeEventListener("visibilitychange", vis);
-    };
-  }, []);
+    if (job === undefined) return;
+    api.bindJob(job);
+    setId(job);
+  }, [job]);
   const ticked = useStore((s) => !!s.tick);
   const row = useRow(id);
   const pending = useStore((s) => !!id && !!s.tick?.pending.some((p) => p.id === id));
@@ -307,9 +302,23 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
         )}
       </div>
       {menu && <Menu {...menu} onClose={() => setMenu(null)} />}
+      {/* IDM's Download File Info shows the link and the description in the dialog itself: they fill the window's
+          one fixed size instead of an empty band above the buttons */}
+      <div className="fld pinl">
+        <span>{t("d.url")}</span>
+        <span className="in">
+          <span className="grow mono clip1" data-tip-overflow data-tip={readable(r.url)}>
+            {readable(r.url)}
+          </span>
+        </span>
+      </div>
+      <label className="fld pinl">
+        <span>{t("d.desc")}</span>
+        <span className="in">
+          <input value={desc} maxLength={2000} onChange={(e) => setDesc(e.target.value)} />
+        </span>
+      </label>
       <More label={t("pop.moreA")}>
-        <span className="plab">{t("d.url")}</span>
-        <div className="url">{readable(r.url)}</div>
         {!done && (
           <label className="fld">
             <span>{t("info.name")}</span>
@@ -320,12 +329,6 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
         )}
         <QueueSelect value={queue} onChange={setQueue} label={t("pop.queue")} />
         {l && <Conns id={r.id} n={l.conns} />}
-        <label className="fld">
-          <span>{t("d.desc")}</span>
-          <span className="in">
-            <input value={desc} maxLength={2000} onChange={(e) => setDesc(e.target.value)} />
-          </span>
-        </label>
       </More>
       <div className="pacts">
         <span className="sp" />
