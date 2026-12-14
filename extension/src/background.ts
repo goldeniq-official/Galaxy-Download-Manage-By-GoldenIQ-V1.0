@@ -325,7 +325,9 @@ chrome.downloads.onCreated.addListener(async (created) => {
 // ---- context menu (P1 #15) ----
 function menus() {
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: "gdm-link", title: chrome.i18n.getMessage("menuLink"), contexts: ["link"], targetUrlPatterns: ["http://*/*", "https://*/*"] });
+    // IDM parity: "Download with IDM" is also on a video or audio element (its own address, srcUrl); a blob: or
+    // data: source cannot be fetched again, so the patterns leave it out
+    chrome.contextMenus.create({ id: "gdm-link", title: chrome.i18n.getMessage("menuLink"), contexts: ["link", "video", "audio"], targetUrlPatterns: ["http://*/*", "https://*/*"] });
     chrome.contextMenus.create({ id: "gdm-all", title: chrome.i18n.getMessage("menuAll"), contexts: ["page", "selection"] });
   });
 }
@@ -342,7 +344,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (onYouTube(tab?.url)) return;
   const referrer = tab?.url && /^https?:/.test(tab.url) ? tab.url : null;
   let urls: string[] = [];
-  if (info.menuItemId === "gdm-link" && info.linkUrl) urls = [info.linkUrl];
+  const one = info.mediaType === "video" || info.mediaType === "audio" ? info.srcUrl : info.linkUrl;
+  if (info.menuItemId === "gdm-link" && one) urls = [one];
   else if (info.menuItemId === "gdm-all" && tab?.id != null) {
     const got: unknown = await chrome.tabs.sendMessage(tab.id, { t: "collect", selection: !!info.selectionText }).catch(() => []);
     urls = Array.isArray(got) ? got : [];
