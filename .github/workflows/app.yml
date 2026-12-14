@@ -92,7 +92,7 @@ jobs:
           $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           Start-Process $setup.FullName -ArgumentList "/S" -Wait
           $env:GDM_DATA = "$env:RUNNER_TEMP\gdm-data"; New-Item -ItemType Directory -Force $env:GDM_DATA, "$env:RUNNER_TEMP\gdm-dl" | Out-Null
-          '{ "download_dir": "' + ("$env:RUNNER_TEMP\gdm-dl" -replace '\\','/') + '", "onboarded": true }' | Set-Content "$env:GDM_DATA\settings.json"
+          '{ "download_dir": "' + ("$env:RUNNER_TEMP\gdm-dl" -replace '\\','/') + '", "onboarded": true, "show_info": false }' | Set-Content "$env:GDM_DATA\settings.json"
           $fx = Start-Process target/release/gdm-fixture.exe -ArgumentList 8791 -PassThru
           node tests/e2e/bridge.mjs "$env:LOCALAPPDATA\Galaxy Download Manager" $env:GDM_DATA "$env:RUNNER_TEMP\gdm-dl" http://127.0.0.1:8791
           if ($LASTEXITCODE) { exit 1 }

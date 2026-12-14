@@ -263,7 +263,10 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
                 crate::capture(app, &id);
                 return json!({"ok": true, "id": id, "started": app.is_running(&id)});
             }
-            let start = app.handoff_allowed();
+            // with the Download Info window on, nothing starts until the user presses Download in it (IDM asks
+            // first; B-04: a browser catch always passes the user's decision in GDM). Off: it starts at once.
+            let allowed = app.handoff_allowed();
+            let start = allowed && !s.show_info;
             // a click on a LAN-form host (private IP, NAS, router, .local) on a LAN page: allowed like a typed
             // address. A public page linking into the LAN, or no referrer at all (a page can drop it with
             // no-referrer), still needs Allow: it could replay side-effect links on the router. W-02 keeps every

@@ -202,7 +202,7 @@
     "conns": "Maximum connections per file",
     "connsS": "Starts at 2 and adds more while speed rises",
     "info": "Show the info dialog for browser downloads",
-    "infoS": "Like IDM: downloading starts while the dialog is open",
+    "infoS": "Like IDM: asks first, the download starts when you press Download · off = starts at once",
     "cats": "Categories and file types",
     "exts": "Extensions (space separated)",
     "limit": "Total speed limit",

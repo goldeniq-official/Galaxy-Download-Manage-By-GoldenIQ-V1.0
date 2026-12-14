@@ -3,6 +3,8 @@
 // node tests/e2e/bridge.mjs <install dir> <data dir> <download dir> <fixture base url>
 // Covers B-01 (origin, unknown fields), B-03 (length), B-04 (30/min), B-05 (dup), W-02 (private host), a real
 // public download landing with Mark-of-the-Web, and the C-05 manifest flag. Prints PASS/FAIL lines; exit 1 on FAIL.
+// Needs "show_info": false in the data folder's settings.json: with the Download Info window on, a handoff waits
+// for the user's Download and nothing starts by itself.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";

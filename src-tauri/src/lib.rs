@@ -895,7 +895,8 @@ fn add_url(app: A, url: String, again: Option<bool>) -> R<String> {
         capture(app.inner(), &id);
         return Ok(id);
     }
-    let id = app.add_and_start(&url, None, None, vec![], true, true)?;
+    // nothing starts before the user presses Download in the window that opens next (IDM's Add URL asks too)
+    let id = app.add_and_start(&url, None, None, vec![], true, false)?;
     lock(&app.pending).push(id.clone());
     Ok(id)
 }
