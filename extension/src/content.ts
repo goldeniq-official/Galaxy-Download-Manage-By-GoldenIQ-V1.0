@@ -33,6 +33,11 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
 // button sits just above it, since an audio bar is too low to hold it.
 const MEDIA = "video, audio";
 const isAudio = (v: HTMLMediaElement) => v.localName === "audio";
+// an audio bar big enough for the button (the same size the button needs)
+const shown = (v: HTMLMediaElement) => {
+  const r = v.getBoundingClientRect();
+  return r.width >= 200 && r.height >= 20;
+};
 const playable = (v: HTMLMediaElement) => /^(https?|blob):/i.test(v.currentSrc || v.src || v.querySelector("source")?.src || "");
 void (async () => {
   if (!/^https?:/.test(location.href)) return;
@@ -42,7 +47,7 @@ void (async () => {
   if (window.top === window) {
     let last = -1;
     const report = () => {
-      const n = [...document.querySelectorAll<HTMLMediaElement>(MEDIA)].filter((v) => playable(v) && (!isAudio(v) || v.getBoundingClientRect().width > 0)).length; // a hidden <audio> is a page sound
+      const n = [...document.querySelectorAll<HTMLMediaElement>(MEDIA)].filter((v) => playable(v) && (!isAudio(v) || shown(v))).length; // a hidden <audio> is a page sound
       if (n !== last) void chrome.runtime.sendMessage({ t: "videos", n: (last = n) }).catch(() => {});
     };
     setInterval(report, 2000);
