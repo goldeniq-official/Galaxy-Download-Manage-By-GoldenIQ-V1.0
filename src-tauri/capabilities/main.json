@@ -39,6 +39,7 @@
     "allow-resume-all",
     "allow-open-link",
     "allow-browsers",
+    "allow-add-extension",
     "allow-update-check",
     "allow-update-restart",
     "allow-queue-list",
