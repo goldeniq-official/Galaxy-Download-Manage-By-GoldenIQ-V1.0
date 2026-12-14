@@ -122,8 +122,9 @@ function popScene(): Row[] {
   const name = km ? "សៀវភៅណែនាំ-គណិតវិទ្យា-ថ្នាក់ទី១២.pdf" : "vscode-setup-x64-1.96.2.exe";
   const size = km ? 18 * MB : 104.6 * MB;
   const url = km ? "https://moeys.gov.kh/files/" + encodeURIComponent(name) : "https://update.code.visualstudio.com/1.96.2/win32-x64/" + name;
-  const done = POP === "c" ? size : POP === "b" ? 49.2 * MB : km ? 6.1 * MB : 18.4 * MB;
-  const r = row(name, POP === "c" ? "complete" : "downloading", size, done, { url });
+  // A asks first (2e40323): the job waits, paused at 0 bytes, until Download; it never downloads while asking
+  const done = POP === "c" ? size : POP === "b" ? 49.2 * MB : 0;
+  const r = row(name, POP === "c" ? "complete" : POP === "b" ? "downloading" : "paused", size, done, { url });
   if (POP === "c") Object.assign(r, { sha256: "a3f1" + "0".repeat(56) + "9c02", finished_at: r.created_at + 11 });
   return [r];
 }
@@ -348,13 +349,21 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return { url: j.url, final_url: j.url, referrer: null, dir: j.dir, sha256: j.sha256, segments: [], history: [], limit_kbps: Number(P.get("limit") ?? 0) };
     }
     case "info_confirm":
-    case "info_cancel":
+    case "info_cancel": {
       pending.splice(0, pending.length, ...pending.filter((p) => p !== args.id));
+      // like app.info_confirm: Download starts the waiting job, Later leaves it paused
+      const j = cmd === "info_confirm" && !args.later ? jobs.find((x) => x.id === args.id) : undefined;
+      if (j) {
+        j.state = "downloading";
+        rev++;
+      }
       return args.id;
+    }
     case "add_url": {
       const dup = jobs.find((j) => j.url === args.url && j.state !== "complete");
       if (dup) return dup.id;
-      const r = row(String(args.url).split("/").pop() || "file", "downloading", 10 * MB, 0, { url: String(args.url) });
+      // nothing starts before Download in the window (lib.rs add_url, 2e40323)
+      const r = row(String(args.url).split("/").pop() || "file", "paused", 10 * MB, 0, { url: String(args.url) });
       jobs.unshift(r);
       pending.push(r.id);
       rev++;

@@ -566,7 +566,11 @@ test("G7 copied video link: a toast asks first, Choose quality opens the quality
 test("v2 window A: Change picks a folder for this job, Download confirms with it and the window becomes B", async ({ page }) => {
   await open(page, "w=dl&mockState=a&lang=en", 520, 388);
   await expect(page.locator(".hdr b")).toHaveText("Download file");
-  await expect(page.locator(".plive")).toContainText("Already downloading while you choose");
+  // asks first (2e40323): nothing downloads while the window asks; the link and the note fill the window (IDM's
+  // Download File Info), and the content fits 520x388 with the buttons on the bottom edge
+  await expect(page.locator(".plive")).toHaveCount(0);
+  await expect(page.locator(".fld.pinl")).toHaveCount(2);
+  expect(await page.evaluate(() => document.querySelector(".ppad")!.scrollHeight <= document.querySelector(".ppad")!.clientHeight)).toBe(true);
   await page.getByRole("radio", { name: "Choose folder" }).click();
   await expect(page.locator(".pfield .grow .mono")).toHaveText("D:\\Setup");
   await page.locator(".pacts .btn-p").click();

@@ -73,7 +73,8 @@ export default function Popup() {
     const l = id ? s.live[id] : undefined;
     return l && l.total ? Math.floor((l.done / l.total) * 100) : null;
   });
-  const k = id === undefined || !ticked || (id && row === undefined) ? "" : !row ? "gone" : pending ? "a" : isDone(row) ? "c" : "b";
+  // no job yet (dl-0 shown for a new one before its next tick): blank, never "gone" with a Close that frees it
+  const k = !id || !ticked || row === undefined ? "" : !row ? "gone" : pending ? "a" : isDone(row) ? "c" : "b";
   useFit(k);
   if (!k) return <div id="pop" className="pop" />;
   const close = () => void api.popupClose();

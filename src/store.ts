@@ -236,9 +236,24 @@ export async function boot() {
       set({ tick: t, live, ...(fresh.length ? { toasts: [...st.toasts.filter((x) => !ids.has(x.id)), ...fresh].slice(-4) } : {}) });
       if (t.rev !== st.rev) {
         set({ rev: t.rev });
-        if (st.rev !== -1) await st.refresh();
-        // settings changed outside this window (tray speed limit) bump rev too
-        set({ settings: await api.settingsGet() });
+        // settings first: changed in another window or the tray, they bump rev too. A failed list refresh below
+        // must not keep a window on old settings (a download window wrote its old categories back over new ones)
+        const s = await api.settingsGet();
+        set({ settings: s });
+        applyLook(s);
+        if (st.rev !== -1) {
+          if (main) await st.refresh();
+          else {
+            // a download window has no list (list_page is not granted to it): only its own rows, replaced in
+            // place so its view never blanks for a frame
+            const known = Object.keys(st.rowsById).filter(Boolean).slice(0, 1000);
+            const got = known.length ? await api.rowsGet(known) : [];
+            const rowsById = { ...useStore.getState().rowsById };
+            for (const id of known) rowsById[id] = null as unknown as Row;
+            for (const r of got) rowsById[r.id] = r;
+            set({ rowsById });
+          }
+        }
       }
       // the sidebar numbers: one GROUP BY, at most once a second
       if (main && t.rev !== countsRev && Date.now() - countsAt > 1000) {
