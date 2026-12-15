@@ -2,7 +2,7 @@
 // Site grabber (F09, IDM "Run site grabber"): the 4-step wizard (start page, save, explore, file types),
 // then the found files with check boxes. The folder comes from the native picker only (X-01); the login
 // is sent as Basic to the start page's own origin only (W-01). Nothing found is fetched until "Add".
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, errText, type GrabConfig, type GrabFound, type GrabProgress, type GrabReport } from "./api";
 import { useStore } from "./store";
@@ -113,14 +113,19 @@ export function GrabberDialog() {
   };
   const shown: GrabFound[] = useMemo(() => (rep ? rep.files.filter((f) => !(hideDup && f.dup)) : []), [rep, hideDup]);
   const chosen = shown.filter((f) => !off.has(f.url));
+  // a second click while the first add is still running would add every file twice (add_many does not dedupe)
+  const sending = useRef(false);
   const add = async () => {
-    if (!chosen.length) return;
+    if (!chosen.length || sending.current) return;
+    sending.current = true;
     try {
       const n = await api.grabAdd(chosen, c.start.trim(), keep, startNow);
       useStore.getState().notify("grabbed", String(n));
       close();
     } catch (e) {
       setErr(errText(e));
+    } finally {
+      sending.current = false;
     }
   };
   const title = t("grab.title");

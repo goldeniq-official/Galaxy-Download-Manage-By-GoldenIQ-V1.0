@@ -102,14 +102,16 @@ export const useStore = create<S>((set, get) => ({
   sec: "general",
   qEdit: "main",
   sfNew: false,
+  // a selection belongs to the view it was made in (Explorer, IDM): another category, queue or search starts with
+  // none, so Delete/Resume never act on rows that are not on screen
   setQ: (q) => {
-    set({ q });
+    set({ q, ...(q.trim() !== get().q.trim() ? { sel: new Set<string>(), selAll: false, cur: null } : {}) });
     // typing: one search when the keys stop (a common word on a million rows takes a few hundred ms)
     clearTimeout(qTimer);
     qTimer = setTimeout(() => void get().fill(), 150);
   },
   setNav: (nav) => {
-    set({ nav });
+    set({ nav, ...(nav !== get().nav ? { sel: new Set<string>(), selAll: false, cur: null } : {}) });
     void get().fill();
   },
   setSel: (ids, cur) => set({ sel: new Set(ids), selAll: false, cur: cur === undefined ? (ids[ids.length - 1] ?? null) : cur }),
@@ -179,10 +181,14 @@ export const useStore = create<S>((set, get) => ({
   refresh: async () => {
     const st = get();
     set({ list: { ...st.list, gen: st.list.gen + 1 } });
-    const known = Object.keys(st.rowsById);
+    // the selected ids are asked too: a removed row leaves the selection (Delete stayed enabled on a gone row)
+    const known = [...new Set([...Object.keys(st.rowsById), ...(st.selAll ? [] : st.sel)])];
     if (known.length) {
       set({ rowsById: {} });
       await get().want(known);
+      const s = get();
+      const gone = [...s.sel].filter((id) => s.rowsById[id] === null);
+      if (!s.selAll && gone.length) set({ sel: new Set([...s.sel].filter((id) => s.rowsById[id] !== null)), ...(gone.includes(s.cur ?? "") ? { cur: null } : {}) });
     }
     await get().fill();
   },

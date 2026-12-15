@@ -79,6 +79,8 @@ export function QueuesSection() {
     await save({ queues: s.queues.filter((x) => x.id !== q.id) });
     refresh();
     setQid("main");
+    // the list showed this queue: it goes to the main queue, not to an empty view of a queue that is gone
+    if (useStore.getState().nav === `q:${q.id}`) useStore.getState().setNav("q:main");
   };
   const hook = async (pick: boolean, args: string[], clear = false) => {
     try {

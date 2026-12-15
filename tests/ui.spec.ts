@@ -1058,3 +1058,40 @@ test("Check now answers when there is no newer version (it went blank on the ins
   await expect(page.locator(".opt", { hasText: "Check now" }).first()).toContainText("You have the latest version");
   await expect(page.locator(".banner")).toHaveCount(0);
 });
+
+test("a selection belongs to its view: another view or a deleted row turns Delete off, and Resume resumes all", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  const del = page.locator(".top .tb", { hasText: "Delete" });
+  await page.locator(".row").nth(0).click();
+  await expect(del).toBeEnabled();
+  await page.getByRole("button", { name: "Finished", exact: true }).click();
+  await expect(del).toBeDisabled();
+  await page.locator(".top .tb", { hasText: "Resume" }).click();
+  await expect.poll(async () => (await calls(page, "resume_all")).length).toBe(1);
+  expect(await calls(page, "bulk")).toHaveLength(0);
+  // a removed row leaves the selection
+  await page.locator(".row").nth(0).click();
+  await page.keyboard.press("Delete");
+  await expect.poll(async () => (await calls(page, "job_remove")).length).toBe(1);
+  await expect(del).toBeDisabled();
+});
+
+test("batch Add clicked twice while the first add runs adds the files once", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await tasks(page, 0);
+  await page.locator(".modal input").nth(0).fill("https://cdn.example.org/img-*.jpg");
+  await expect(page.locator(".modal .btn-p")).toHaveAttribute("aria-disabled", "false");
+  await page.locator(".modal .btn-p").dblclick();
+  await expect(page.locator(".modal")).toHaveCount(0);
+  expect(await calls(page, "batch_add")).toHaveLength(1);
+});
+
+test("deleting the queue on screen shows the main queue, not an empty view of a gone queue", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await page.locator(".rail button", { hasText: "មេរៀនយប់" }).click();
+  await page.locator(".rail button", { hasText: "មេរៀនយប់" }).click({ button: "right" });
+  await page.locator(".menu .mi", { hasText: "Edit queue…" }).click();
+  await page.locator(".sbody button.danger").click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".rail button[aria-current=page]")).toContainText("Main");
+});

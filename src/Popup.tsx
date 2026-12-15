@@ -561,7 +561,7 @@ function ViewC({ r }: { r: Row }) {
   // a file moved or deleted since: say so on the same line and offer Remove from list, instead of closing silently
   const run = (p: Promise<void>) =>
     void p.then(close, (e) =>
-      errText(e) === "missing" ? setAsk({ text: t("toast.missing"), yes: t("act.remove"), go: () => void api.remove(r.id, false).finally(close) }) : setAsk({ text: errText(e), yes: t("d.close"), go: close }),
+      errText(e) === "missing" ? setAsk({ text: t("toast.missing"), yes: t("act.remove"), go: () => void api.remove(r.id, false).finally(close) }) : setAsk({ text: t(`errs.${errText(e).split(":")[0].trim()}`, { defaultValue: errText(e) }), yes: t("d.close"), go: close }),
     );
   const open = () => (r.dangerous ? setAsk({ text: t("pop.danger", { ext: r.ext }), yes: t("pop.openAnyway"), go: () => run(api.open(r.id)) }) : run(api.open(r.id)));
   const folder = () => run(api.folder(r.id));

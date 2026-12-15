@@ -267,8 +267,9 @@ impl App {
 
     async fn tick_one(self: &Arc<Self>, def: &Queue, now: chrono::DateTime<Utc>, last: chrono::DateTime<Utc>) {
         let st = lock(&self.qstate).get(&def.id).cloned().unwrap_or_default();
-        // 1. scheduled start: an occurrence in (last, now], claimed once in SQLite; after sleep or app downtime it
-        //    runs only while still inside its start..stop window (IDM skips a missed start)
+        // 1. scheduled start: an occurrence in (last, now], claimed once in SQLite; after sleep it runs only while
+        //    still inside its start..stop window. GDM starting up looks back 90 s only (lib.rs): a start missed while
+        //    GDM was not running is skipped, as IDM skips it
         if !st.active {
             let claimed = lock(&self.engine.store).last_claim(&def.id).ok().flatten();
             if let Some((at, key)) = def.schedule.next_start(&Local, last, claimed.as_deref()) {

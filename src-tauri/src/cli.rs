@@ -193,12 +193,20 @@ pub async fn serve(
 ) -> Value {
     match cmd {
         "list" => {
+            // the reply is one pipe message, at most MAX_MSG (the client refuses more and said "offline" on a long
+            // history): the newest rows that fit, and "more" when older ones were left out
             let rows = lock(&app.engine.store).list(None, 20_000).unwrap_or_default();
-            let v: Vec<Value> = rows
-                .iter()
-                .map(|r| json!({"id": r.id, "name": r.name, "state": r.state, "size": r.size, "done": r.done, "url": gdm_core::finalize::clean_url(&r.url)}))
-                .collect();
-            json!({"ok": true, "jobs": v})
+            let (mut v, mut len, mut more) = (Vec::new(), 64, false);
+            for r in &rows {
+                let j = json!({"id": r.id, "name": r.name, "state": r.state, "size": r.size, "done": r.done, "url": gdm_core::finalize::clean_url(&r.url)});
+                len += j.to_string().len() + 1;
+                if len > gdm_bridge::MAX_MSG as usize {
+                    more = true;
+                    break;
+                }
+                v.push(j);
+            }
+            json!({"ok": true, "jobs": v, "more": more})
         }
         "s" => match app.queue_start_by_hand("main") {
             Ok(()) => json!({"ok": true}),

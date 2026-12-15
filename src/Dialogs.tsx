@@ -104,13 +104,18 @@ function BatchDialog() {
     </label>
   );
   const can = !!pv && !err && pv.count > 0 && (!pv.needs_confirm || ok);
+  // a second click while the first add is still running would add every file twice (add_many does not dedupe)
+  const sending = useRef(false);
   const add = async () => {
-    if (!can) return;
+    if (!can || sending.current) return;
+    sending.current = true;
     try {
       await api.batchAdd(b, ok, queue || null);
       close();
     } catch (e) {
       setErr(errText(e));
+    } finally {
+      sending.current = false;
     }
   };
   return (
