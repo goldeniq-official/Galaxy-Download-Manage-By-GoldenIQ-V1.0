@@ -178,7 +178,12 @@ pub fn open_focused(h: &AppHandle, job: &str) -> bool {
 /// the bottom-right of the work area of the screen with the mouse, cascaded 24 px per slot, shown without taking focus. false = all slots busy.
 pub fn open_done(h: &AppHandle, job: &str) -> bool {
     if let Some(i) = slot_with(job) {
-        if h.get_webview_window(&label(i)).is_some_and(|w| w.is_visible().unwrap_or(false)) {
+        if let Some(w) = h.get_webview_window(&label(i)).filter(|w| w.is_visible().unwrap_or(false)) {
+            // a minimized window counts as visible: the progress shown minimized (settings) comes back up when
+            // the file is done, where it was, without taking the keyboard
+            if w.is_minimized().unwrap_or(false) {
+                show_quiet(&w);
+            }
             return true;
         }
     }

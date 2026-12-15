@@ -918,6 +918,27 @@ test("Q column and drag to a queue (IDM): the queue column names a file's queue;
   await expect(target).not.toHaveClass(/is-drop/);
 });
 
+test("columns: the name never collapses and nothing runs past the list, whichever columns are on and however narrow", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1280, 760);
+  for (const name of ["Queue", "Description"]) {
+    await page.locator(".cols").click({ button: "right" });
+    await page.locator(".menu .mi", { hasText: name }).click();
+  }
+  await expect.poll(() => page.locator(".cols [role=columnheader]").allInnerTexts()).toContain("Description");
+  for (const w of [1280, 1100, 900, 780]) {
+    await page.setViewportSize({ width: w, height: 760 });
+    await page.waitForTimeout(150);
+    const m = await page.evaluate(() => {
+      const hs = [...document.querySelectorAll(".cols [role=columnheader]")].map((e) => e.getBoundingClientRect());
+      const list = document.querySelector(".cols")!.getBoundingClientRect();
+      return { name: hs[0].width, right: Math.max(...hs.map((r) => r.right)), edge: list.right, n: hs.length };
+    });
+    expect(m.name, `name column at ${w}px`).toBeGreaterThanOrEqual(140);
+    expect(m.right, `columns end inside the list at ${w}px`).toBeLessThanOrEqual(m.edge + 0.5);
+    expect(m.n, `the fixed columns stay at ${w}px`).toBeGreaterThanOrEqual(3);
+  }
+});
+
 test("drop target (IDM): links dropped on the tile go to drop_links; a drag over it fills it, nothing drawn round it", async ({ page }) => {
   await page.setViewportSize({ width: 56, height: 56 });
   await page.goto("/?w=drop&lang=km&theme=dark");

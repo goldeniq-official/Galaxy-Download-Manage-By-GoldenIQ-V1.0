@@ -217,11 +217,11 @@ const OVERSCAN = 8;
 
 /** fixed-height rows over `total`: what is on screen and how to scroll a row into view */
 function useRows(el: RefObject<HTMLDivElement | null>, total: number) {
-  const [{ top, h }, setPos] = useState({ top: 0, h: 600 });
+  const [{ top, h, w }, setPos] = useState({ top: 0, h: 600, w: 1e4 });
   useEffect(() => {
     const e = el.current;
     if (!e) return;
-    const on = () => setPos({ top: e.scrollTop, h: e.clientHeight });
+    const on = () => setPos({ top: e.scrollTop, h: e.clientHeight, w: e.clientWidth });
     on();
     e.addEventListener("scroll", on, { passive: true });
     const ro = new ResizeObserver(on);
@@ -248,12 +248,21 @@ function useRows(el: RefObject<HTMLDivElement | null>, total: number) {
     else if (i * ROW_H < e.scrollTop + ROW_H) e.scrollTop = i * ROW_H - ROW_H; // under the sticky header
     else if ((i + 1) * ROW_H > e.scrollTop + h) e.scrollTop = (i + 1) * ROW_H - h;
   };
-  return { items, height, scrollToIndex };
+  return { items, height, scrollToIndex, w };
 }
 
 export type Col = "name" | "size" | "progress" | "speed" | "eta" | "added" | "queue" | "desc";
 const COLS: Col[] = ["name", "size", "progress", "speed", "eta", "added", "queue", "desc"];
-const WIDTH: Record<Col, string> = { name: "minmax(0,1fr)", size: "84px", progress: "170px", speed: "210px", eta: "76px", added: "108px", queue: "120px", desc: "180px" };
+/** each column's floor in px: name, progress, speed and description share what is left above their floors, so
+ *  turning on a column never squeezes the name to nothing (the speed column held 210 px of empty space) */
+const MIN: Record<Col, number> = { name: 140, size: 84, progress: 110, speed: 110, eta: 76, added: 108, queue: 120, desc: 80 };
+const WIDTH: Record<Col, string> = { name: "minmax(140px,2fr)", size: "84px", progress: "minmax(110px,170px)", speed: "minmax(110px,1fr)", eta: "76px", added: "108px", queue: "120px", desc: "minmax(80px,1fr)" };
+/** the columns that fit `w` px at their floors: the last optional ones are left out first */
+const fitCols = (cols: Col[], w: number) => {
+  const out = [...cols];
+  while (out.reduce((a, c) => a + MIN[c], 0) > w && OPTIONAL.includes(out[out.length - 1])) out.pop();
+  return out;
+};
 const OPTIONAL: Col[] = ["size", "eta", "added", "queue", "desc"];
 /** IDM: downloads dragged from the list onto a queue in the sidebar join it */
 const ROWS_DRAG = "application/x-gdm-rows";
@@ -363,8 +372,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   const words = w >= 1100;
   const narrow = w < 760;
   const shown = shownCols(settings!.columns);
-  const cols: Col[] = narrow ? ["name", "progress"] : COLS.filter((c) => !OPTIONAL.includes(c) || shown.includes(c));
-  const grid = narrow ? GRID_NARROW : cols.map((c) => WIDTH[c]).join(" ");
+  const want: Col[] = narrow ? ["name", "progress"] : COLS.filter((c) => !OPTIONAL.includes(c) || shown.includes(c));
   const keep = (prefix: string) => settings!.columns.filter((c) => !c.startsWith(prefix));
   const sortClick = (c: Col) => {
     const next: [Col, boolean] | null = sortBy !== c ? [c, false] : !desc ? [c, true] : null;
@@ -388,6 +396,8 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     });
   const scroller = useRef<HTMLDivElement>(null);
   const v = useRows(scroller, total);
+  const cols = narrow ? want : fitCols(want, v.w);
+  const grid = narrow ? GRID_NARROW : cols.map((c) => WIDTH[c]).join(" ");
   const items = v.items;
   // the pages around what is on screen are fetched (store.fill); nothing else of the list is held
   useEffect(() => {
