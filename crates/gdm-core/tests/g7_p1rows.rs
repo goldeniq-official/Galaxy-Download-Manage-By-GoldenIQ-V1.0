@@ -13,8 +13,16 @@ async fn p1_10_sha256_sidecar_checks_the_file() {
     let o = ok.unwrap();
     assert_eq!(t.engine.job(&id).unwrap().sha256_expected.as_deref(), Some(o.sha256.as_str()));
     assert!(fx.log().iter().any(|r| r.target.ends_with("good.iso.sha256")));
-    let (_, bad) = t.get(&fx.url("/p/300000/6/0/bad.iso")).await;
+    let (bad_id, bad) = t.get(&fx.url("/p/300000/6/0/bad.iso")).await;
     assert_eq!(bad.unwrap_err(), Fail::HashMismatch, "a published hash that does not match is never Complete");
+    // "Start over" asks for the bytes again (it only hashed the same .part again); a server that still sends the wrong
+    // file is still refused
+    let from_zero = || {
+        fx.log().iter().filter(|r| r.target.ends_with("bad.iso") && r.headers.iter().any(|(k, v)| k == "range" && v.starts_with("bytes=0-"))).count()
+    };
+    let before = from_zero();
+    assert_eq!(t.engine.run(&bad_id, Unverified::Restart, None).await.unwrap_err(), Fail::HashMismatch);
+    assert!(from_zero() > before, "start over asks from byte 0 again");
     // no sidecar (404) => downloads as before
     let (_, none) = t.get(&fx.url("/file?size=1000&seed=7")).await;
     none.unwrap();

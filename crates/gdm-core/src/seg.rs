@@ -233,6 +233,16 @@ fn get(sh: &Shared, url: &Url, range: String, if_range: bool) -> reqwest::Reques
 }
 
 /// the writer thread: the only code that writes the .part
+/// a run that ends early (pause, remove) fences its writer: the chunks still queued (up to 16 MiB, never reported as
+/// written, so no checkpoint claims them) are skipped. Writing them out kept the .part busy past the 5 s that a resume
+/// or a remove waits for it on a slow disk
+struct Fence(Arc<AtomicU64>);
+impl Drop for Fence {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 fn writer(file: Arc<File>, epoch: Arc<AtomicU64>, mut rx: mpsc::Receiver<Chunk>, ev: mpsc::UnboundedSender<Ev>) {
     while let Some(c) = rx.blocking_recv() {
         if c.epoch != epoch.load(Ordering::SeqCst) {
@@ -416,6 +426,7 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
         }
     }
     let epoch_cell = Arc::new(AtomicU64::new(epoch));
+    let _fence = Fence(epoch_cell.clone());
     let (wtx, wrx) = mpsc::channel::<Chunk>(cfg.queue.max(1));
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<Ev>();
     let wthread = {
@@ -1003,6 +1014,34 @@ impl Drop for Tasks {
 
 #[cfg(test)]
 mod tests {
+    /// what a pause leaves in the queue is not written, so the .part is free at once
+    #[test]
+    fn a_cancelled_run_leaves_its_queue_unwritten() {
+        use super::*;
+        let p = std::env::temp_dir().join(format!("gdm-fence-{}", std::process::id()));
+        let f = Arc::new(std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&p).unwrap());
+        let cell = Arc::new(AtomicU64::new(3));
+        for (cancel, len) in [(true, 0), (false, 16 * 1024)] {
+            let (tx, rx) = mpsc::channel::<Chunk>(16);
+            let (ev, _keep) = mpsc::unbounded_channel();
+            let epoch = cell.load(Ordering::SeqCst);
+            for i in 0..16 {
+                tx.try_send(Chunk { epoch, seg: 0, off: i * 1024, data: vec![7; 1024] }).ok().unwrap();
+            }
+            drop(tx);
+            let fence = Fence(cell.clone());
+            if cancel {
+                drop(fence);
+            } else {
+                std::mem::forget(fence);
+            }
+            writer(f.clone(), cell.clone(), rx, ev);
+            assert_eq!(f.metadata().unwrap().len(), len, "cancelled: {cancel}");
+        }
+        drop(f);
+        let _ = std::fs::remove_file(&p);
+    }
+
     #[test]
     fn fat_limit() {
         let max = u64::from(u32::MAX);

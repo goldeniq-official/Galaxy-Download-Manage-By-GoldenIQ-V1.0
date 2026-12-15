@@ -1095,3 +1095,31 @@ test("deleting the queue on screen shows the main queue, not an empty view of a 
   await page.keyboard.press("Escape");
   await expect(page.locator(".rail button[aria-current=page]")).toContainText("Main");
 });
+
+test("window C: a file Windows could not mark (FAT, network) offers only Open folder, as the list does", async ({ page }) => {
+  await open(page, "w=dl&mockState=c2&unprot=1&lang=en", 520, 388);
+  await expect(page.locator(".psafe")).toContainText("unprotected folder");
+  await expect(page.locator(".pacts button", { hasText: /^Open(Enter)?$/ })).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await calls(page, "job_folder")).length).toBe(1);
+  expect(await calls(page, "job_open")).toHaveLength(0);
+});
+
+test("window C: a refused open says why in words, not the app's code", async ({ page }) => {
+  await open(page, "w=dl&mockState=c&lang=en", 520, 388);
+  await page.locator(".pacts button", { hasText: /^Open$/ }).click();
+  await page.locator(".pacts button", { hasText: "Open anyway" }).click();
+  await expect(page.locator(".pacts[role=alert]")).toContainText("GDM does not open programs");
+});
+
+test("grabber Add clicked twice while the first add runs adds the files once", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await page.locator(".top .tb", { hasText: /Grab/i }).click();
+  await page.locator(".modal input").first().fill("https://photos.example.org/");
+  for (let i = 0; i < 4; i++) await page.locator(".modal .mfoot .btn-p").click();
+  const add = page.locator(".modal .mfoot .btn-p", { hasText: /Add|Download/ });
+  await expect(add).toBeVisible();
+  await add.dblclick();
+  await expect(page.locator(".modal")).toHaveCount(0);
+  expect(await calls(page, "grab_add")).toHaveLength(1);
+});

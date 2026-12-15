@@ -197,11 +197,16 @@ export const useStore = create<S>((set, get) => ({
   openSettings: (sec, qEdit = "main") => set({ settingsOpen: true, sec, qEdit }),
   notify: (kind, name, id = "") => set({ toasts: [...get().toasts, { n: -Date.now(), kind, id, name, dangerous: false }].slice(-4) }),
   say: (e, what = "") => {
-    const code = errText(e);
-    const msg = i18n.t(`errs.${code.split(":")[0].trim()}`, { defaultValue: code });
+    const msg = errSay(e);
     get().notify("error", what ? `${what} · ${msg}` : msg);
   },
 }));
+
+/** an error in the user's words: a code the app knows is translated, anything else is shown as it came */
+export function errSay(e: unknown): string {
+  const code = errText(e);
+  return i18n.t(`errs.${code.split(":")[0].trim()}`, { defaultValue: code });
+}
 
 export function applyLook(s: Settings) {
   const dark = s.theme === "dark" || (s.theme === "system" && !matchMedia("(prefers-color-scheme: light)").matches);

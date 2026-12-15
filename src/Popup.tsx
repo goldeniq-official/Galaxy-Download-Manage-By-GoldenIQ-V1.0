@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { api, errText, inTauri, type Detail, type Row } from "./api";
-import { useRow, useStore } from "./store";
+import { errSay, useRow, useStore } from "./store";
 import { bytes, dur, eta, host, isActive, isDone, speed, view } from "./status";
 import { catIcon, catTone, ftClass, ftIcon, Icon, Menu, Tabs, TitleBar, type MenuGroup } from "./ui";
 import { catName, readable } from "./App";
@@ -561,11 +561,15 @@ function ViewC({ r }: { r: Row }) {
   // a file moved or deleted since: say so on the same line and offer Remove from list, instead of closing silently
   const run = (p: Promise<void>) =>
     void p.then(close, (e) =>
-      errText(e) === "missing" ? setAsk({ text: t("toast.missing"), yes: t("act.remove"), go: () => void api.remove(r.id, false).finally(close) }) : setAsk({ text: t(`errs.${errText(e).split(":")[0].trim()}`, { defaultValue: errText(e) }), yes: t("d.close"), go: close }),
+      errText(e) === "missing" ? setAsk({ text: t("toast.missing"), yes: t("act.remove"), go: () => void api.remove(r.id, false).finally(close) }) : setAsk({ text: errSay(e), yes: t("d.close"), go: close }),
     );
+  // X-02: GDM does not open a file Windows could not mark as coming from the internet (job_open refuses it). The list
+  // and the toasts offer only Open folder for it; this window offered Open buttons that always failed
+  const noOpen = r.state !== "complete";
+  const viaFolder = r.dangerous || noOpen;
   const open = () => (r.dangerous ? setAsk({ text: t("pop.danger", { ext: r.ext }), yes: t("pop.openAnyway"), go: () => run(api.open(r.id)) }) : run(api.open(r.id)));
   const folder = () => run(api.folder(r.id));
-  useKeys(() => (r.dangerous ? folder() : open()), () => (ask ? setAsk(null) : void api.popupClose()));
+  useKeys(() => (viaFolder ? folder() : open()), () => (ask ? setAsk(null) : void api.popupClose()));
   const sha = r.sha256;
   return (
     <>
@@ -626,20 +630,22 @@ function ViewC({ r }: { r: Row }) {
           {t("d.close")}
         </button>
         <span className="sp" />
-        {!r.dangerous && WIN && (
+        {!viaFolder && WIN && (
           <button type="button" className="fx btn btn-s" onClick={() => run(api.open(r.id, true))}>
             {t("pop.openWith")}
           </button>
         )}
-        <button type="button" className={"fx btn " + (r.dangerous ? "btn-p fx-strong" : "btn-s")} onClick={folder}>
+        <button type="button" className={"fx btn " + (viaFolder ? "btn-p fx-strong" : "btn-s")} onClick={folder}>
           <Icon n="folder-open" />
           {t("act.openFolder")}
-          {r.dangerous && <kbd>Enter</kbd>}
+          {viaFolder && <kbd>Enter</kbd>}
         </button>
-        <button type="button" className={"fx btn " + (r.dangerous ? "btn-s" : "btn-p fx-strong")} onClick={open}>
-          {t("act.open")}
-          {!r.dangerous && <kbd>Enter</kbd>}
-        </button>
+        {!noOpen && (
+          <button type="button" className={"fx btn " + (r.dangerous ? "btn-s" : "btn-p fx-strong")} onClick={open}>
+            {t("act.open")}
+            {!r.dangerous && <kbd>Enter</kbd>}
+          </button>
+        )}
       </Acts>
     </>
   );

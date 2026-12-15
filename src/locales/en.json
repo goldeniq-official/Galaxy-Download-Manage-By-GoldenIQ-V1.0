@@ -759,6 +759,11 @@
     "dir": "The download folder cannot be created",
     "bad-name": "A name needs 1 to 40 characters.",
     "too-many": "You can have at most 64 smart folders.",
-    "bad-id": "This change could not be saved."
+    "bad-id": "This change could not be saved.",
+    "bad-url": "This is not a valid web address",
+    "missing": "The file was moved or deleted",
+    "dangerous": "GDM does not open programs. Open the folder instead.",
+    "not-openable": "GDM cannot open this file. Open the folder instead.",
+    "no-queue": "This queue no longer exists"
   }
 }

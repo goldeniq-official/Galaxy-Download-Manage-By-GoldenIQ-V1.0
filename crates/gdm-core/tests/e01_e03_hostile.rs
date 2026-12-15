@@ -183,6 +183,9 @@ async fn e02_416_on_resume_is_size_changed() {
     t.engine.store.lock().unwrap().conn.execute("UPDATE jobs SET url = ?1, final_url = ?1 WHERE id = ?2", [&smaller, &id]).unwrap();
     let r = t.engine.run(&id, Unverified::Ask, None).await;
     assert!(matches!(r, Err(Fail::SizeChanged) | Err(Fail::FileChanged)), "{r:?}");
+    // "Start over" takes the smaller file that is there now, with nothing left of the old one
+    let o = t.engine.run(&id, Unverified::Restart, None).await.expect("start over after SizeChanged");
+    assert_eq!(o.sha256, expected_sha256(43, 1024));
 }
 
 #[tokio::test(flavor = "multi_thread")]

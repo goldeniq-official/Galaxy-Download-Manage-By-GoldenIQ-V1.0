@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type RefObject, t
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { api, droppedLinks, errText, fileName, type QueueView, type Row, type Sel } from "./api";
-import { findRow, indexOf, isSel, listQ, PAGE, rowAt, selCount, selection, sortModel, useStore } from "./store";
+import { errSay, findRow, indexOf, isSel, listQ, PAGE, rowAt, selCount, selection, sortModel, useStore } from "./store";
 import { bytes, eta, isActive, isDone, speed, view, type Action, type View } from "./status";
 import type { Live } from "./api";
 import { catIcon, ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, type MenuGroup, type MenuItem } from "./ui";
@@ -39,7 +39,7 @@ export const openJob = (id: string, folder = false) =>
     (e) => {
       const s = useStore.getState();
       if (errText(e) === "missing") s.notify("missing", findRow(id)?.name ?? "", id);
-      else s.notify("error", errText(e));
+      else s.notify("error", errSay(e));
       return false;
     },
   );
@@ -317,7 +317,7 @@ async function takeLinks(urls: string[]) {
     if (videoPage(u)) {
       if (!video) void addLink(u);
       video = true;
-    } else await addLink(u)?.catch((e) => useStore.getState().notify("error", `${fileName(u)} · ${errText(e)}`));
+    } else await addLink(u)?.catch((e) => useStore.getState().notify("error", `${fileName(u)} · ${errSay(e)}`));
   }
 }
 

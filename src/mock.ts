@@ -129,6 +129,7 @@ function popScene(): Row[] {
   const done = c ? size : POP === "b" ? 49.2 * MB : 0;
   const r = row(name, c ? "complete" : POP === "b" ? "downloading" : "paused", size, done, { url });
   if (c) Object.assign(r, { finished_at: r.created_at + 11 }, POP === "c" ? { sha256: "a3f1" + "0".repeat(56) + "9c02" } : { sha256: null });
+  if (c && P.get("unprot") === "1") Object.assign(r, { state: "unprotected", protection: "unprotected" });
   return [r];
 }
 
@@ -553,7 +554,13 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       rev++;
       return null;
     }
-    case "job_open":
+    case "job_open": {
+      // refuses what the app refuses (lib.rs job_open, os.rs open_file): a mock that always said yes hid dead buttons
+      const j = jobs.find((x) => x.id === args.id);
+      if (j && j.state !== "complete") return fail("not-openable");
+      if (j?.dangerous) return fail("dangerous");
+      return P.get("missing") === "1" ? fail("missing") : null;
+    }
     case "job_folder":
     case "job_drag":
       return P.get("missing") === "1" ? fail("missing") : null;
