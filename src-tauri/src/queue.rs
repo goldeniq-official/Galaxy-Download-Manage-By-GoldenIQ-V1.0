@@ -173,6 +173,20 @@ impl App {
     }
 
     /// Start Queue (by hand or by the schedule). A sync queue first re-checks its finished files (Q-05).
+    /// Start Queue pressed by the user (button, gdm.exe /s): like IDM it starts the files the user stopped too, so
+    /// their "User" pause mark is cleared first; a scheduled or automatic start keeps the user's pause
+    pub fn queue_start_by_hand(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        {
+            let st = lock(&self.engine.store);
+            for r in st.queue_open(id).unwrap_or_default() {
+                if r.state == "paused" && r.error_code.as_deref() == Some("User") {
+                    st.set_state(&r.id, "paused", None)?;
+                }
+            }
+        }
+        self.queue_start(id, None)
+    }
+
     pub fn queue_start(self: &Arc<Self>, id: &str, key: Option<String>) -> Result<(), String> {
         let def = self.queue_defs().into_iter().find(|d| d.id == id).ok_or("no-queue")?;
         {

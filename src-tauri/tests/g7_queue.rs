@@ -138,6 +138,10 @@ async fn a_user_pause_inside_a_running_queue_stays_paused() {
     assert!(!ticks(&a, 3, |a| a.is_running(&slow)).await, "restarted by the queue");
     assert_eq!(a.engine.job(&slow).unwrap().error_code.as_deref(), Some("User"));
     a.queue_stop("main").await;
+    // Start Queue by hand (IDM) starts the files the user stopped too; it used to end at once with "needs you"
+    a.queue_start_by_hand("main").unwrap();
+    assert!(ticks(&a, 5, |a| a.is_running(&slow)).await, "Start Queue by hand left the user's pause");
+    a.queue_stop("main").await;
     let _ = std::fs::remove_dir_all(d);
 }
 

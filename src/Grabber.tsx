@@ -72,7 +72,7 @@ function Num({ label, value, set, min, max }: { label: string; value: number; se
 }
 
 export function GrabberDialog() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [step, setStep] = useState(1);
   const [c, setC] = useState<GrabConfig>(DEFAULTS);
   const [tpl, setTpl] = useState("all");
@@ -199,7 +199,7 @@ export function GrabberDialog() {
   return (
     <Modal label={title} onClose={close} wide>
       <h2>{title}</h2>
-      <p className="lab">{t("grab.step", { n: step, name: t(`grab.s${step}`) })}</p>
+      <p className="lab">{t("grab.step", { n: i18n.language === "km" ? "១២៣៤"[step - 1] : step, name: t(`grab.s${step}`) })}</p>
       {step === 1 && (
         <>
           <Text label={t("grab.start")} value={c.start} set={set("start")} ph="https://example.com/gallery/" mono />

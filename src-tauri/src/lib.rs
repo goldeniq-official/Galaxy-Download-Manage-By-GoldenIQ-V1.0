@@ -449,7 +449,7 @@ fn queue_put(app: A, w: tauri::WebviewWindow, ids: Vec<String>, queue: Option<St
 
 #[tauri::command]
 fn queue_start(app: A, id: String) -> R<()> {
-    app.inner().queue_start(&id, None)
+    app.inner().queue_start_by_hand(&id)
 }
 
 #[tauri::command]

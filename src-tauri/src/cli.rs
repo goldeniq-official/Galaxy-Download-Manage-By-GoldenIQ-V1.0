@@ -200,7 +200,7 @@ pub async fn serve(
                 .collect();
             json!({"ok": true, "jobs": v})
         }
-        "s" => match app.queue_start("main", None) {
+        "s" => match app.queue_start_by_hand("main") {
             Ok(()) => json!({"ok": true}),
             Err(e) => json!({"ok": false, "error": e}),
         },

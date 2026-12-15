@@ -96,6 +96,8 @@ test("g9 grabber: ticked files only, duplicates hidden, no path from the WebView
 test("g9 grabber: a non-http start address cannot go on", async ({ page }) => {
   await open(page, "scene=states&lang=km&theme=dark");
   await grabBtn(page).click();
+  // Khmer digits in the step line, like the first-run steps ("ជំហាន ១ នៃ ៣"), never "1 នៃ 4"
+  await expect(page.locator(".modal .lab").first()).toContainText("ជំហាន ១ នៃ ៤");
   await page.locator(".modal input").first().fill("file:///C:/Windows/");
   await expect(page.locator(".modal .mfoot .btn-p")).toHaveAttribute("aria-disabled", "true");
   await expect(page.locator(".modal .err-line")).not.toBeEmpty();
