@@ -428,7 +428,7 @@
     "installErr": "Download failed: {{e}}",
     "ok": "Installed",
     "missing": "Not installed",
-    "hint": "Paste the page address and press “Find videos”: the qualities you can download are listed here.",
+    "hint": "Paste the page address and press “Find video”: the qualities you can download are listed here.",
     "retry": "Try again"
   },
   "cd": {

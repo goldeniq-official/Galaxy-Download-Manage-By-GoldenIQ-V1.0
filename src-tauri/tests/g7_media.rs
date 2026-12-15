@@ -281,3 +281,16 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     drop(a);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Tauri builds a command's future on the main thread, already deep in WebView2's message loop: an unboxed
+/// yt-dlp probe (~65 KB of state) overflowed the release build's main stack on [Find video] (0xC00000FD,
+/// found 2026-12-15 on the installed build). The command-facing future must stay small.
+#[test]
+fn media_probe_future_stays_small() {
+    let d = std::env::temp_dir().join(format!("gdm-futsize-{}", std::process::id()));
+    let a = Arc::new(App::open(&d).unwrap());
+    let size = std::mem::size_of_val(&a.media_probe("https://example.com/"));
+    drop(a);
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(size <= 4096, "media_probe future is {size} bytes: box the heavy part");
+}

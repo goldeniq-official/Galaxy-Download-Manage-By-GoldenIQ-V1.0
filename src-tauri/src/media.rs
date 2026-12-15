@@ -370,7 +370,9 @@ impl App {
 
     /// paste a page address: extract-only yt-dlp => the quality list (or a clear refusal)
     pub async fn media_probe(self: &Arc<Self>, page: &str) -> Result<Probe, String> {
-        let info = self.probe_info(page).await?;
+        // boxed: probe_info's state is ~65 KB, and Tauri builds a command's future on the main thread, already deep
+        // in WebView2's message loop: unboxed, [Find video] overflowed the release build's main stack (0xC00000FD)
+        let info = Box::pin(self.probe_info(page)).await?;
         let choices = gdm_media::choices(&info);
         if choices.is_empty() {
             return Err("no-formats".into());
@@ -520,7 +522,7 @@ impl App {
     /// ids get their new addresses; a part whose size or segment count changed starts over. Format gone =>
     /// "media-expired" (the user opens the page again).
     async fn media_refresh(&self, page: &str, net: &Net, m: &mut Manifest, dir: &Path) -> Result<(), String> {
-        let info = self.probe_info(page).await?;
+        let info = Box::pin(self.probe_info(page)).await?;
         for p in &mut m.parts {
             let f = info.formats.iter().find(|f| f.id == p.format).ok_or("media-expired")?;
             let fresh = match Src::of(f) {

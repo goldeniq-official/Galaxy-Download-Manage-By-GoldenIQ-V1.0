@@ -244,12 +244,19 @@ pub fn parse_info(json: &str) -> Result<Info, String> {
     if !v.is_object() {
         return Err("bad-json".into());
     }
+    // a page with several videos: the generic extractor answers a playlist even with --no-playlist; its first
+    // playable entry is the video (its own formats and title)
+    let top = v;
+    let v = match (top.get("formats"), top.get("url"), top.get("entries").and_then(Value::as_array)) {
+        (None, None, Some(es)) => es.iter().find(|e| e.get("formats").is_some_and(Value::is_array) || e.get("url").is_some()).unwrap_or(&top),
+        _ => &top,
+    };
     let list: Vec<&Value> = match v.get("formats").and_then(Value::as_array) {
         Some(a) => a.iter().collect(),
-        None => vec![&v],
+        None => vec![v],
     };
     let mut info = Info {
-        title: s(&v, "title").unwrap_or_default(),
+        title: s(v, "title").unwrap_or_default(),
         duration: v.get("duration").and_then(Value::as_f64),
         is_live: v.get("is_live") == Some(&Value::Bool(true)),
         ..Info::default()
@@ -375,6 +382,22 @@ pub fn choices(info: &Info) -> Vec<Choice> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// a page with several <video> tags: yt-dlp's generic extractor answers a playlist (entries, no top-level
+    /// formats) even with --no-playlist; that was "no-formats" (w3schools html5_video, 2026-12-15). The page's
+    /// first playable video is offered, with its own title.
+    #[test]
+    fn a_page_with_several_videos_offers_the_first() {
+        let j = r#"{"_type":"playlist","title":"HTML Video","entries":[{"title":"HTML Video (1)","formats":[{"format_id":"0","ext":"ogv","url":"https://w.example/a.ogg","protocol":"https"},{"format_id":"1","ext":"mp4","url":"https://w.example/a.mp4","protocol":"https"}]},{"title":"HTML Video (2)","formats":[{"format_id":"0","ext":"mp4","url":"https://w.example/b.mp4","protocol":"https"}]}]}"#;
+        let i = parse_info(j).unwrap();
+        assert_eq!(i.title, "HTML Video (1)");
+        assert_eq!(i.formats.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["https://w.example/a.ogg", "https://w.example/a.mp4"]);
+        assert_eq!(choices(&i).len(), 1, "one Best entry for formats without a height");
+        // an empty or hostile entry list stays "nothing here", never a panic
+        for bad in [r#"{"_type":"playlist","entries":[]}"#, r#"{"_type":"playlist","entries":[1,"x",null]}"#] {
+            assert!(parse_info(bad).unwrap().formats.is_empty(), "{bad}");
+        }
+    }
 
     /// DASH (IDM parity): offered only with a fully checked fragment list (the shape yt-dlp writes for a real .mpd)
     #[test]
