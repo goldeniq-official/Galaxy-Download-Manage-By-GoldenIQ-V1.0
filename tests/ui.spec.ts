@@ -708,6 +708,28 @@ test("v2 window B: connection bars, Show when done is a setting, Cancel asks fir
   expect(await calls(page, "job_remove")).toHaveLength(0);
 });
 
+test("v2 a reused download window follows its second job to the end, and a failed refresh is tried again", async ({ page }) => {
+  type Hook = { __mock: { jobs: { id: string; state: string; name: string; done: number }[]; bump: () => void; fail: number } };
+  await open(page, "w=dl&mockState=c&lang=en", 520, 388);
+  await expect(page.locator(".pbar.done")).toBeVisible();
+  // the same window (dl-0) now shows another job, like the next click in the browser
+  await page.evaluate(() => {
+    const m = (window as unknown as Hook).__mock;
+    m.jobs.unshift({ ...m.jobs[0], id: "second", name: "second.zip", state: "downloading", done: 0 });
+    m.bump();
+  });
+  await expect(page.locator(".pname")).toHaveText("second.zip");
+  await expect(page.locator(".pbar.done")).toHaveCount(0);
+  await page.evaluate(() => {
+    const m = (window as unknown as Hook).__mock;
+    m.jobs[0].state = "complete";
+    m.fail = 1;
+    m.bump();
+  });
+  await expect(page.locator(".pbar.done")).toBeVisible({ timeout: 5000 });
+  await expect(page.locator(".pbig")).toHaveText("100%");
+});
+
 test("v2 window C: a program opens its folder on Enter; Open asks before running it", async ({ page }) => {
   await open(page, "w=dl&mockState=c&lang=en", 520, 388);
   await expect(page.locator(".psafe")).toContainText("SHA-256 a3f1…9c02");

@@ -280,6 +280,9 @@ function selOf(sel: Sel): Row[] {
   return out;
 }
 (window as unknown as { __calls: typeof calls }).__calls = calls;
+/** tests change the jobs like the engine does; `fail` = that many rows_get calls fail */
+const hook = { jobs: [] as Row[], bump: () => void rev++, fail: 0 };
+(window as unknown as { __mock: typeof hook }).__mock = hook;
 
 export async function mock(cmd: string, args: Record<string, unknown>): Promise<unknown> {
   calls.push([cmd, args]);
@@ -320,7 +323,14 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return c;
     }
     case "rows_get":
-      return (args.ids as string[]).flatMap((id) => (HUGE && id.startsWith("h") ? [hugeRow(Number(id.slice(1)))] : (jobs.find((j) => j.id === id) ?? [])));
+      hook.jobs = jobs;
+      // lib.rs own(): a download window asks for its own job only, and one foreign id refuses the whole call
+      if (POP && (args.ids as string[]).some((id) => id !== jobs[0]?.id)) throw "not-this-window";
+      if (hook.fail > 0) {
+        hook.fail--;
+        throw "busy";
+      }
+      return (args.ids as string[]).flatMap((id) => (HUGE && id.startsWith("h") ? [hugeRow(Number(id.slice(1)))] : (jobs.find((j) => j.id === id) ?? []))).map((r) => ({ ...r })); // copies, like IPC: a window must fetch to see a change
     case "bulk": {
       const rows = selOf(args.sel as Sel);
       if (args.action === "remove" || args.action === "removeFile") for (const r of rows) if (jobs.includes(r)) jobs.splice(jobs.indexOf(r), 1);

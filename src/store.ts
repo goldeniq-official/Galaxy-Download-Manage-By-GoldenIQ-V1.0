@@ -260,7 +260,6 @@ export async function boot() {
       }
       set({ tick: t, live, ...(fresh.length ? { toasts: [...st.toasts.filter((x) => !ids.has(x.id)), ...fresh].slice(-4) } : {}) });
       if (t.rev !== st.rev) {
-        set({ rev: t.rev });
         // settings first: changed in another window or the tray, they bump rev too. A failed list refresh below
         // must not keep a window on old settings (a download window wrote its old categories back over new ones)
         const s = await api.settingsGet();
@@ -269,16 +268,16 @@ export async function boot() {
         if (st.rev !== -1) {
           if (main) await st.refresh();
           else {
-            // a download window has no list (list_page is not granted to it): only its own rows, replaced in
-            // place so its view never blanks for a frame
-            const known = Object.keys(st.rowsById).filter(Boolean).slice(0, 1000);
-            const got = known.length ? await api.rowsGet(known) : [];
-            const rowsById = { ...useStore.getState().rowsById };
-            for (const id of known) rowsById[id] = null as unknown as Row;
-            for (const r of got) rowsById[r.id] = r;
-            set({ rowsById });
+            // a download window has no list (list_page is not granted to it): only the row of the job it shows now,
+            // replaced in place so its view never blanks for a frame. The window is reused: asking for an earlier
+            // job too is refused as a whole (own() in lib.rs), and the new job stayed at "0% downloading" for ever
+            // after it had finished (Windows Sandbox QA 2026-12-15)
+            const got = t.job ? await api.rowsGet([t.job]) : [];
+            set({ rowsById: t.job ? { [t.job]: got[0] ?? (null as unknown as Row) } : {} });
           }
         }
+        // last: a refresh that failed is tried again at the next tick, not lost until something else changes
+        set({ rev: t.rev });
       }
       // the sidebar numbers: one GROUP BY, at most once a second
       if (main && t.rev !== countsRev && Date.now() - countsAt > 1000) {
