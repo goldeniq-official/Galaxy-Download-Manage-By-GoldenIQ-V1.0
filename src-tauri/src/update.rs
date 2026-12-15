@@ -152,8 +152,6 @@ pub fn verify_manifest(body: &[u8], sig_b64: &str, pubkey_b64: &str, now: i64, c
     Ok(m)
 }
 
-/// U-02 / §07: a staged update installs by itself only in Automatic mode, after fewer than 2 failed installs,
-/// when no job has run for 2 minutes (a running download, finalise or hash keeps it waiting)
 /// after Reject::NotNewer: "latest" only when no version above this binary was ever accepted. highest_seen rises
 /// when an update is staged; a restart or failed install before it ran leaves it above the running version, and
 /// then GDM is not on the latest version (security review 2026-12-15): no claim, as before
@@ -165,6 +163,8 @@ pub fn not_newer_state(highest_seen: &str) -> State {
     }
 }
 
+/// U-02 / §07: a staged update installs by itself only in Automatic mode, after fewer than 2 failed installs,
+/// when no job has run for 2 minutes (a running download, finalise or hash keeps it waiting)
 pub fn may_install(state: &State, mode: &str, failures: u32, running: usize, idle_for: Option<std::time::Duration>) -> bool {
     *state == State::Ready && mode == "auto" && failures < 2 && running == 0 && idle_for.is_some_and(|d| d >= std::time::Duration::from_secs(120))
 }
