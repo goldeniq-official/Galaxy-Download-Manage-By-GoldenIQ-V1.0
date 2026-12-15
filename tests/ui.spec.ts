@@ -1051,3 +1051,10 @@ test("tabs: the capsule follows its button when the labels change width (languag
   await page.locator(".tabs .tab", { hasText: "English" }).click();
   await expect.poll(fit).toEqual([true, true]);
 });
+
+test("Check now answers when there is no newer version (it went blank on the installed build)", async ({ page }) => {
+  await open(page, "scene=states&update=latest&lang=en", 1100, 700);
+  await setSec(4)(page);
+  await expect(page.locator(".opt", { hasText: "Check now" }).first()).toContainText("You have the latest version");
+  await expect(page.locator(".banner")).toHaveCount(0);
+});

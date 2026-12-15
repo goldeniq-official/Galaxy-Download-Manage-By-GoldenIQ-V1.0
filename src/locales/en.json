@@ -284,6 +284,7 @@
     "upd": {
       "idle": "",
       "checking": "Checking…",
+      "latest": "You have the latest version",
       "available": "Version {{v}} is available",
       "downloading": "Downloading version {{v}}…",
       "verifying": "Verifying version {{v}}…",

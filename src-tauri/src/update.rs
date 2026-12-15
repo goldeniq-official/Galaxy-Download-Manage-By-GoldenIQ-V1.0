@@ -17,6 +17,8 @@ pub enum State {
     #[default]
     Idle,
     Checking,
+    /// the signed manifest names no newer version: [Check now] answers, it does not go blank (IDM "latest version")
+    Latest,
     Available,
     Downloading,
     Verifying,
