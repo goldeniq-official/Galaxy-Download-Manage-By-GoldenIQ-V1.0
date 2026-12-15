@@ -43,7 +43,7 @@ export function QueuesSection() {
   const save = useStore((x) => x.saveSettings);
   const views = useStore((x) => x.queues);
   const names = useStore((x) => x.rowsById);
-  const [qid, setQid] = useState("main");
+  const [qid, setQid] = useState(() => useStore.getState().qEdit);
   const [tab, setTab] = useState<"sched" | "files">("sched");
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");

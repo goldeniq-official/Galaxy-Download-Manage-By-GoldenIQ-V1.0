@@ -47,6 +47,8 @@ interface S {
   /** Settings dialog open, and its section (Tasks > Scheduler opens "queues") */
   settingsOpen: boolean;
   sec: string;
+  /** the queue Settings > Queues opens on (a queue's right-click "Edit queue") */
+  qEdit: string;
   /** the Smart Folders view opens with its "New smart folder" form (sidebar +) */
   sfNew: boolean;
   setQ: (q: string) => void;
@@ -64,7 +66,7 @@ interface S {
   refresh: () => Promise<void>;
   refreshQueues: () => Promise<void>;
   setDlg: (d: Dlg | null) => void;
-  openSettings: (sec: string) => void;
+  openSettings: (sec: string, qEdit?: string) => void;
   /** local notices (export saved, ...) use negative numbers so they never collide with backend toasts */
   notify: (kind: string, name: string, id?: string) => void;
   /** an error as a floating toast (never a line that pushes the page) in plain words when the code is known */
@@ -98,6 +100,7 @@ export const useStore = create<S>((set, get) => ({
   countdown: null,
   settingsOpen: false,
   sec: "general",
+  qEdit: "main",
   sfNew: false,
   setQ: (q) => {
     set({ q });
@@ -185,7 +188,7 @@ export const useStore = create<S>((set, get) => ({
   },
   refreshQueues: async () => set({ queues: await api.queueList() }),
   setDlg: (dlg) => set({ dlg }),
-  openSettings: (sec) => set({ settingsOpen: true, sec }),
+  openSettings: (sec, qEdit = "main") => set({ settingsOpen: true, sec, qEdit }),
   notify: (kind, name, id = "") => set({ toasts: [...get().toasts, { n: -Date.now(), kind, id, name, dangerous: false }].slice(-4) }),
   say: (e, what = "") => {
     const code = errText(e);

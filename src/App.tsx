@@ -111,7 +111,11 @@ function Shell() {
       x,
       y,
       label: qName(t, q.def),
-      groups: [{ items: [q.state.active ? { label: t("q.stop"), onClick: () => void api.queueStop(q.def.id).then(after) } : { label: t("q.start"), onClick: () => void api.queueStart(q.def.id).then(after) }] }],
+      groups: [
+        { items: [q.state.active ? { label: t("q.stop"), onClick: () => void api.queueStop(q.def.id).then(after) } : { label: t("q.start"), onClick: () => void api.queueStart(q.def.id).then(after) }] },
+        // IDM queue menu "Edit queue": its schedule, files, delete and "New queue" live in Settings > Queues
+        { items: [{ label: t("q.edit"), onClick: () => useStore.getState().openSettings("queues", q.def.id) }] },
+      ],
     });
   return (
     <>

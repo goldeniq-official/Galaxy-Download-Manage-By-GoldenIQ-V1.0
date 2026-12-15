@@ -341,6 +341,7 @@
     "start": "Start queue",
     "stop": "Stop queue",
     "running": "Running",
+    "edit": "Edit queue…",
     "stopped": "Stopped",
     "removeFrom": "Remove from queue",
     "refresh": "Refresh download address",

@@ -507,6 +507,14 @@ test("G7 scheduler: Tasks > Scheduler opens queue settings; new queue; program o
   expect(qs[3].name).toBe("Night");
 });
 
+test("queue right-click (IDM queue menu): Edit queue opens Settings > Queues on that queue", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await page.locator(".rail button", { hasText: "មេរៀនយប់" }).click({ button: "right" });
+  await page.locator(".menu .mi", { hasText: "Edit queue…" }).click();
+  await expect(page.locator(".sethead h2")).toHaveText("Queues and scheduler");
+  await expect(page.locator(".sbody select").first()).toHaveValue("q-1");
+});
+
 test("G7 site login: the password is sent once and never kept in the form", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1100, 700);
   await setSec(3)(page);
