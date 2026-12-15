@@ -63,6 +63,12 @@ async fn r01_refresh_flow_candidate_probe_decide() {
     let j = a.engine.job(&id).unwrap();
     assert_eq!(j.state, "complete");
     assert_eq!(j.sha256.as_deref(), Some(gdm_fixture::expected_sha256(71, size).as_str()));
+    // [Cancel] while GDM still waits for the browser (no candidate yet) closes the dialog: it used to fail with
+    // "no-candidate" and the dialog could not be closed; the ticket goes too, so that site's next download is
+    // a normal one, not the new address of a file the user gave up on
+    lock(&a.engine.store).ticket_put(&id, "*", "127.0.0.1", gdm_core::store::now() + 600).unwrap();
+    assert_eq!(a.refresh_decide(&id, "cancel").await.unwrap(), id);
+    assert!(a.refresh_take(&other, Some(&page), vec![]).is_none(), "the ticket outlived Cancel");
     a.pause(&nid).await;
     let _ = std::fs::remove_dir_all(d);
 }

@@ -80,6 +80,13 @@ impl App {
 
     /// the user's choice: resume (only offered when safe) | continue (risk, unverified) | restart | cancel
     pub async fn refresh_decide(self: &Arc<Self>, id: &str, choice: &str) -> Result<String, String> {
+        // [Cancel] always closes, also while GDM still waits for the browser (no candidate yet); the ticket goes
+        // too, so that site's next download is a normal one, not the new address of a file the user gave up on
+        if choice == "cancel" {
+            lock(&self.refresh).remove(id);
+            let _ = lock(&self.engine.store).ticket_drop(id);
+            return Ok(id.to_string());
+        }
         let Some(c) = lock(&self.refresh).remove(id) else { return Err("no-candidate".into()) };
         self.pause(id).await;
         match choice {
@@ -107,7 +114,6 @@ impl App {
                 self.bump();
                 Ok(nid)
             }
-            "cancel" => Ok(id.to_string()),
             _ => Err("not-allowed".into()),
         }
     }
