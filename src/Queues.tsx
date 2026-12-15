@@ -306,4 +306,4 @@ export function QueuesSection() {
   );
 }
 
-const argList = (s: string) => s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+export const argList = (s: string) => s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);

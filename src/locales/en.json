@@ -275,6 +275,7 @@
     "sidecar": "Check the .sha256 file published next to a download",
     "sidecarS": "From the same site; a wrong hash means the file is never marked complete",
     "scan": "Scan each finished file with my antivirus program",
+    "scanArgs": "{file} = the finished file, {folder} = its folder (Microsoft Defender: -Scan, -ScanType, 3, -File, {file})",
     "scanS": "Optional: GDM runs it with {file} after each download (Windows Security already checks every file)",
     "ua": "User-Agent (empty = GDM's own)",
     "uaDefault": "GDM's own User-Agent",

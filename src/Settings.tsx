@@ -7,7 +7,7 @@ import { useStore } from "./store";
 import { bytes } from "./status";
 import { ErrLine, Icon, Modal, Tabs, Toggle } from "./ui";
 import { Components, HelperUpdate } from "./Dialogs";
-import { QueuesSection } from "./Queues";
+import { argList, QueuesSection } from "./Queues";
 
 import { version as VERSION } from "../package.json";
 // §21 M1: the owner's KHQR, bundled at build time (no network). Absent file = text-only "not in this build yet".
@@ -560,27 +560,47 @@ function ScanRow() {
   };
   // an error replaces the description line (red, announced): nothing below moves
   return (
-    <div className="opt">
-      <div className="t">
-        <b>{t("set.scan")}</b>
-        {err ? (
-          <small className="err-s clip1" role="alert" data-tip-overflow data-tip={t(`qs.e.${err}`, { defaultValue: err })}>
-            {t(`qs.e.${err}`, { defaultValue: err })}
-          </small>
-        ) : (
-          <small>{h ? fileName(h.program) + " " + h.args.join(" ") : t("set.scanS")}</small>
+    <>
+      <div className="opt">
+        <div className="t">
+          <b>{t("set.scan")}</b>
+          {err ? (
+            <small className="err-s clip1" role="alert" data-tip-overflow data-tip={t(`qs.e.${err}`, { defaultValue: err })}>
+              {t(`qs.e.${err}`, { defaultValue: err })}
+            </small>
+          ) : (
+            <small>{h ? fileName(h.program) + " " + h.args.join(" ") : t("set.scanS")}</small>
+          )}
+        </div>
+        {h && (
+          <button type="button" className="fx btn btn-g" onClick={() => void set(false, [], true)}>
+            {t("qs.hookRemove")}
+          </button>
         )}
-      </div>
-      {h && (
-        <button type="button" className="fx btn btn-g" onClick={() => void set(false, [], true)}>
-          {t("qs.hookRemove")}
+        <button type="button" className="fx btn btn-s" onClick={() => void set(true, h?.args ?? ["{file}"], false)}>
+          <Icon n="shield-check" />
+          {t("qs.choose")}
         </button>
+      </div>
+      {/* IDM "Command line parameters": scanners such as Defender's MpCmdRun need their own (-Scan -ScanType 3 -File {file}) */}
+      {h && (
+        <div className="opt col-opt">
+          <label className="fld wide-fld">
+            <span>{t("qs.args")}</span>
+            <span className="in">
+              <textarea
+                rows={2}
+                key={h.args.join("\n")}
+                className="mono"
+                defaultValue={h.args.join("\n")}
+                onBlur={(e) => e.target.value !== h.args.join("\n") && void set(false, argList(e.target.value), false)}
+              />
+            </span>
+          </label>
+          <p className="meta">{t("set.scanArgs")}</p>
+        </div>
       )}
-      <button type="button" className="fx btn btn-s" onClick={() => void set(true, h?.args ?? ["{file}"], false)}>
-        <Icon n="shield-check" />
-        {t("qs.choose")}
-      </button>
-    </div>
+    </>
   );
 }
 

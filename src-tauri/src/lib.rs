@@ -490,10 +490,11 @@ async fn hook_set(app: A<'_>, queue: String, pick: bool, args: Vec<String>, clea
     hook::validate(&h)?;
     // the exact program and argv are confirmed in a native box, never only in the WebView (security review G7)
     let km = lock(&app.settings).lang != "en";
-    let ask = if km {
-        "ដំណើរការកម្មវិធីនេះពេល queue បញ្ចប់?"
-    } else {
-        "Run this program when the queue finishes?"
+    let ask = match (queue == "scan", km) {
+        (true, true) => "ដំណើរការកម្មវិធីនេះលើឯកសារនីមួយៗដែលទាញចប់?",
+        (true, false) => "Run this program on every finished download?",
+        (false, true) => "ដំណើរការកម្មវិធីនេះពេល queue បញ្ចប់?",
+        (false, false) => "Run this program when the queue finishes?",
     };
     let args: String = h.args.iter().enumerate().map(|(i, a)| format!("[{}] \"{a}\"\n", i + 1)).collect();
     let shown = format!("{ask}\n\n\"{}\"\n{args}", h.program);

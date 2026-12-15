@@ -507,6 +507,19 @@ test("G7 scheduler: Tasks > Scheduler opens queue settings; new queue; program o
   expect(qs[3].name).toBe("Night");
 });
 
+test("virus scanner parameters (IDM Command line parameters): set after choosing the program, one per line", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await setSec(1, adv)(page);
+  const row = page.locator(".opt", { hasText: "Scan each finished file" });
+  await expect(page.locator(".sbody textarea")).toHaveCount(0);
+  await row.locator("button", { hasText: "Choose program" }).click();
+  const box = page.locator(".sbody textarea");
+  await expect(box).toHaveValue("{file}");
+  await box.fill("-Scan\n-ScanType\n3\n-File\n{file}");
+  await box.blur();
+  await expect.poll(async () => (await calls(page, "hook_set")).at(-1)).toMatchObject({ queue: "scan", pick: false, args: ["-Scan", "-ScanType", "3", "-File", "{file}"] });
+});
+
 test("queue right-click (IDM queue menu): Edit queue opens Settings > Queues on that queue", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1100, 700);
   await page.locator(".rail button", { hasText: "មេរៀនយប់" }).click({ button: "right" });

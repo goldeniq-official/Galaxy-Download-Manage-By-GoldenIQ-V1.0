@@ -274,6 +274,7 @@
     "sidecar": "ពិនិត្យឯកសារ .sha256 ដែលបោះពុម្ពនៅជាប់ការទាញយក",
     "sidecarS": "ពីគេហទំព័រដដែល បើ hash ខុស ឯកសារនឹងមិនដែលត្រូវសម្គាល់ថាបានបញ្ចប់ទេ",
     "scan": "ស្កេនឯកសារនីមួយៗដែលទាញរួចដោយកម្មវិធី antivirus របស់ខ្ញុំ",
+    "scanArgs": "{file} = ឯកសារដែលទាញចប់, {folder} = ថតរបស់វា (Microsoft Defender: -Scan, -ScanType, 3, -File, {file})",
     "scanS": "ជម្រើសបន្ថែម៖ GDM ដំណើរការវាជាមួយ {file} ក្រោយការទាញយកនីមួយៗ (Windows Security ពិនិត្យគ្រប់ឯកសាររួចហើយ)",
     "ua": "User-Agent (ទទេ = របស់ GDM)",
     "uaDefault": "User-Agent របស់ GDM",
