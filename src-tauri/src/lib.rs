@@ -1277,7 +1277,7 @@ async fn check_update_inner(h: &AppHandle, app: &Arc<App>, manual: bool) {
     };
     let m = match update::verify_manifest(&body, &sig, update::PUBKEY, gdm_core::store::now(), &channel, &seen) {
         Ok(m) => m,
-        Err(update::Reject::NotNewer) => return set_update(|u| u.state = update::State::Latest),
+        Err(update::Reject::NotNewer) => return set_update(|u| u.state = update::not_newer_state(&seen)),
         Err(e) => return set_update(|u| (u.state, u.error) = (update::State::Idle, Some(format!("refused: {e:?}")))),
     };
     set_update(|u| {
