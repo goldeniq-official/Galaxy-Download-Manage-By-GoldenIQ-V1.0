@@ -150,7 +150,13 @@ pub fn run(h: &Hook, file: &Path) -> Result<(), String> {
     validate(h)?;
     let args = argv(h, file)?;
     // Rust >= 1.77.2 escapes .bat/.cmd arguments or refuses them (CVE-2024-24576); our check comes first
-    Command::new(&h.program).args(args).spawn().map(|_| ()).map_err(|e| e.to_string())
+    let mut c = Command::new(&h.program);
+    c.args(args);
+    // console programs (MpCmdRun, .bat) opened a terminal window on every finished file (installed build,
+    // 2026-12-15); GUI programs are not affected by the flag
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+    c.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
