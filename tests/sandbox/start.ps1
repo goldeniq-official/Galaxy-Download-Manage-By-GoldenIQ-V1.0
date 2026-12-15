@@ -3,8 +3,8 @@
 # the commit), writes gdm-qa.wsb and opens the Sandbox; tests/sandbox/qa.mjs runs inside; results land in
 # <stage>\out (report.md, results.txt, shots\). Keep the Sandbox window visible (not minimized) while it runs:
 # screenshots of a hidden session come out blank and the report marks them.
-# usage: powershell -File tests/sandbox/start.ps1 -Setup <GDM-Setup.exe> -Nsis <NSIS setup.exe> [-Old <older NSIS setup.exe>] [-Upd <NSIS setup.exe numbered below the public release>] [-Stage D:\gdm-sbx]
-param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Nsis, [string]$Old, [string]$Upd, [string]$Stage = "D:\gdm-sbx")
+# usage: powershell -File tests/sandbox/start.ps1 -Setup <GDM-Setup.exe> -Nsis <NSIS setup.exe> [-Old <older NSIS setup.exe>] [-Upd <NSIS setup.exe numbered below the public release>] [-Browser <installed chrome.exe or msedge.exe, instead of Playwright's Chromium>] [-Stage D:\gdm-sbx]
+param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Nsis, [string]$Old, [string]$Upd, [string]$Browser, [string]$Stage = "D:\gdm-sbx")
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 $in = Join-Path $Stage "in"; $out = Join-Path $Stage ("out-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
@@ -36,6 +36,7 @@ $(& $map $in "C:\sbx\in" "true")
 $(& $map $out "C:\sbx\out" "false")
 $(& $map $node "C:\sbx\node" "true")
 $(& $map $pw "C:\sbx\pw" "true")
+$(if ($Browser) { & $map (Split-Path (Resolve-Path $Browser).Path) "C:\sbx\browser" "true" })
   </MappedFolders>
   <LogonCommand><Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\sbx\in\qa\run.ps1</Command></LogonCommand>
 </Configuration>

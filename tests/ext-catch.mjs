@@ -49,6 +49,7 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
     i18n: { getMessage: (k) => k },
     downloads: {
       onCreated: ev(),
+      onDeterminingFilename: ev(),
       search: async ({ id }) => [{ ...items[id], id, ...(st[id] ?? { state: "in_progress" }) }],
       pause: (id) => (log.push(`pause:${id}`), pauseFails ? Promise.reject(new Error("done")) : ok()),
       resume: (id) => (log.push(`resume:${id}`), (st[id] = resumeFails ? { state: "interrupted", canResume: false } : resumeStuck ? { state: "in_progress", paused: true } : { state: "in_progress" }), ok()),
@@ -62,7 +63,9 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
   const click = (url, key = null) => chrome.runtime.onMessage.fns[0]({ t: "click", url, key }, { id: "me" });
   const net = (url, method) => chrome.webRequest.onBeforeRequest.fns[0]({ tabId: 1, url, method });
   const create = (it) => chrome.downloads.onCreated.fns[0]((items[it.id] = it));
-  return { ctx, log, session, click, net, create, chrome };
+  // Chromium's question "what name?": the download cannot finish before the answer
+  const name = (it) => chrome.downloads.onDeterminingFilename.fns[0](it, () => log.push(`named:${it.id}`));
+  return { ctx, log, session, click, net, create, name, items, chrome };
 }
 const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filename: "a.zip", referrer: "", mime: "application/zip", fileSize: 0, totalBytes: 0, state: "in_progress", incognito: false, ...o });
 
@@ -204,6 +207,35 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   const w = world({ session: { holding: [7] } });
   await tick();
   check(w.log.includes("resume:7") && JSON.stringify(w.session.holding) === "[]", "a worker that died holding a download resumes it on start");
+}
+
+{
+  // a small file on a fast line must not finish before GDM decides (Edge, worker asleep: 15 of 15 were lost)
+  let reply;
+  const w = world({ answer: (m) => (m.t === "handoff" ? new Promise((r) => (reply = r)) : { ok: true }) });
+  const done = w.create(dl({ filename: "" }));
+  const held = w.name(dl({ filename: "a.zip" }));
+  await tick();
+  check(held === true && reply && !w.log.includes("named:1"), `the name is held while GDM decides, and GDM gets it (${w.log.join(" ")})`);
+  reply({ ok: true });
+  await done;
+  check(w.log.indexOf("cancel:1") > 0 && w.log.indexOf("cancel:1") < w.log.indexOf("named:1"), `GDM has it: cancelled before the name is let go (${w.log.join(" ")})`);
+}
+{
+  const w = world();
+  w.click("https://h.test/f/a.zip", "alt");
+  const done = w.create(dl({ filename: "" }));
+  w.name(dl({}));
+  await done;
+  await tick();
+  check(w.log.includes("named:1") && w.name(dl({})) === undefined, "left to the browser: the name is answered at once, and never held again");
+}
+{
+  const w = world({ session: { holding: [7, 8] } });
+  w.items[7] = dl({ id: 7, filename: "" });
+  w.items[8] = dl({ id: 8, url: "https://h.test/f/b.zip" });
+  await tick(60);
+  check(w.log.filter((x) => x.startsWith("download:")).join() === "download:https://h.test/f/a.zip" && w.log.includes("cancel:7") && !w.log.includes("cancel:8"), `a worker that died holding a name: that download starts again, a named one just goes on (${w.log.join(" ")})`);
 }
 
 // E3: a page loading (video/selection button) or the browser starting asks quietly: the bridge does not start a

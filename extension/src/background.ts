@@ -203,10 +203,32 @@ async function cookieFor(url: string, storeId?: string): Promise<string | undefi
   }
 }
 
+// Chromium asks for the file name before a download may finish, and waits for the answer. Holding that answer until
+// GDM has decided means no file, however small or fast, finishes in the browser first. Pausing alone loses that
+// race: Edge kept a 3 MB file whose click had to wake the worker (Sandbox QA 2026-12-15). Firefox has no such event.
+const naming = new Map<number, { item: chrome.downloads.DownloadItem; go: () => void }>();
+const settled = new Set<number>();
+chrome.downloads.onDeterminingFilename?.addListener((item, suggest) => {
+  if (settled.has(item.id)) return; // decided already: the browser names it
+  naming.set(item.id, { item, go: () => suggest() });
+  return true; // suggest() comes later
+});
+function settle(id: number) {
+  settled.add(id);
+  try {
+    naming.get(id)?.go();
+  } catch {
+    /* the download was cancelled meanwhile */
+  }
+  naming.delete(id);
+}
+
 /** Chromium fills `filename` a moment after onCreated; the final URL of a CDN redirect often has no extension,
  * so the real name (Content-Disposition / save name) is needed to apply the type rule (found in the G6 Edge test) */
 async function withName(item: chrome.downloads.DownloadItem): Promise<chrome.downloads.DownloadItem> {
   for (let i = 0; i < 20 && !item.filename && item.state === "in_progress"; i++) {
+    const asked = naming.get(item.id)?.item;
+    if (asked?.filename) return asked; // while it waits for our answer, search() has no name yet
     await new Promise((r) => setTimeout(r, 100));
     item = (await chrome.downloads.search({ id: item.id }))[0] ?? item;
   }
@@ -229,7 +251,10 @@ const loaded = session
     for (const id of Array.isArray(s.handled) ? (s.handled as number[]) : []) handled.add(id);
     went = Array.isArray(s.went) ? (s.went as Went[]) : [];
     notice = !!s.notice;
-    for (const id of Array.isArray(s.holding) ? (s.holding as number[]) : []) await chrome.downloads.resume(id).catch(() => {});
+    for (const id of Array.isArray(s.holding) ? (s.holding as number[]) : []) {
+      await chrome.downloads.resume(id).catch(() => {});
+      void orphan(id);
+    }
     await session.set({ holding: [] });
   })
   .catch(() => {});
@@ -251,6 +276,16 @@ async function unpause(item: chrome.downloads.DownloadItem): Promise<string> {
   }
   // never left paused or interrupted in the browser: start it again (GET only) or tell the user
   if (methodOf(item) !== "GET") return "lost-resume";
+  return startAgain(item);
+}
+/** the worker that held this download's name (see `naming`) died: nobody will answer for it, so it would wait for
+ * ever. Only a GET is ever held. */
+async function orphan(id: number) {
+  await new Promise((r) => setTimeout(r, 1000)); // a download that is not waiting has its name by then
+  const [now] = await chrome.downloads.search({ id }).catch(() => [] as chrome.downloads.DownloadItem[]);
+  if (now?.state === "in_progress" && !now.filename) await startAgain(now);
+}
+async function startAgain(item: chrome.downloads.DownloadItem): Promise<string> {
   await chrome.downloads.cancel(item.id).catch(() => {});
   const url = item.finalUrl || item.url;
   restarting.add(url);
@@ -277,7 +312,8 @@ async function leave(item: chrome.downloads.DownloadItem, why: string, paused: b
 
 const HOLD = 20_000; // the file is safe while paused, so GDM gets longer than the old 3 s to answer
 
-chrome.downloads.onCreated.addListener(async (created) => {
+chrome.downloads.onCreated.addListener((created) => caught(created).finally(() => settle(created.id)));
+async function caught(created: chrome.downloads.DownloadItem) {
   await loaded;
   if (restarting.delete(created.url)) handled.add(created.id); // our own restart after a failed resume
   if (handled.has(created.id)) return void save();
@@ -330,7 +366,7 @@ chrome.downloads.onCreated.addListener(async (created) => {
     return;
   }
   await chrome.downloads.erase({ id: item.id }).catch(() => {}); // history cleanup only
-});
+}
 
 // ---- context menu (P1 #15) ----
 function menus() {

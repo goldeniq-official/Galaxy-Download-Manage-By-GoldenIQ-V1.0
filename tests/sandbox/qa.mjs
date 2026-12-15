@@ -17,7 +17,9 @@ const IN = "C:\\sbx\\in";
 const OUT = "C:\\sbx\\out";
 const SHOTS = path.join(OUT, "shots");
 const WIN = path.join(HERE, "win.ps1");
-const CHROME = process.env.GDM_QA_CHROME; // Playwright's Chromium: branded Chrome/Edge 137+ ignore --load-extension
+const CHROME = process.env.GDM_QA_CHROME; // Playwright's Chromium, or an installed Chrome/Edge (start.ps1 -Browser)
+const BP = path.basename(CHROME ?? "chrome.exe", ".exe"); // its process name: chrome or msedge
+const BRANDED = process.env.GDM_QA_BRANDED === "1";
 const EXT = path.join(IN, "ext");
 const DEV_ID = "khgpllebdmknoollimkfkggepiembabi";
 const P_GDM = 9339, P_SETUP = 9341, P_BR = 9222;
@@ -135,15 +137,15 @@ async function cdpClick(c, sel) {
 // (a frameless WebView2 window: the client area; Chromium: below its toolbar, equal side borders)
 async function osClick(c, sel, proc) {
   // a user clicks the browser forward first (GDM's dialog/window stays over it after a capture)
-  if (proc === "chrome") win("front", "chrome");
-  const b = await until(() => box(c, sel), proc === "chrome" ? 60000 : 5000);
+  if (proc === BP) win("front", BP);
+  const b = await until(() => box(c, sel), proc === BP ? 60000 : 5000);
   if (!b) throw new Error(`no ${sel}`);
   if (!b.on) throw new Error(`${sel} is not visible/enabled inside the window (${JSON.stringify(b)})`);
   const w = win("win", proc).split(" ").map(Number);
   if (w.length < 6) throw new Error(`no window for ${proc}`);
   const [wx, wy, ww, wh, cx, cy] = w;
   let ox = cx, oy = cy;
-  if (proc === "chrome") {
+  if (proc === BP) {
     const side = (ww - b.iw * b.dpr) / 2;
     ox = wx + side;
     oy = wy + wh - b.ih * b.dpr - side;
@@ -393,7 +395,20 @@ async function startBrowser() {
   fs.mkdirSync(path.join(prof, "Default"), { recursive: true });
   fs.mkdirSync(BRDL, { recursive: true });
   fs.writeFileSync(path.join(prof, "Default", "Preferences"), JSON.stringify({ download: { default_directory: BRDL, prompt_for_download: false }, profile: { content_settings: { exceptions: { automatic_downloads: { "http://127.0.0.1:8765,*": { setting: 1 } } } } } }));
-  chrome = spawn(CHROME, [`--user-data-dir=${prof}`, `--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, `--remote-debugging-port=${P_BR}`, "--no-first-run", "--no-default-browser-check", "--start-maximized", "http://127.0.0.1:8765/"], { stdio: "ignore" });
+  // branded Chrome/Edge 137+ ignore --load-extension: DevTools does what "Load unpacked" does, over its pipe only
+  const how = BRANDED ? ["--remote-debugging-pipe", "--enable-unsafe-extension-debugging"] : [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`];
+  chrome = spawn(CHROME, [`--user-data-dir=${prof}`, ...how, `--remote-debugging-port=${P_BR}`, "--no-first-run", "--no-default-browser-check", "--start-maximized", "http://127.0.0.1:8765/"], { stdio: BRANDED ? ["ignore", "ignore", "ignore", "pipe", "pipe"] : "ignore" });
+  if (BRANDED) {
+    const [to, from] = [chrome.stdio[3], chrome.stdio[4]];
+    for (const p of [to, from]) p.on("error", () => {}); // the browser is killed at the end of a step
+    const reply = new Promise((ok) => {
+      let buf = "";
+      from.on("data", (d) => (buf += d).includes("\0") && ok(buf.slice(0, buf.indexOf("\0"))));
+    });
+    to.write(JSON.stringify({ id: 1, method: "Extensions.loadUnpacked", params: { path: EXT } }) + "\0");
+    const r = await Promise.race([reply, sleep(30000).then(() => "no reply in 30 s")]);
+    if (!r.includes(DEV_ID)) rec("FAIL", "BR", "the browser loads the unpacked extension", r);
+  }
   br = await attach(P_BR, (t) => t.type === "page" && t.url.startsWith("http://127.0.0.1:8765"), 30000);
   await until(() => br.eval("document.readyState === 'complete'"), 15000);
   return br;
@@ -405,7 +420,7 @@ async function stopBrowser() {
   } catch {
     /* gone */
   }
-  pwsh("Get-Process chrome -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1");
+  pwsh(`Get-Process ${BP} -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1`);
 }
 const browserSaved = () => fs.readdirSync(BRDL).filter((f) => !f.endsWith(".crdownload") && !f.endsWith(".tmp"));
 const extWorker = async () => (await list(P_BR))?.find((t) => t.type === "service_worker" && t.url.includes(DEV_ID));
@@ -414,7 +429,7 @@ const extWorker = async () => (await list(P_BR))?.find((t) => t.type === "servic
 // `m`: the file name (or a RegExp on it) the window must show. Cold = GDM was not running (bridge starts it).
 async function capture(id, linkSel, m, { cold = false } = {}) {
   await clearDl();
-  await osClick(br, linkSel, "chrome");
+  await osClick(br, linkSel, BP);
   const t0 = Date.now();
   // a small fast file can already be in C when the harness first looks; any view of this file counts
   const anyView = async () => (await dlPages()).find((p) => hit(p, m));
@@ -422,7 +437,7 @@ async function capture(id, linkSel, m, { cold = false } = {}) {
   // a click swallowed by a browser bubble (first run after a restart): click again; GDM keeps one job per link
   if (!a && !cold) {
     rec("NOTE", id, "no window after 6 s: clicked again", win("fg"));
-    await osClick(br, linkSel, "chrome");
+    await osClick(br, linkSel, BP);
     a = await until(anyView, 20000, 100);
   }
   const secs = ((Date.now() - t0) / 1000).toFixed(1);
@@ -574,7 +589,7 @@ await step("C", async () => {
 
 // ---- D: browser -> GDM, like a user (v2: a small window per download; the main window stays in the tray) ----
 await step("D0", async () => {
-  if (!check("D0", !!CHROME && fs.existsSync(CHROME), "test browser present (Chromium)", CHROME)) return;
+  if (!check("D0", !!CHROME && fs.existsSync(CHROME), "test browser present", CHROME)) return;
   // GDM runs in the tray (Start with Windows); C4 left the main window open: the user closes it first
   await gdmReady();
   if (mainShown()) await osClick(gdm, ".tbar .close, button.close[aria-label]", "gdm").catch(() => cdpClick(gdm, "button.close"));
@@ -650,7 +665,7 @@ await step("D6", async () => {
 await step("D7", async () => {
   // three downloads at once = three captures = three small windows (all four slots are free after clearDl)
   await clearDl();
-  await osClick(br, "#many", "chrome");
+  await osClick(br, "#many", BP);
   const ps = await until(async () => {
     const a = (await dlPages()).filter((p) => p.v === "a" && /gdm-qa-m\d/.test(p.name));
     return a.length === 3 ? a : null;
@@ -668,7 +683,7 @@ await step("D7", async () => {
 });
 await step("D8", async () => {
   await clearDl();
-  await osClick(br, "#gdm_qa_small_zip", "chrome");
+  await osClick(br, "#gdm_qa_small_zip", BP);
   const saved = await until(() => browserSaved().includes("gdm-qa-small.zip"), 15000);
   const mine = (await dlPages()).filter((p) => p.name === "gdm-qa-small.zip");
   check("D8", !!saved && !mine.length, "a file under the 1 MB catch size stays with the browser (no small window)", browserSaved().join(","));
@@ -689,14 +704,19 @@ await step("D10", async () => {
   verify("D10", await captureAndStart("D10", "#gdm_qa_f_zip", "gdm-qa-f.zip"), "gdm-qa-f.zip");
 });
 await step("D17", async () => {
-  // a 3 MB file at full loopback speed: the browser must not finish it before GDM takes it (the old race)
+  // a 3 MB file at full loopback speed, with the extension's worker asleep (any click after ~30 s idle): the
+  // browser must not finish it before GDM takes it. Edge kept 15 of 15 such files until 2026-12-15
+  const w = await extWorker();
+  if (w) await fetch(`http://127.0.0.1:${P_BR}/json/close/${w.id}`).catch(() => {});
+  await sleep(1500);
+  rec("NOTE", "D17", "worker before the click", (await extWorker()) ? "up" : "asleep");
   verify("D17", await captureAndStart("D17", "#gdm_qa_fast_zip", "gdm-qa-fast.zip"), "gdm-qa-fast.zip");
 });
 await step("D18", async () => {
   // the same link clicked twice before it finished: one job, one window, the browser keeps neither
   const a = await capture("D18", "#gdm_qa_dup_zip", "gdm-qa-dup.zip");
   if (!a) return;
-  await osClick(br, "#gdm_qa_dup_zip", "chrome");
+  await osClick(br, "#gdm_qa_dup_zip", BP);
   await sleep(5000);
   await gdmReady();
   const js = (await jobs()).filter((j) => j.url.endsWith("/gdm-qa-dup.zip"));
@@ -727,7 +747,7 @@ await step("D11", async () => {
   offGdm();
   fs.renameSync(path.join(INST, "gdm.exe"), path.join(INST, "gdm.exe.qa-off"));
   try {
-    await osClick(br, "#gdm_qa_g_zip", "chrome");
+    await osClick(br, "#gdm_qa_g_zip", BP);
     const saved = await until(() => browserSaved().includes("gdm-qa-g.zip"), 45000, 700);
     check("D11", !!saved, "GDM unavailable -> the browser saves the file itself (nothing lost)", browserSaved().join(","));
     if (saved) check("D11", sha(path.join(BRDL, "gdm-qa-g.zip")) === want("gdm-qa-g.zip"), "and that copy is exact");
@@ -895,7 +915,7 @@ await step("P", async () => {
   const ps = await until(async () => (await jobs()).find((x) => x.id === id && x.state === "paused"), 8000);
   check("P2", !!ps, "job_pause pauses it", ps?.state);
   check("P2", /has-progress/.test(await err(inv("job_move", { id }))), "job_move refuses a job with downloaded parts");
-  win("front", "chrome");
+  win("front", BP);
   await inv("show_main_job", { id });
   check("P2", !!(await until(() => mainShown(), 8000)), "show_main_job brings the main window up", win("list", "gdm"));
 
@@ -1127,7 +1147,7 @@ const NOT = [
   ["Windows 10", "Sandbox runs the host's Windows 11 build only: needs a Windows 10 VM before release"],
   ["Windows on ARM64", "needs an ARM64 device (the ARM64 build is cross-compiled only)"],
   ["Standard (non-admin) user", "Sandbox runs as an administrator: needs a standard-user account on a VM"],
-  ["Branded Chrome / Edge from the stores, Firefox", "store items not published yet; this run used Chromium with the unpacked extension"],
+  ["The extension installed from a store; Firefox", `store items not published yet; this run used ${BRANDED ? `the installed ${BP}` : "Chromium"} with the unpacked extension`],
   ["Display scaling 125-200 %, small and 4K screens", "Sandbox keeps one scale; the window-fit logic has a unit test"],
   ["Reboot / power loss during a download", "Sandbox resets on reboot (the app-kill test D13 covers the app side)"],
   ["SmartScreen / antivirus reputation of the signed installer", "needs the SignPath-signed release build"],
