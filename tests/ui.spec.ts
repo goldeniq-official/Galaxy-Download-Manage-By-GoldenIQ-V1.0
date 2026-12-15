@@ -562,6 +562,8 @@ test("G7 P1 #19/#26: remember a folder for the category; change the address of a
   expect(await calls(page, "category_pick_dir")).toEqual([{ id: expect.any(String), clear: false }]);
   await page.locator(".modal .btn-g", { hasText: "Cancel" }).click();
   await moreItem(page, 10, "Change address");
+  // the menu item's "…" (a dialog follows) is not part of the dialog's own title
+  await expect(page.locator(".modal h2")).toHaveText("Change address");
   await page.locator(".modal input").fill("https://dl.example.org/new/report-q3.pdf");
   await page.locator(".modal .btn-p").click();
   await expect(page.locator(".modal")).toHaveCount(0);

@@ -354,8 +354,8 @@ function UrlDialog({ id }: { id: string }) {
     }
   };
   return (
-    <Modal label={t("prop.url")} onClose={close}>
-      <h2>{t("prop.url")}</h2>
+    <Modal label={t("prop.url").replace("…", "")} onClose={close}>
+      <h2>{t("prop.url").replace("…", "")}</h2>
       {job && (
         <p className="meta clip1" data-tip-overflow data-tip={job.name}>
           {job.name}
