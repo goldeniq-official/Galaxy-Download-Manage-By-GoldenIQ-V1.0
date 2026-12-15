@@ -1,0 +1,68 @@
+# Galaxy Download Manager: កំណែថ្មី / New version
+
+**ខ្មែរ** · [English](#english)
+
+ការទាញយក និងការកំណត់ពីកំណែ 1.0.0 នៅដដែល។ បើអ្នកដំឡើង extension ដោយដៃ (Load unpacked) សូមចុច Reload ក្នុងទំព័រ extension របស់ browser ក្រោយ update។
+
+## អ្វីថ្មី
+
+- **ផ្ទាំងទាញយកតូច:** ចុច link ក្នុង browser ហើយមានតែផ្ទាំងតូចមួយបើក មិនមែនកម្មវិធីទាំងមូលទេ។ វាសួរមុនដូច IDM៖ ជ្រើសឈ្មោះ និង folder រួចចុច "ទាញយក"។ ពេលរួច អ្នកអាចអូសឯកសារពីផ្ទាំងនោះទៅ Explorer ឬកម្មវិធីផ្សេង។
+- **Smart Folders:** GDM ស្គាល់ប្រភេទឯកសារជាង 2,000 ហើយដាក់ឯកសារចូល folder ត្រឹមត្រូវដោយខ្លួនឯង។ អ្នកកែ ឬបង្កើត folder ថ្មីបាន។
+- **Extension:** ចាប់គ្រប់ប្រភេទឯកសារ, ប៊ូតុងលើវីដេអូ និងសំឡេង, ទាញ link ដែលបានជ្រើសទាំងអស់ម្ដង។
+- **វីដេអូ:** ផ្អាក បន្ត និងទាញច្រើនផ្នែកស្របគ្នាបាន។
+- **បញ្ជី:** រត់រលូនទោះមានការទាញយករាប់លាន, ជ្រើសជួរឈរ, អូសឯកសារចូល queue។
+- **ថ្មីទៀត:** មើលមាតិកាឯកសារ .zip មុនទាញ, "បើកជាមួយ…", គោលដៅទម្លាក់ link លើអេក្រង់, ប៉ារ៉ាម៉ែត្រសម្រាប់កម្មវិធីកម្ចាត់មេរោគ។
+- **ការកំណត់** ពី 12 ទំព័រមកនៅ 5។
+
+## បានជួសជុល
+
+- Edge លែងទាញឯកសារតូចៗខ្លួនឯងមុន GDM ពេល browser ទំនេរមួយរយៈ។
+- ផ្ទាំង terminal ខ្មៅលែងលោតឡើងពេលចុច ឬពេលពិនិត្យមេរោគ។
+- ផ្អាក បន្ត និងចាប់ផ្ដើមឡើងវិញ ធ្វើការត្រឹមត្រូវ ទោះ server ប្ដូរឯកសារ ឬឆ្លើយតែមួយផ្នែក។
+- ឯកសារទទេ (0 byte), drive ដែល map និងឈ្មោះខ្មែរវែងៗ លែងបរាជ័យ។
+- GDM មិនដែលទាញដោយរំលង proxy ដោយស្ងាត់ទេ។
+- ការព្រមានពេល folder មិនមែន NTFS បង្ហាញឡើងវិញ។
+- "ពិនិត្យឥឡូវ" ប្រាប់ច្បាស់ពេលអ្នកមានកំណែចុងក្រោយ។
+
+## ដែនកំណត់ដែលដឹងរួច
+
+1. **គ្មានហត្ថលេខា Authenticode** ដូច្នេះ SmartScreen អាចព្រមាន។ ផ្ទៀងផ្ទាត់ដោយ `SHA256SUMS.txt` និង `gh attestation verify`។
+2. **GDM មិនអះអាងថាលឿនស្មើ IDM ទេ។** ការវាស់ធៀប IDM មិនទាន់ធ្វើឡើងវិញក្រោយកំណែ 1.0.0។
+3. Extension មិនទាន់នៅក្នុង Chrome Web Store, Edge Add-ons ឬ Firefox Add-ons ទេ។
+4. បានសាកលើម៉ាស៊ីនពិតតែ Windows 11 x64។ Windows 10, ARM64, macOS និង Linux ជា preview។ macOS មិនទាន់ notarize (បើកម្ដង រួច System Settings › Privacy & Security › Open Anyway)។
+5. ការបើកកុំព្យូទ័រពីដេកតាមម៉ោង queue និងការដាច់ភ្លើង មិនទាន់សាកលើម៉ាស៊ីនពិត។
+6. Update ដំឡើងជំនួសកំណែចាស់ ហើយមិនត្រឡប់ទៅកំណែមុនដោយស្វ័យប្រវត្តិទេ។
+
+<a id="english"></a>
+## English
+
+Your downloads and settings from 1.0.0 are kept. If you loaded the extension by hand (Load unpacked), press Reload on the browser's extensions page after the update.
+
+### New
+
+- **A small download window:** clicking a link in the browser opens one small window, not the whole app. It asks first, like IDM: choose the name and folder, then press Download. When the file is done you can drag it from that window to Explorer or another app.
+- **Smart Folders:** GDM knows more than 2,000 file types and puts each file in the right folder by itself. You can edit the folders or add your own.
+- **Extension:** catches every file type, shows a button on video and audio, and downloads all the links in a selection at once.
+- **Video:** downloads can be paused and resumed, and fetch several parts in parallel.
+- **List:** stays smooth with millions of downloads; choose the columns; drag files into a queue.
+- **Also new:** look inside a .zip before downloading it, "Open with…", an on-screen drop target for links, and your own parameters for the virus scanner.
+- **Settings** went from 12 pages to 5.
+
+### Fixed
+
+- Edge no longer finishes small files by itself before GDM can take them after the browser has been idle.
+- Black terminal windows no longer flash on clicks or virus scans.
+- Pause, resume and start over work correctly even when the server changes the file or answers with only a part of it.
+- Empty (0-byte) files, mapped drives and long Khmer names no longer fail.
+- GDM never silently downloads around your proxy.
+- The warning for a folder that is not on NTFS shows again.
+- "Check now" says so when you have the latest version.
+
+### Known limitations
+
+1. **No Authenticode signature**, so SmartScreen may warn. Check `SHA256SUMS.txt` and `gh attestation verify`.
+2. **GDM does not claim to match IDM's speed.** The comparison has not been measured again since 1.0.0.
+3. The extension is not yet in the Chrome Web Store, Edge Add-ons or Firefox Add-ons.
+4. Only Windows 11 x64 has been tested on real machines. Windows 10, ARM64, macOS and Linux are previews. macOS is not notarized (open it once, then System Settings › Privacy & Security › Open Anyway).
+5. Waking the computer for a queue's schedule, and power loss, have not been tested on real machines.
+6. Updates install in place, with no automatic return to the previous version.
