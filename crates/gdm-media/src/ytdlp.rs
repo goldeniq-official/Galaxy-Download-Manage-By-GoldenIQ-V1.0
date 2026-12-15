@@ -27,7 +27,8 @@ pub const FORBIDDEN: &[&str] = &[
 
 /// `-J` output larger than this is refused before parsing.
 pub const MAX_JSON: usize = 16 * 1024 * 1024;
-/// Formats kept from one `-J` result (M-03); extra ones set `Info::truncated`.
+/// Formats kept from one `-J` result (M-03): this many audio-only ones and this many others. yt-dlp lists the best
+/// last, so the last ones stay; left-out ones set `Info::truncated`.
 pub const MAX_FORMATS: usize = 64;
 /// Entries in the quality popup, audio-only choice not counted.
 pub const MAX_CHOICES: usize = 12;
@@ -155,6 +156,8 @@ pub struct Format {
     pub acodec: Option<String>,
     pub height: Option<u32>,
     pub tbr: Option<f64>,
+    /// yt-dlp's `language_preference`: 10 = the original sound, below 0 = dubbed or described; unset = -1
+    pub lang: f64,
     /// `filesize`, else `filesize_approx`.
     pub filesize: Option<u64>,
     /// Only `has_drm: true`; yt-dlp's `"maybe"` (some HLS) counts as false, the HLS parser refuses DRM keys itself (M-04).
@@ -227,6 +230,7 @@ fn format(v: &Value) -> Option<Format> {
         acodec: s(v, "acodec"),
         height: v.get("height").and_then(Value::as_u64).and_then(|h| u32::try_from(h).ok()),
         tbr: v.get("tbr").and_then(Value::as_f64),
+        lang: v.get("language_preference").and_then(Value::as_f64).unwrap_or(-1.0),
         filesize: size("filesize").or_else(|| size("filesize_approx")),
         has_drm: v.get("has_drm") == Some(&Value::Bool(true)),
         http_headers: headers,
@@ -261,13 +265,17 @@ pub fn parse_info(json: &str) -> Result<Info, String> {
         is_live: v.get("is_live") == Some(&Value::Bool(true)),
         ..Info::default()
     };
-    for f in list.into_iter().filter_map(format) {
-        if info.formats.len() == MAX_FORMATS {
+    let mut left = [MAX_FORMATS; 2];
+    for f in list.into_iter().rev().filter_map(format) {
+        let n = &mut left[usize::from(is_none(&f.vcodec))];
+        if *n == 0 {
             info.truncated = true;
-            break;
+            continue;
         }
+        *n -= 1;
         info.formats.push(f);
     }
+    info.formats.reverse();
     let saw_drm = v.get("_has_drm") == Some(&Value::Bool(true)) || info.formats.iter().any(|f| f.has_drm);
     info.drm = saw_drm && info.formats.iter().all(|f| f.has_drm);
     Ok(info)
@@ -302,8 +310,10 @@ fn family(f: &Format) -> u8 {
 const AAC: &[&str] = &["mp4a", "aac"];
 const OPUS: &[&str] = &["opus", "vorbis"];
 
+/// the original language first (a dubbed track may have the higher bitrate), then `key`, then the bitrate
 fn best<'a>(it: impl Iterator<Item = &'a Format>, key: impl Fn(&Format) -> u8) -> Option<&'a Format> {
-    it.max_by(|a, b| (key(a), a.tbr.unwrap_or(0.0)).partial_cmp(&(key(b), b.tbr.unwrap_or(0.0))).unwrap_or(std::cmp::Ordering::Equal))
+    let rank = |f: &Format| (f.lang, key(f), f.tbr.unwrap_or(0.0));
+    it.max_by(|a, b| rank(a).partial_cmp(&rank(b)).unwrap_or(std::cmp::Ordering::Equal))
 }
 
 /// Quality list for the popup (M-06). Never offers DRM formats. Offers progressive http(s), HLS (`m3u8`,
@@ -321,6 +331,8 @@ pub fn choices(info: &Info) -> Vec<Choice> {
         .collect();
     let audio: Vec<&Format> = ok.iter().copied().filter(|f| is_none(&f.vcodec) && !is_none(&f.acodec)).collect();
     let best_audio = |p: &[&str]| best(audio.iter().copied().filter(|f| has(&f.acodec, p)), |_| 0);
+    // any sound at all, also of a codec yt-dlp does not name: never a silent video when the page has sound
+    let any_audio = || best(audio.iter().copied(), |_| 0);
     let video: Vec<&Format> = ok.iter().copied().filter(|f| !is_none(&f.vcodec) && f.height.is_some()).collect();
     let mut heights: Vec<u32> = video.iter().filter_map(|f| f.height).collect();
     heights.sort_unstable_by(|a, b| b.cmp(a));
@@ -334,10 +346,10 @@ pub fn choices(info: &Info) -> Vec<Choice> {
         } else if family(v) == 2 {
             match best_audio(AAC) {
                 Some(a) => (Some(a), "mp4".into()),
-                None => (best_audio(OPUS).or_else(|| best_audio(&[""])), "mkv".into()),
+                None => (best_audio(OPUS).or_else(any_audio), "mkv".into()),
             }
         } else {
-            (best_audio(OPUS).or_else(|| best_audio(AAC)).or_else(|| best_audio(&[""])), "mkv".into())
+            (best_audio(OPUS).or_else(|| best_audio(AAC)).or_else(any_audio), "mkv".into())
         };
         let est_size = match a {
             Some(a) => v.filesize.zip(a.filesize).map(|(x, y)| x + y),
@@ -556,12 +568,30 @@ www.site.example	FALSE	/	TRUE	0	pref	x=y
         assert!(!i.drm);
     }
 
+    /// 70 pictures qualities must not push out the sound; a dubbed track with more bits must not win; a track whose
+    /// codec is not named is still sound
+    #[test]
+    fn the_sound_is_never_lost_or_dubbed() {
+        let v: Vec<String> = (0..70)
+            .map(|n| format!(r#"{{"format_id":"v{n}","url":"https://c/v{n}","vcodec":"avc1","acodec":"none","height":{}}}"#, n + 100))
+            .collect();
+        let a = r#"{"format_id":"orig","url":"https://c/o","vcodec":"none","acodec":"mp4a","tbr":100,"language_preference":10},{"format_id":"dub","url":"https://c/d","vcodec":"none","acodec":"mp4a","tbr":190,"language_preference":-1}"#;
+        let c = choices(&parse_info(&format!(r#"{{"formats":[{a},{}]}}"#, v.join(","))).unwrap());
+        assert_eq!((c[0].height, c[0].audio_id.as_deref()), (Some(169), Some("orig")));
+        let c = choices(
+            &parse_info(r#"{"formats":[{"format_id":"a","url":"https://c/a","vcodec":"none"},{"format_id":"v","url":"https://c/v","vcodec":"avc1","acodec":"none","height":720}]}"#)
+                .unwrap(),
+        );
+        assert_eq!(c[0].audio_id.as_deref(), Some("a"));
+    }
+
     #[test]
     fn limits_and_odd_shapes() {
         let fs: Vec<String> =
             (0..70).map(|n| format!(r#"{{"format_id":"{n}","url":"https://c/{n}","vcodec":"avc1","acodec":"none","height":{n}}}"#)).collect();
         let i = parse_info(&format!(r#"{{"formats":[{}]}}"#, fs.join(","))).unwrap();
         assert_eq!((i.formats.len(), i.truncated), (64, true));
+        assert_eq!((i.formats[0].id.as_str(), choices(&i)[0].height), ("6", Some(69)), "the best ones are last, and stay");
         assert_eq!(choices(&i).len(), MAX_CHOICES);
         assert_eq!(parse_info(&" ".repeat(MAX_JSON + 1)), Err("too-large".into()));
         assert_eq!(parse_info("[1]"), Err("bad-json".into()));

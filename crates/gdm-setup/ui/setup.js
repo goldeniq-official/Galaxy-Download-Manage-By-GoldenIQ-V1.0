@@ -156,7 +156,6 @@ window.gdm = (m) => {
     show("welcome");
   } else if (m.t === "unpacked") {
     S.unpacked = m.page; // no store item yet: Setup started the browser and showed the folder; the user pastes the page
-    navigator.clipboard?.writeText(m.page).catch(() => undefined);
     render();
   } else if (m.t === "done") {
     S.busy = false;

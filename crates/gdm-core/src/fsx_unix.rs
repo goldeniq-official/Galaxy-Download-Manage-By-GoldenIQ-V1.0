@@ -417,21 +417,29 @@ pub fn recycle(path: &Path) -> Result<(), FsError> {
             return Err(FsError::Exists);
         }
     };
-    if let Some(info) = info {
-        std::fs::create_dir_all(&info).map_err(io)?;
-        let idir = Dir::open(&info)?;
+    let record = format!("{leaf}.trashinfo");
+    if let Some(info) = &info {
+        std::fs::create_dir_all(info).map_err(io)?;
+        let idir = Dir::open(info)?;
         let enc: String = path
             .to_string_lossy()
             .bytes()
             .map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
             .collect();
         let date = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S");
-        let f = idir.create_new(&format!("{leaf}.trashinfo"))?;
+        let f = idir.create_new(&record)?;
         use std::io::Write;
         (&f).write_all(format!("[Trash Info]\nPath={enc}\nDeletionDate={date}\n").as_bytes()).map_err(io)?;
     }
-    let src = Dir::open(path.parent().ok_or_else(|| io("no parent"))?)?;
-    rfs::renameat_with(&src.fd, name.as_str(), &tdir.fd, leaf.as_str(), RenameFlags::NOREPLACE).map_err(|e| err(e, &name))
+    let moved = path
+        .parent()
+        .ok_or_else(|| io("no parent"))
+        .and_then(Dir::open)
+        .and_then(|src| rfs::renameat_with(&src.fd, name.as_str(), &tdir.fd, leaf.as_str(), RenameFlags::NOREPLACE).map_err(|e| err(e, &name)));
+    if let (Err(_), Some(info)) = (&moved, &info) {
+        let _ = std::fs::remove_file(info.join(&record)); // the file stayed (another volume): no record of a move
+    }
+    moved
 }
 
 #[cfg(test)]

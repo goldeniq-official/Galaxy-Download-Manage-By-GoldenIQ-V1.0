@@ -22,8 +22,10 @@ pub struct SiteLogin {
     pub user: String,
 }
 
+/// a debug build (tests, `pnpm tauri dev`) has names of its own: its first login is "l-1" as well, and saving or
+/// deleting it changed the installed GDM's
 fn target(id: &str) -> String {
-    format!("GDM/site/{id}")
+    format!("GDM{}/site/{id}", if cfg!(debug_assertions) { "-dev" } else { "" })
 }
 
 pub fn valid_id(id: &str) -> bool {

@@ -107,3 +107,82 @@ async fn c04_cli_list_fits_one_pipe_message_on_a_long_history() {
     drop(a);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// the updater stops the downloads; the GDM that starts next (or this one, if the installer fails) goes on with them
+#[tokio::test(flavor = "multi_thread")]
+async fn c05_downloads_stopped_for_an_update_go_on_by_themselves() {
+    let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+    let d = std::env::temp_dir().join(format!("gdm-ct5-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let a = App::open(&d.join("data")).unwrap();
+    lock(&a.settings).download_dir = d.join("dl").display().to_string();
+    let add = |n: &str| a.add_and_start(&fx.url("/file?size=67108864&seed=5&trate=2000000"), Some(n.into()), None, vec![], true, true).unwrap();
+    let (run, hand) =
+        (add("run.bin"), a.engine.add(gdm_core::NewJob { url: fx.url("/file?size=1000&seed=9"), dir: d.join("dl"), ..Default::default() }).unwrap());
+    lock(&a.engine.store).set_state(&hand, "paused", Some("User")).unwrap();
+    running(&a, &run).await;
+    assert!(a.busy());
+    a.pause_for_update().await;
+    assert!(!a.busy());
+    a.resume_interrupted();
+    assert!(a.is_running(&run), "the update must not leave it paused");
+    assert!(!a.is_running(&hand), "what the user paused stays paused");
+    a.pause_all(false).await;
+    // a queue between two retries has nothing running, yet an update would end it
+    lock(&a.qstate).entry("main".into()).or_default().active = true;
+    assert!(a.busy());
+    drop(a);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Properties > Move and a rename: a folder that is refused must not cost the user the download, and its queue and
+/// description go with it
+#[tokio::test(flavor = "multi_thread")]
+async fn c06_moving_a_download_never_loses_it() {
+    let d = std::env::temp_dir().join(format!("gdm-ct6-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let a = App::open(&d.join("data")).unwrap();
+    std::fs::create_dir_all(d.join("dl")).unwrap();
+    std::fs::create_dir_all(d.join("two")).unwrap();
+    let id = a.engine.add(gdm_core::NewJob { url: "https://example.com/f.bin".into(), dir: d.join("dl"), ..Default::default() }).unwrap();
+    {
+        let mut s = lock(&a.engine.store);
+        s.set_queue(std::slice::from_ref(&id), Some("main")).unwrap();
+        s.set_description(&id, Some("my notes")).unwrap();
+    }
+    assert!(a.relocate(&id, d.join("not-there"), "f.bin".into()).await.is_err());
+    assert_eq!(a.engine.job(&id).unwrap().name, "f.bin", "the refused folder left the job alone");
+    let n = a.relocate(&id, d.join("two"), "f.bin".into()).await.unwrap();
+    assert!(a.engine.job(&id).is_err(), "one row, not two");
+    let row = |id: &str| lock(&a.engine.store).rows(&[id.to_string()]).unwrap().pop().unwrap();
+    assert_eq!((row(&n).queue.as_deref(), row(&n).description.as_deref()), (Some("main"), Some("my notes")));
+    let n = a.relocate(&n, d.join("two"), "F.bin".into()).await.unwrap();
+    assert_eq!(a.engine.job(&n).unwrap().name, "F.bin", "a change of letter case is not a clash with itself");
+    drop(a);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Undo of a deleted smart folder brings its chosen folder back, but the page can never name a folder of its own
+#[test]
+fn c07_undo_of_a_deleted_smart_folder_keeps_its_folder() {
+    let d = std::env::temp_dir().join(format!("gdm-ct7-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let a = App::open(&d.join("data")).unwrap();
+    let put = |cats: &[gdm_app::app::Category]| {
+        let s = a.merge_settings(serde_json::json!({ "categories": cats })).unwrap();
+        *lock(&a.settings) = s;
+        lock(&a.settings).categories.clone()
+    };
+    lock(&a.settings).categories[1].dir = r"D:\Archives".into();
+    let full = lock(&a.settings).categories.clone();
+    let gone = full[1].id.clone();
+    let left: Vec<_> = full.iter().filter(|c| c.id != gone).cloned().collect();
+    put(&left);
+    assert_eq!(put(&full), full, "Undo");
+    put(&left);
+    let mut evil = full.clone();
+    evil[1].dir = r"C:\Windows".into();
+    assert_eq!(put(&evil)[1].dir, "", "a path only the page knows is dropped");
+    drop(a);
+    let _ = std::fs::remove_dir_all(&d);
+}

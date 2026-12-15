@@ -373,8 +373,9 @@ fn apply_settings(app: &Arc<App>, s: Settings) -> R<Settings> {
     // a debug build never rewrites the installed GDM's wake tasks or Run entry (they point at gdm.exe). Only the
     // tasks that changed: running schtasks.exe for every queue on every save flashed a console per queue on
     // every click (owner, 2026-12-14)
-    if !cfg!(debug_assertions) {
-        os::sync_wake_tasks(&old.queues, &s.queues);
+    os::sync_wake_tasks(&old.queues, &s.queues);
+    if old.proxy.auth == "basic" && s.proxy.auth != "basic" {
+        creds::delete("proxy"); // proxy login "None": the saved password goes too
     }
     if let Some(h) = HANDLE.get() {
         #[cfg(unix)]
@@ -726,6 +727,7 @@ fn proxy_login_set(app: A, host: String, user: String, password: String, windows
     }
     let mut p = lock(&app.settings).proxy.clone();
     if windows {
+        creds::delete("proxy");
         p.auth = "windows".into(); // the logged-on user's Windows sign-in (SSPI), nothing stored
     } else {
         creds::save("proxy", &user, &password)?;
@@ -850,21 +852,10 @@ async fn job_move(app: A<'_>, id: String) -> R<Option<String>> {
         return Err("has-progress".into());
     }
     let Some(dir) = os::pick_folder(&j.dir) else { return Ok(None) };
-    let creds: Vec<(String, String)> =
-        app.engine.creds_of(&id).into_iter().filter(|(k, _)| k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("user-agent")).collect();
-    app.inner().clone().remove(&id, false).await?;
-    let nid = app
-        .engine
-        .add(gdm_core::NewJob {
-            url: j.url,
-            dir,
-            name: Some(j.name),
-            referrer: j.referrer,
-            creds,
-            typed: j.allow_private.is_some(),
-            ..Default::default()
-        })
-        .map_err(|e| e.code())?;
+    if app::same_dir(&dir, &j.dir) {
+        return Ok(None);
+    }
+    let nid = app.inner().relocate(&id, dir, j.name).await?;
     let _ = app.engine.stopped(&nid);
     app.bump();
     Ok(Some(nid))
@@ -1148,7 +1139,7 @@ fn open_link(key: String) -> R<()> {
 }
 
 /// "Install extension" for one browser: Some(extensions page) = no store item yet, GDM started the browser and
-/// showed the bundled extension folder (the UI copies the page and shows the steps); None = it opened the store.
+/// showed the bundled extension folder (with the page copied; the UI shows the steps); None = it opened the store.
 #[tauri::command]
 fn add_extension(browser: String) -> R<Option<&'static str>> {
     let dir = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("extension");
@@ -1297,6 +1288,7 @@ async fn check_update_inner(h: &AppHandle, app: &Arc<App>, manual: bool) {
                 let mut st = lock(&app.settings);
                 if update::vkey(&m.version) > update::vkey(&st.highest_seen) {
                     st.highest_seen = m.version.clone(); // never lowered
+                    st.update_failures = 0; // two failed installs stop that version, not every later one
                 }
             }
             let _ = app.save_settings();
@@ -1312,7 +1304,7 @@ async fn check_update_inner(h: &AppHandle, app: &Arc<App>, manual: bool) {
 async fn install_update(app: &Arc<App>) {
     let Some((up, bytes)) = lock(&STAGED).take() else { return };
     set_update(|u| u.state = update::State::Installing);
-    app.pause_all(false).await;
+    app.pause_for_update().await;
     #[cfg(windows)]
     let res: Result<(), String> = {
         let _ = up; // Tauri verified the minisign signature of `bytes`; GDM runs them itself (U-06)
@@ -1337,6 +1329,7 @@ async fn install_update(app: &Arc<App>) {
             s.update_failures
         };
         let _ = app.save_settings();
+        app.resume_interrupted(); // this GDM goes on, and so do its downloads
         set_update(|u| (u.state, u.error) = (update::State::Failed, Some(format!("{e} ({n})"))));
     }
 }
@@ -1756,6 +1749,10 @@ GDM cannot open its data and will close.
             // a new install starts with Windows (default on): the Run entry is written once, here; later only
             // when the switch changes (apply_settings). A run on a GDM_DATA folder (tests, a second copy) never
             // takes the real install's Run entry
+            // (Windows: also when the entry is gone while the switch says on: an uninstall removed it and kept
+            // the settings. Task Manager's "Disable" keeps the entry, so the user's choice there is never undone.)
+            #[cfg(windows)]
+            let fresh = fresh || !os::autostart_present();
             if fresh && !cfg!(debug_assertions) && std::env::var_os("GDM_DATA").is_none() && lock(&app.settings).autostart {
                 #[cfg(windows)]
                 let r = os::set_autostart(true);
@@ -1769,6 +1766,8 @@ GDM cannot open its data and will close.
                 }
                 let _ = app.save_settings();
             }
+            // the wake tasks too: an uninstall removes them, and a task an older GDM wrote had a 5 minute limit
+            os::sync_wake_tasks(&[], &lock(&app.settings).queues.clone());
             // GDM writes the browsers' native-messaging entries itself on every start (idempotent): macOS / Linux
             // have no per-user installer step, and on Windows a failed NSIS step (it ignores the exit code) was never
             // repaired, so no browser could reach GDM. A debug bridge refuses to register (main.rs). A run on a
@@ -1881,6 +1880,10 @@ GDM cannot open its data and will close.
                     let now = chrono::Utc::now();
                     aq.quota_tick().await;
                     aq.queue_tick(now, last).await;
+                    #[cfg(windows)]
+                    if aq.working() {
+                        os::stay_awake();
+                    }
                     last = now;
                 }
             });
@@ -1902,7 +1905,7 @@ GDM cannot open its data and will close.
                         if mode != "off" && t0.elapsed() > Duration::from_secs(60) && age > 6 * 3600 {
                             check_update(&h2, &a3, false).await;
                         }
-                        idle_since = if a3.running() == 0 { idle_since.or(Some(Instant::now())) } else { None };
+                        idle_since = if !a3.busy() { idle_since.or(Some(Instant::now())) } else { None };
                         let ready = lock(&UPDATE).state == update::State::Ready;
                         let failures = lock(&a3.settings).update_failures;
                         let state = if ready { update::State::Ready } else { update::State::Idle };

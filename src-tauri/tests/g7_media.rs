@@ -8,6 +8,7 @@
 //!     result has 1 video + 1 audio stream.
 //!  3. DASH (IDM parity): a real .mpd made by ffmpeg (SegmentTemplate, separate video and audio); yt-dlp lists the
 //!     fragments, GDM fetches init + segments itself, ffmpeg muxes, ffprobe sees 1 video + 1 audio.
+//!  4. HLS that is not MPEG-TS: fragmented MP4 pictures and bare AAC sound (both common today).
 use gdm_app::app::{lock, App};
 use gdm_app::components::{self, Component, ComponentFile};
 use std::path::{Path, PathBuf};
@@ -153,6 +154,12 @@ async fn f07_real_components_hls_page_and_dash_pair() {
             "d.mpd",
         ],
     );
+    // pictures as fragmented MP4 (CMAF), sound as bare AAC segments
+    let fmp4 = "-f lavfi -i testsrc=d=3:s=320x240:r=25 -an -c:v mpeg4 -f hls -hls_time 1 -hls_list_size 0 -hls_segment_type fmp4 \
+                -hls_fmp4_init_filename finit.mp4 -hls_segment_filename fseg%d.m4s f.m3u8";
+    ffmpeg(&b, &gen, &fmp4.split_whitespace().collect::<Vec<_>>());
+    let aac = "-f lavfi -i sine=d=3 -c:a aac -f segment -segment_time 1 -segment_format adts -segment_list a.m3u8 aseg%d.aac";
+    ffmpeg(&b, &gen, &aac.split_whitespace().collect::<Vec<_>>());
     let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
     for e in std::fs::read_dir(&gen).unwrap().flatten() {
         fx.add_blob(&e.file_name().to_string_lossy(), std::fs::read(e.path()).unwrap());
@@ -278,6 +285,22 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let kind = |k: &str| streams.lines().filter(|l| l.split(',').next().is_some_and(|c| c.trim() == k)).count();
     assert_eq!((kind("video"), kind("audio")), (1, 1), "DASH result {name}: {streams}");
     eprintln!("DASH result: {name}");
+
+    // 4. fragmented MP4 + bare AAC over HLS: forced through the MPEG-TS reader, ffmpeg refused both
+    let json = format!(
+        r#"{{"title":"Cmaf test","formats":[
+          {{"format_id":"v1","ext":"mp4","url":"{}","protocol":"m3u8_native","vcodec":"avc1","acodec":"none","height":240}},
+          {{"format_id":"a1","ext":"mp4","url":"{}","protocol":"m3u8_native","vcodec":"none","acodec":"mp4a.40.2"}}]}}"#,
+        fx.url("/static/f.m3u8"),
+        fx.url("/static/a.m3u8")
+    );
+    let info = gdm_media::parse_info(&json).unwrap();
+    let choices = gdm_media::choices(&info);
+    for c in choices.clone() {
+        let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info: info.clone(), choices: choices.clone() };
+        let name = a.media_job(&p, &c).await.unwrap_or_else(|e| panic!("{}: {e}", c.label));
+        eprintln!("HLS fMP4 / AAC result: {name}"); // media_job checked the streams with ffprobe (M-06)
+    }
     drop(a);
     let _ = std::fs::remove_dir_all(&d);
 }

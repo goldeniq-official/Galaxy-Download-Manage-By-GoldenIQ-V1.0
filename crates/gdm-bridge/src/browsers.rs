@@ -35,7 +35,7 @@ pub fn browsers() -> Vec<(&'static str, &'static str, bool)> {
 
 /// A Chromium browser whose store item is not live yet (owner 2026-11-14: release before paying the Chrome Web
 /// Store fee): start the browser and show the extension folder GDM installs next to itself (`dir`, built with the
-/// dev key = DEV_ID, which the bridge accepts). Returns the browser's extensions page for the UI to copy: browsers
+/// dev key = DEV_ID, which the bridge accepts). Returns the browser's extensions page, already copied: browsers
 /// ignore chrome:// pages given on their command line (checked 2026-11-14: Chromium opened a New Tab), so the user
 /// pastes it, turns on Developer mode and drags the folder onto the page. None = use the store. Windows only:
 /// macOS/Linux keep the store link.
@@ -56,10 +56,24 @@ pub fn add_unpacked(browser: &str, dir: &std::path::Path) -> Option<&'static str
         return None;
     }
     use std::os::windows::process::CommandExt;
+    copy(page); // before the browser takes the focus: a page's own clipboard write is refused once it has lost it
     let _ = std::process::Command::new(exe).spawn();
     // explorer reads its own command line: /select,"path" must not be quoted as one argument
     let _ = std::process::Command::new(explorer()).raw_arg(format!("/select,\"{}\"", dir.display())).spawn();
     Some(page)
+}
+
+/// plain text onto the clipboard, by Windows' own clip.exe (hidden: it is a console program)
+#[cfg(windows)]
+fn copy(text: &str) {
+    use std::{io::Write, os::windows::process::CommandExt, process::Stdio};
+    let exe = explorer().with_file_name("System32").join("clip.exe");
+    if let Ok(mut c) = std::process::Command::new(exe).stdin(Stdio::piped()).creation_flags(0x0800_0000).spawn() {
+        if let Some(mut i) = c.stdin.take() {
+            let _ = i.write_all(text.as_bytes());
+        }
+        let _ = c.wait();
+    }
 }
 
 /// %SystemRoot%\explorer.exe by full path: a bare name is searched in the program's own folder first, which is

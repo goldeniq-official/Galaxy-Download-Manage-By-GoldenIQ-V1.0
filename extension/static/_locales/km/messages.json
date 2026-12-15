@@ -77,6 +77,30 @@
   "why_lost_resume": {
     "message": "server មិនអាចបន្តបន្ទាប់ពីផ្អាក សូមចាប់ផ្ដើមវាម្ដងទៀតពីទំព័រនោះ"
   },
+  "st_queued": {
+    "message": "កំពុងរៀបចំ"
+  },
+  "st_downloading": {
+    "message": "កំពុងទាញ"
+  },
+  "st_finalizing": {
+    "message": "កំពុងពិនិត្យ"
+  },
+  "st_paused": {
+    "message": "បានផ្អាក"
+  },
+  "st_failed": {
+    "message": "បរាជ័យ"
+  },
+  "st_complete": {
+    "message": "បានបញ្ចប់"
+  },
+  "st_unprotected": {
+    "message": "បានបញ្ចប់"
+  },
+  "st_blocked": {
+    "message": "ត្រូវ antivirus រារាំង"
+  },
   "videoButton": {
     "message": "ទាញយកវីដេអូ"
   },

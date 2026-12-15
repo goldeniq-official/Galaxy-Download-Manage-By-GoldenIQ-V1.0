@@ -79,6 +79,9 @@ pub struct Part {
     pub format: String,
     /// yt-dlp's size estimate (progress only)
     pub est: Option<u64>,
+    /// what yt-dlp says the stream's server wants to see (`send_headers` picks and checks them)
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
     pub src: Src,
 }
 
@@ -156,25 +159,51 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
     }
 }
 
+/// Referer, Origin and User-Agent only, and only plain ones: many video servers answer 403 without the page's
+/// Referer. Nothing else yt-dlp names is sent, and never a credential (M-08). Also applied to what job.json says.
+fn send_headers(h: &[(String, String)]) -> Vec<(String, String)> {
+    let page =
+        |v: &str| url::Url::parse(v).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none());
+    h.iter()
+        .filter(|(k, v)| {
+            v.len() <= 2048
+                && gdm_core::reqwest::header::HeaderValue::from_str(v).is_ok()
+                && match k.to_ascii_lowercase().as_str() {
+                    "user-agent" => true,
+                    "referer" | "origin" => page(v),
+                    _ => false,
+                }
+        })
+        .cloned()
+        .collect()
+}
+
 /// the HTTP client for a video row (W-02 policy: the row's page host may be on the LAN, nothing else private).
 /// `get` checks every address first, as the resolver never sees an IP literal.
 #[derive(Clone)]
 pub struct Net {
     client: gdm_core::reqwest::Client,
     policy: Arc<gdm_core::net::Policy>,
+    /// sent with every request (one stream's, `Net::with`)
+    headers: Vec<(String, String)>,
 }
 
 impl Net {
     pub fn new(page: &str) -> Result<Net, String> {
         let host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
         let policy = Arc::new(gdm_core::net::Policy { allow_private: vec![host] });
-        Ok(Net { client: gdm_core::net::client(policy.clone(), false, Duration::from_secs(30))?, policy })
+        Ok(Net { client: gdm_core::net::client(policy.clone(), false, Duration::from_secs(30))?, policy, headers: vec![] })
+    }
+
+    /// the same client for one stream, with that stream's headers
+    fn with(&self, headers: &[(String, String)]) -> Net {
+        Net { headers: send_headers(headers), ..self.clone() }
     }
 
     pub fn get(&self, u: &str) -> Result<gdm_core::reqwest::RequestBuilder, String> {
         let u = url::Url::parse(u).map_err(|_| "bad-url")?;
         self.policy.check_url(&u).map_err(|e| format!("forbidden {e:?}"))?;
-        Ok(self.client.get(u))
+        Ok(self.headers.iter().fold(self.client.get(u), |r, (k, v)| r.header(k.as_str(), v.as_str())))
     }
 }
 
@@ -222,30 +251,52 @@ fn reset_part(dir: &Path, file: &str) {
     }
 }
 
-/// Windows: every helper process (and what it starts, like yt-dlp's unpacked Python) is in one Job Object
-/// that kills them all when GDM's last handle closes, however GDM ends. The handle is never closed on purpose.
-/// ponytail: assigned right after spawn; a child started in those microseconds escapes (yt-dlp unpacks first)
+/// what an HLS part is made of, as one of the demuxers `mux` allows: MPEG-TS, fragmented MP4 (CMAF) or bare
+/// AAC / MP3 sound, each possibly behind ID3 tags (RFC 8216 3.2-3.4)
+fn hls_demuxer(p: &Path) -> std::io::Result<&'static str> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    std::fs::File::open(p)?.take(1 << 20).read_to_end(&mut b)?;
+    let mut at = 0;
+    while let Some(h) = b.get(at..at + 10).filter(|h| h.starts_with(b"ID3")) {
+        at += 10 + h[6..10].iter().fold(0, |n, x| n << 7 | usize::from(x & 0x7f));
+    }
+    let b = b.get(at..).unwrap_or(&[]);
+    Ok(match b {
+        [_, _, _, _, t @ ..] if [&b"ftyp"[..], b"styp", b"moov", b"moof", b"sidx"].iter().any(|k| t.starts_with(k)) => "mov",
+        [0xff, x, ..] if x & 0xf6 == 0xf0 => "aac",
+        [0xff, x, ..] if x & 0xe0 == 0xe0 => "mp3",
+        _ => "mpegts",
+    })
+}
+
+/// Windows: a helper process and all it starts (yt-dlp's unpacked Python) are in a Job Object of their own, which
+/// kills them when it is dropped: the run ended, was cancelled (killing only the first process left yt-dlp's child
+/// working on), or GDM itself ended, however it did.
 #[cfg(windows)]
-fn contain(child: &tokio::process::Child) {
-    use windows::Win32::Foundation::HANDLE;
-    let job = helper_job();
-    if let (true, Some(h)) = (job != 0, child.raw_handle()) {
-        let _ = unsafe { windows::Win32::System::JobObjects::AssignProcessToJobObject(HANDLE(job as _), HANDLE(h as _)) };
+struct Group(usize);
+
+#[cfg(windows)]
+impl Drop for Group {
+    fn drop(&mut self) {
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(self.0 as _)) };
     }
 }
 
+/// ponytail: assigned right after spawn; a child started in those microseconds escapes (yt-dlp unpacks first)
 #[cfg(windows)]
-fn helper_job() -> usize {
-    use windows::Win32::System::JobObjects::*;
-    static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *JOB.get_or_init(|| unsafe {
-        let Ok(j) = CreateJobObjectW(None, windows::core::PCWSTR::null()) else { return 0 };
+fn contain(child: &tokio::process::Child) -> Option<Group> {
+    use windows::Win32::{Foundation::HANDLE, System::JobObjects::*};
+    unsafe {
+        let j = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
+        let g = Group(j.0 as usize);
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         let size = std::mem::size_of_val(&info) as u32;
-        let _ = SetInformationJobObject(j, JobObjectExtendedLimitInformation, &info as *const _ as *const _, size);
-        j.0 as usize
-    })
+        SetInformationJobObject(j, JobObjectExtendedLimitInformation, &info as *const _ as *const _, size).ok()?;
+        AssignProcessToJobObject(j, HANDLE(child.raw_handle()? as _)).ok()?;
+        Some(g)
+    }
 }
 
 fn work_dir(data: &Path) -> Result<PathBuf, String> {
@@ -278,7 +329,7 @@ pub async fn run_component(data: &Path, exe: &str, args: &[String], cwd: &Path, 
     c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = c.kill_on_drop(true).spawn().map_err(|e| e.to_string())?;
     #[cfg(windows)]
-    contain(&child);
+    let _group = contain(&child);
     drop(held); // the process has its own image open now (M-05)
     let mut out = child.stdout.take().ok_or("no stdout")?;
     let mut err = child.stderr.take().ok_or("no stderr")?;
@@ -406,7 +457,7 @@ impl App {
         let mut parts = vec![];
         for (tag, f) in [("video", fmt(&c.video_id)), ("audio", fmt(&c.audio_id))] {
             let Some(f) = f else { continue };
-            // HLS segments are MPEG-TS whatever yt-dlp calls the format: always remuxed by ffmpeg
+            // HLS segments joined, whatever yt-dlp calls the format: always remuxed by ffmpeg (`hls_demuxer`)
             let ext = if f.protocol.starts_with("m3u8") {
                 "ts"
             } else if gdm_media::MEDIA_EXTS.contains(&f.ext.as_str()) {
@@ -414,7 +465,13 @@ impl App {
             } else {
                 "bin"
             };
-            parts.push(Part { file: format!("{tag}.{ext}"), format: f.id.clone(), est: f.filesize, src: Src::of(&f) });
+            parts.push(Part {
+                file: format!("{tag}.{ext}"),
+                format: f.id.clone(),
+                est: f.filesize,
+                headers: send_headers(&f.http_headers),
+                src: Src::of(&f),
+            });
         }
         if parts.is_empty() {
             return Err("no-formats".into());
@@ -526,6 +583,8 @@ impl App {
         let info = Box::pin(self.probe_info(page)).await?;
         for p in &mut m.parts {
             let f = info.formats.iter().find(|f| f.id == p.format).ok_or("media-expired")?;
+            p.headers = send_headers(&f.http_headers);
+            let net = &net.with(&p.headers);
             let fresh = match Src::of(f) {
                 Src::Http { url } => Src::Ranges { total: Self::range_total(net, &url).await?, url },
                 Src::Hls { url } => Src::Segs { segs: Self::hls_segments(net, &url).await? },
@@ -556,6 +615,7 @@ impl App {
     ) -> Result<Vec<PathBuf>, String> {
         use std::sync::atomic::Ordering::Relaxed;
         for i in 0..m.parts.len() {
+            let net = &net.with(&m.parts[i].headers);
             m.parts[i].src = match &m.parts[i].src {
                 Src::Http { url } => Src::Ranges { url: url.clone(), total: Self::range_total(net, url).await? },
                 Src::Hls { url } => Src::Segs { segs: Self::hls_segments(net, url).await? },
@@ -603,6 +663,7 @@ impl App {
         progress: &(dyn Fn(u64) + Send + Sync),
     ) -> Result<u64, String> {
         use std::sync::atomic::Ordering::Relaxed;
+        let net = &net.with(&p.headers);
         if let Src::Ranges { url, total } = &p.src {
             if *total > 0 {
                 let want = || {
@@ -916,12 +977,12 @@ impl App {
 
     async fn mux(&self, inputs: &[PathBuf], out: &Path, cwd: &Path) -> Result<(), String> {
         let mut args: Vec<String> = ["-hide_banner", "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file,pipe"].map(String::from).to_vec();
-        // each input's demuxer is pinned from the name GDM gave it and only these demuxers may run, so
+        // each input's demuxer is pinned from the name GDM gave it (an HLS part: from its first bytes) and only these demuxers may run, so
         // hls/concat/image2/... (which can open other local files) are never reached (security review G7)
-        args.extend(["-format_whitelist", "mpegts,mov,mp4,m4a,matroska,webm"].map(String::from));
+        args.extend(["-format_whitelist", "mpegts,mov,mp4,m4a,matroska,webm,aac,mp3"].map(String::from));
         for i in inputs {
             let demux = match i.extension().and_then(|e| e.to_str()).unwrap_or("") {
-                "ts" => "mpegts",
+                "ts" => hls_demuxer(i).map_err(|e| e.to_string())?,
                 "mp4" | "m4a" => "mov",
                 "mkv" | "webm" => "matroska",
                 e => return Err(format!("unsupported-input {e}")),
@@ -1039,6 +1100,7 @@ mod tests {
             file: "video.ts".into(),
             format: "x".into(),
             est: None,
+            headers: vec![],
             src: Src::Segs { segs: (0..4).map(|i| Seg { url: fx.url(&format!("/static/s{i}.ts")), key: None }).collect() },
         };
         let whole: Vec<u8> = segs.concat();
@@ -1066,7 +1128,7 @@ mod tests {
         let net = Net::new(&url).unwrap();
         assert_eq!(App::range_total(&net, &url).await.unwrap(), size);
         let d = tmp("ranges");
-        let part = Part { file: "video.mp4".into(), format: "x".into(), est: None, src: Src::Ranges { url, total: size } };
+        let part = Part { file: "video.mp4".into(), format: "x".into(), est: None, headers: vec![], src: Src::Ranges { url, total: size } };
         let mut body = vec![9u8; size as usize];
         for i in [0u64, 3] {
             let (a, b) = ((i * CHUNK) as usize, ((i + 1) * CHUNK) as usize);
@@ -1097,7 +1159,7 @@ mod tests {
             container: container.into(),
             video: true,
             audio: false,
-            parts: vec![Part { file: file.into(), format: "x".into(), est: None, src: Src::Http { url: "https://a/b".into() } }],
+            parts: vec![Part { file: file.into(), format: "x".into(), est: None, headers: vec![], src: Src::Http { url: "https://a/b".into() } }],
         };
         assert!(check_manifest(&ok("video.mp4", "mp4")).is_ok());
         assert!(check_manifest(&ok("audio.ts", "mkv")).is_ok());
@@ -1130,19 +1192,86 @@ mod tests {
         drop(a);
         let _ = std::fs::remove_dir_all(&d);
     }
-    /// Windows: a helper process is in GDM's kill-on-close Job Object
+
+    /// Referer, Origin and User-Agent reach the stream's server; nothing else does, also not from a tampered job.json
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stream_headers_are_sent_and_only_the_safe_ones() {
+        let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+        fx.add_blob("s0.ts", vec![7; 100]);
+        let h = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let d = tmp("hdr");
+        let part = Part {
+            file: "video.ts".into(),
+            format: "x".into(),
+            est: None,
+            headers: vec![
+                h("Referer", "https://site.example/watch"),
+                h("User-Agent", "UA-1"),
+                h("Origin", "file:///C:/x"),
+                h("Cookie", "sid=1"),
+                h("Authorization", "Bearer x"),
+                h("X-Other", "y"),
+                h("Accept", "a\r\nb"),
+            ],
+            src: Src::Segs { segs: vec![Seg { url: fx.url("/static/s0.ts"), key: None }] },
+        };
+        App::fetch_part(&Net::new(&fx.url("/")).unwrap(), &d, &part, None, &Default::default(), 1, &|_| {}).await.unwrap();
+        let log = fx.log();
+        let sent = |k: &str| log[0].headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!((sent("referer"), sent("user-agent")), (Some("https://site.example/watch"), Some("UA-1")));
+        for k in ["origin", "cookie", "authorization", "x-other"] {
+            assert_eq!(sent(k), None, "{k}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hls_parts_are_told_apart_by_their_first_bytes() {
+        let d = tmp("demux");
+        let f = d.join("video.ts");
+        let id3 = |n: u8, rest: &[u8]| [b"ID3\x04\0\0\0\0\0", &[n][..], &vec![0; n as usize], rest].concat();
+        for (b, want) in [
+            (b"\0\0\0\x18ftypiso5".to_vec(), "mov"),
+            (b"\0\0\0\x18moof".to_vec(), "mov"),
+            (vec![0x47, 0x40, 0x11, 0x10], "mpegts"),
+            (id3(20, &[0xff, 0xf1, 0x50]), "aac"),
+            (id3(5, &id3(9, &[0xff, 0xfb, 0x90])), "mp3"),
+            (id3(99, &[])[..40].to_vec(), "mpegts"),
+            (vec![], "mpegts"),
+        ] {
+            std::fs::write(&f, &b).unwrap();
+            assert_eq!(hls_demuxer(&f).unwrap(), want, "{b:x?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Windows: ending a run ends all it started, not only the first process (yt-dlp.exe starts itself again)
     #[cfg(windows)]
     #[tokio::test]
-    async fn helpers_die_with_gdm() {
-        use windows::Win32::Foundation::HANDLE;
-        let mut c = tokio::process::Command::new("cmd").args(["/c", "ping -n 3 127.0.0.1 >nul"]).kill_on_drop(true).spawn().unwrap();
-        contain(&c);
-        let mut inside = windows::core::BOOL(0);
-        unsafe {
-            windows::Win32::System::JobObjects::IsProcessInJob(HANDLE(c.raw_handle().unwrap() as _), Some(HANDLE(helper_job() as _)), &mut inside)
-        }
-        .unwrap();
-        assert!(inside.as_bool());
-        let _ = c.kill().await;
+    async fn a_cancelled_helper_takes_its_children_along() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let ps = "$p = Start-Process ping -ArgumentList '-n','60','127.0.0.1' -NoNewWindow -PassThru; $p.Id; Wait-Process $p.Id";
+        let mut c = tokio::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", ps])
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let g = contain(&c).expect("a job object");
+        let mut lines = BufReader::new(c.stdout.take().unwrap()).lines();
+        let pid = loop {
+            let l = lines.next_line().await.unwrap().expect("the child's id");
+            if let Ok(n) = l.trim().parse::<u32>() {
+                break n;
+            }
+        };
+        let alive = || {
+            let o = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]).output().unwrap();
+            String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\""))
+        };
+        assert!(alive());
+        drop(g);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!alive(), "the child went on after the run was cancelled");
     }
 }

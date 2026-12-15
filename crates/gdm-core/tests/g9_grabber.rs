@@ -183,6 +183,8 @@ async fn g01_robots_disallow_is_never_requested() {
 
 #[test]
 fn g01_robots_rfc9309_matching() {
+    let r = Robots::parse("\u{feff}User-agent: *\nDisallow: /private/\n");
+    assert!(!r.allowed(&Url::parse("http://h/private/a").unwrap()), "a BOM before the first line hides no rule");
     let r = Robots::parse("User-agent: *\nDisallow: /private\nAllow: /private/ok\nDisallow: /*.php$\nDisallow: /a%3cd\n");
     let ok = |p: &str| r.allowed(&Url::parse(&format!("http://h{p}")).unwrap());
     assert!(!ok("/private/x"));

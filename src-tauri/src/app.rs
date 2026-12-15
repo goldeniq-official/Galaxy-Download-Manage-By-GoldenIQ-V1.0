@@ -466,7 +466,7 @@ pub fn pick_category_kind<'a>(cats: &'a [Category], e: &str, host: Option<&str>)
 
 /// a folder that may not exist yet (created when the download starts) compares by its nearest existing parent,
 /// so macOS /var vs /private/var (a symlink) or a junction still match
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     fn canon(p: &Path) -> PathBuf {
         p.ancestors()
             .find_map(|up| std::fs::canonicalize(up).ok().map(|c| c.join(p.strip_prefix(up).unwrap_or(Path::new("")))))
@@ -589,7 +589,10 @@ pub struct App {
     /// queue speed buckets (queue id -> bucket)
     pub qbuckets: Mutex<HashMap<String, Arc<limiter::Bucket>>>,
     /// jobs whose 401 already led to one Digest attempt
-    pub digest_tried: Mutex<std::collections::HashSet<String>>,
+    /// (with the bytes it had then: after more progress a new 401 means the nonce expired, and it may try again)
+    pub digest_tried: Mutex<HashMap<String, u64>>,
+    /// smart folders deleted this session: Undo gets its folder back from here, never from the page
+    gone_cats: Mutex<Vec<Category>>,
     /// parsed import waiting for the user's [Add] after the preview (I-03)
     pub import_pending: Mutex<Option<ImportPending>>,
     /// CLI /q: exit GDM after these downloads succeed
@@ -664,6 +667,7 @@ impl App {
             retry_ms: AtomicU64::new(30_000),
             qbuckets: Default::default(),
             digest_tried: Default::default(),
+            gone_cats: Default::default(),
             import_pending: Default::default(),
             quit_after: Default::default(),
             quota: Default::default(),
@@ -723,7 +727,16 @@ impl App {
                 s.catch_mode = old.catch_mode.clone();
             }
             s.hooks = old.hooks.clone();
-            s.categories = check_categories(std::mem::take(&mut s.categories), &old.categories)?;
+            let mut gone = lock(&self.gone_cats);
+            let mut known = old.categories.clone();
+            known.extend(gone.iter().filter(|g| s.categories.iter().any(|c| c.id == g.id && c.dir == g.dir && c.sub == g.sub)).cloned());
+            s.categories = check_categories(std::mem::take(&mut s.categories), &known)?;
+            let left: Vec<Category> = old.categories.iter().filter(|o| !s.categories.iter().any(|c| c.id == o.id)).cloned().collect();
+            gone.retain(|g| !left.iter().any(|l| l.id == g.id));
+            gone.extend(left);
+            let extra = gone.len().saturating_sub(MAX_CATEGORIES);
+            gone.drain(..extra);
+            drop(gone);
             s.user_agent = s.user_agent.chars().filter(|c| !c.is_control()).take(512).collect();
             s.site_agents.retain(|a| !a.host.trim().is_empty() && !a.ua.chars().any(|c| c.is_control()) && a.ua.len() <= 512);
             s.site_logins = old.site_logins.clone();
@@ -998,7 +1011,7 @@ impl App {
         if self.finishing.load(Ordering::SeqCst) {
             return; // Q-02: a shutdown/sleep is being carried out
         }
-        if !lock(&self.digest_tried).contains(id) {
+        if !lock(&self.digest_tried).contains_key(id) {
             self.apply_login(id);
         }
         self.start_keep_auth(id, decision);
@@ -1038,19 +1051,21 @@ impl App {
     fn finished(self: &Arc<Self>, id: &str, r: Result<gdm_core::Outcome, Fail>) {
         self.bump();
         // a site login got 401 with Basic: if the server asks for Digest, switch and try once more
-        if matches!(r, Err(Fail::Auth)) && !lock(&self.digest_tried).contains(id) {
-            let j = self.engine.job(id).ok();
+        let j = self.engine.job(id).ok().filter(|_| matches!(r, Err(Fail::Auth)));
+        if j.as_ref().is_some_and(|j| lock(&self.digest_tried).get(id).is_none_or(|had| j.done > *had)) {
             let login = j.as_ref().and_then(|j| crate::creds::matching(&lock(&self.settings).site_logins, &j.url).cloned());
             if let (Some(j), Some(l)) = (j, login) {
-                lock(&self.digest_tried).insert(id.to_string());
+                lock(&self.digest_tried).insert(id.to_string(), j.done);
                 let (me, id2) = (self.clone(), id.to_string());
                 tauri::async_runtime::spawn(async move {
                     let ch = me.engine.auth_challenge(&id2).await.and_then(|h| gdm_auth::parse_challenge(&h).ok());
                     if let (Some(ch), Some((user, pass))) = (ch, crate::creds::load(&l.id)) {
                         if me.engine.set_digest(&id2, &j.url, ch, &user, &pass).is_ok() {
                             me.start_keep_auth(&id2, Unverified::Ask);
+                            return;
                         }
                     }
+                    me.finished(&id2, Err(Fail::Auth)); // no Digest here: the login is wrong, and the user is told
                 });
                 return;
             }
@@ -1180,6 +1195,7 @@ impl App {
             s.site_logins.retain(|x| x.id != id);
             s.site_logins.push(l.clone());
         }
+        lock(&self.digest_tried).clear(); // a corrected password is used at the next start, not after a restart
         self.save_settings()?;
         Ok(l)
     }
@@ -1446,31 +1462,10 @@ impl App {
             let c = category.and_then(|c| cats.iter().find(|x| x.id == c).cloned()).unwrap_or_else(|| self.category_for_url(&new_name, &j.url));
             let dir = dir.unwrap_or_else(|| self.category_dir(&c));
             std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
-            // the browser's cookie follows the renamed job; a login is applied again by `start` (never copied)
-            let creds: Vec<(String, String)> = self
-                .engine
-                .creds_of(&id)
-                .into_iter()
-                .filter(|(k, _)| k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("user-agent"))
-                .collect();
             // its small window follows the new id; until then the tick's gc must not free it (the old row is gone)
             crate::popup::hold(&id);
             let old = id.clone();
-            let added = match self.remove(&id, false).await {
-                Ok(()) => self
-                    .engine
-                    .add(NewJob {
-                        url: j.url.clone(),
-                        dir,
-                        name: Some(new_name),
-                        referrer: j.referrer.clone(),
-                        creds,
-                        sha256: None,
-                        typed: j.allow_private.is_some(),
-                    })
-                    .map_err(|e| e.code()),
-                Err(e) => Err(e),
-            };
+            let added = self.relocate(&id, dir, new_name).await;
             crate::popup::rebind(&old, added.as_deref().unwrap_or(&old));
             id = added?;
             if !later {
@@ -1493,6 +1488,71 @@ impl App {
             return Ok(()); // already finished while the dialog was open: keep the user's file
         }
         self.remove(id, false).await
+    }
+
+    /// something downloads or a queue is at work (also between two retries or sync rounds: that state is only in
+    /// memory, so an update now would end the queue)
+    pub fn busy(&self) -> bool {
+        self.running() > 0 || lock(&self.qstate).values().any(|s| s.active || s.deadline.is_some())
+    }
+
+    /// the computer must stay awake: a download runs, or a queue waits for a retry (not for a sync round hours away)
+    pub fn working(&self) -> bool {
+        self.running() > 0 || lock(&self.qstate).values().any(|s| s.active && s.next_round.is_none())
+    }
+
+    /// stop every download for the updater, marked as interrupted: the new GDM goes on with them by itself
+    pub async fn pause_for_update(self: &Arc<Self>) {
+        let ids: Vec<String> = lock(&self.runs).keys().cloned().collect();
+        self.pause_all(false).await;
+        for id in ids {
+            if self.engine.job(&id).is_ok_and(|j| j.state == "paused" && j.error_code.is_none()) {
+                let _ = lock(&self.engine.store).set_state(&id, "downloading", None);
+            }
+        }
+    }
+
+    /// another folder or name for an unfinished job: a new row with its queue and description, and only then is the
+    /// old one removed (a folder that is refused must not cost the user the download)
+    pub async fn relocate(self: &Arc<Self>, id: &str, dir: PathBuf, name: String) -> Result<String, String> {
+        let j = self.engine.job(id).map_err(|e| e.code())?;
+        // the browser's cookie follows the job; a login is applied again by `start` (never copied)
+        let creds: Vec<(String, String)> =
+            self.engine.creds_of(id).into_iter().filter(|(k, _)| k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("user-agent")).collect();
+        let (queue, about) = {
+            let s = lock(&self.engine.store);
+            (s.queue_of(id), s.rows(&[id.to_string()])?.pop().and_then(|r| r.description))
+        };
+        // only the letter case changes: the old row holds that very name, so it goes first (the folder is known good)
+        let in_place = same_dir(&dir, &j.dir) && name.to_lowercase() == j.name.to_lowercase();
+        if in_place {
+            self.remove(id, false).await?;
+        }
+        let nid = self
+            .engine
+            .add(NewJob {
+                url: j.url,
+                dir,
+                name: Some(name),
+                referrer: j.referrer,
+                creds,
+                sha256: j.sha256_expected,
+                typed: j.allow_private.is_some(),
+            })
+            .map_err(|e| e.code())?;
+        {
+            let mut s = lock(&self.engine.store);
+            if queue.is_some() {
+                s.set_queue(std::slice::from_ref(&nid), queue.as_deref())?;
+            }
+            if about.is_some() {
+                s.set_description(&nid, about.as_deref())?;
+            }
+        }
+        if !in_place {
+            self.remove(id, false).await?;
+        }
+        Ok(nid)
     }
 
     /// jobs a crash or an update interrupted resume by themselves (§07 Installing: resume after restart)

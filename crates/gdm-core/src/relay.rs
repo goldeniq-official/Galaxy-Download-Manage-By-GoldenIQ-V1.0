@@ -564,7 +564,7 @@ pub fn hostport(s: &str, default_port: u16) -> String {
     }
 }
 
-/// bypass list (`*.corp.local`, `<local>` = names without a dot), like Windows/IDM
+/// bypass list (`*.corp.local`, `192.168.*`, `<local>` = names without a dot), like Windows/IDM
 pub fn bypassed(list: &[String], host: &str) -> bool {
     let h = host.to_ascii_lowercase();
     list.iter().any(|p| {
@@ -573,8 +573,8 @@ pub fn bypassed(list: &[String], host: &str) -> bool {
             return !h.contains('.');
         }
         match p.strip_prefix("*.") {
-            Some(rest) => h == rest || h.ends_with(&format!(".{rest}")),
-            None => p == h || (p.starts_with('*') && h.ends_with(p.trim_start_matches('*'))),
+            Some(rest) if !rest.contains('*') => h == rest || h.ends_with(&format!(".{rest}")),
+            _ => crate::grab::glob(&p, &h),
         }
     })
 }
@@ -587,6 +587,19 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let c = TcpStream::connect(l.local_addr().unwrap()).await.unwrap();
         (c, l.accept().await.unwrap().0)
+    }
+
+    #[test]
+    fn bypass_wildcards_anywhere() {
+        let l = |p: &str| vec![p.to_string()];
+        for (p, h) in
+            [("192.168.*", "192.168.1.20"), ("10.*.5", "10.1.2.5"), ("nas*", "nas-2"), ("*corp", "my.corp"), ("*.x.org", "x.org"), ("*", "a.b")]
+        {
+            assert!(bypassed(&l(p), h), "{p} {h}");
+        }
+        for (p, h) in [("192.168.*", "192.169.1.1"), ("nas*", "my-nas"), ("host", "host2"), ("*.x.org", "ax.org")] {
+            assert!(!bypassed(&l(p), h), "{p} {h}");
+        }
     }
 
     #[tokio::test]

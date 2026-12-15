@@ -23,6 +23,7 @@
 //!   /novalidator   206 ranges with no ETag and no Last-Modified          (E-02 unverified)
 //!   /429           first request per seed: 429 Retry-After: 2, then /file
 //!   /digest        like /file but needs a Digest Authorization (401 + challenge otherwise)
+//!                  &life=N: a nonce is good for N requests, then 401 with the next one
 //!   /status?code=N  that status, empty body
 //!   /html          200 text/html page                                   (R-03)
 //!   /multipart     206 multipart/byteranges                             (not requested => reject)
@@ -210,8 +211,15 @@ impl Fixture {
             "/digest" => {
                 // needs a Digest login (structure only; the hash maths is tested with the RFC 7616 vectors)
                 let ok = hdr("authorization").is_some_and(|a| a.starts_with("Digest ") && a.contains("username=\"alice\"") && a.contains("nc="));
-                if !ok {
-                    s.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"gdm\", nonce=\"n0nce\", qop=\"auth\", algorithm=SHA-256\r\nContent-Length: 0\r\n\r\n").await?;
+                let life: u64 = num("life", 0);
+                let key = format!("dig-{seed}");
+                let n = self.st.counters.lock().unwrap().get(&key).copied().unwrap_or(0);
+                let nonce = n.checked_div(life).map_or("n0nce".to_string(), |k| format!("n{k}"));
+                let ok = ok && hdr("authorization").is_some_and(|a| a.contains(&format!("nonce=\"{nonce}\"")));
+                if ok {
+                    self.bump(key);
+                } else {
+                    s.write_all(format!("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"gdm\", nonce=\"{nonce}\", qop=\"auth\", algorithm=SHA-256\r\nContent-Length: 0\r\n\r\n").as_bytes()).await?;
                     return Ok(true);
                 }
                 self.ranged(s, size, seed, rate, trate, range, hdr("if-range"), head_only, &format!("\"s{seed}-{size}\"")).await

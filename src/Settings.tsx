@@ -54,7 +54,6 @@ function BrowserRows({ list }: { list: Browser[] }) {
     const page = await api.addExtension(key);
     if (!page) return;
     setGuided((x) => ({ ...x, [key]: page }));
-    await navigator.clipboard?.writeText(page).catch(() => undefined); // the text names the page too
   };
   return (
     <>

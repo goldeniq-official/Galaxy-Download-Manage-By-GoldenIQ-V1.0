@@ -114,7 +114,7 @@ void (async () => {
     a.title = it.name;
     const b = document.createElement("span");
     b.className = "meta";
-    b.textContent = it.state;
+    b.textContent = msg("st_" + it.state) || it.state;
     li.append(a, b);
     ul.append(li);
   }

@@ -183,7 +183,36 @@ fn register() -> Result<(), String> {
 fn unregister() {
     let n = KEYS.iter().filter(|(k, _)| reg_delete(&format!(r"{k}\{HOST}"))).count();
     let _ = std::fs::remove_dir_all(nmh_dir());
+    remove_wake_tasks();
     println!("unregistered ({n} keys removed)");
+}
+
+/// the wake tasks GDM made (Q-04; os.rs `wake_task_name`): left behind, each would go on waking the computer for a
+/// program that is gone. Reinstalled, GDM makes them again at its first start.
+#[cfg(windows)]
+fn remove_wake_tasks() {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let exe = root.join("System32").join("schtasks.exe");
+    let run = |args: &[&str]| std::process::Command::new(&exe).args(args).output();
+    let Ok(out) = run(&["/Query", "/TN", r"\GoldenIQ\", "/FO", "CSV", "/NH"]) else { return };
+    for name in wake_task_names(&String::from_utf8_lossy(&out.stdout)) {
+        let _ = run(&["/Delete", "/TN", &name, "/F"]);
+    }
+}
+
+/// GDM's own tasks in `schtasks /Query /FO CSV /NH` (one row per trigger: a name may come twice)
+#[cfg(windows)]
+fn wake_task_names(csv: &str) -> Vec<String> {
+    let mut v: Vec<String> = csv
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix('"')?.split('"').next())
+        .filter(|n| {
+            n.strip_prefix(r"\GoldenIQ\GDM wake ").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        })
+        .map(String::from)
+        .collect();
+    v.dedup();
+    v
 }
 
 /// (browser profile root under $HOME, its NativeMessagingHosts folder, Firefox-style manifest). A manifest is
@@ -280,6 +309,14 @@ mod tests {
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_WAIT,
     };
+
+    /// the uninstaller deletes GDM's wake tasks and nothing else in the folder
+    #[test]
+    fn uninstall_names_only_gdm_wake_tasks() {
+        let csv = "\"\\GoldenIQ\\GDM wake main\",\"N/A\",\"Ready\"\r\n\"\\GoldenIQ\\GDM wake main\",\"N/A\",\"Ready\"\r\n\"\\GoldenIQ\\GDM wake q-2\",\"N/A\",\"Ready\"\r\n\"\\GoldenIQ\\Other app\",\"N/A\",\"Ready\"\r\n\"\\Microsoft\\x\",\"\",\"\"\r\n";
+        assert_eq!(wake_task_names(csv), [r"\GoldenIQ\GDM wake main", r"\GoldenIQ\GDM wake q-2"]);
+        assert!(wake_task_names("ERROR: The system cannot find the file specified.").is_empty());
+    }
 
     /// B-02: a squatted pipe (another image) never receives the payload; the genuine image does
     #[test]

@@ -77,6 +77,30 @@
   "why_lost_resume": {
     "message": "the server could not continue after the pause; start it again from the page"
   },
+  "st_queued": {
+    "message": "Preparing"
+  },
+  "st_downloading": {
+    "message": "Downloading"
+  },
+  "st_finalizing": {
+    "message": "Checking"
+  },
+  "st_paused": {
+    "message": "Paused"
+  },
+  "st_failed": {
+    "message": "Failed"
+  },
+  "st_complete": {
+    "message": "Complete"
+  },
+  "st_unprotected": {
+    "message": "Complete"
+  },
+  "st_blocked": {
+    "message": "Blocked by antivirus"
+  },
   "videoButton": {
     "message": "Download video"
   },

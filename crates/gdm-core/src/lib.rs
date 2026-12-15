@@ -948,6 +948,7 @@ impl Engine {
         }
         e.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
         e.headers.push(("Authorization".into(), value.to_string()));
+        e.digest = None; // Basic again: an older Digest answer (an old password) must not win over it
         Ok(())
     }
 

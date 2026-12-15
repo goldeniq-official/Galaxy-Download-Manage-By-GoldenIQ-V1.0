@@ -250,7 +250,8 @@ impl Robots {
         }
         let mut groups: Vec<G> = vec![];
         let mut in_rules = true;
-        for line in body.lines() {
+        // a BOM glued to the first "User-agent" would drop that whole group (RFC 9309 2.3: UTF-8, BOM ignored)
+        for line in body.trim_start_matches('\u{feff}').lines() {
             let line = line.split('#').next().unwrap_or("").trim();
             let Some((k, v)) = line.split_once(':') else { continue };
             let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
@@ -838,7 +839,7 @@ impl Run<'_> {
         if exc.iter().any(|x| glob(x, &p)) || (!inc.is_empty() && !inc.iter().any(|x| glob(x, &p))) {
             return Some("filter");
         }
-        if page && home && self.c.no_parent && net::origin(u) == net::origin(&self.start) && !u.path().starts_with(&self.start_dir) {
+        if page && home && self.c.no_parent && same_site(u, &self.start) && !u.path().starts_with(&self.start_dir) {
             return Some("parent");
         }
         if page && looping(u) {
@@ -905,12 +906,22 @@ impl Run<'_> {
         let start = Url::parse(&self.c.start).ok()?;
         let sh = start.host_str()?.to_ascii_lowercase();
         let h = u.host_str()?.to_ascii_lowercase();
-        let main = sh.strip_prefix("www.").unwrap_or(&sh);
-        if h == sh || (self.c.subdomains && (h == main || h.ends_with(&format!(".{main}")))) {
+        let main = site(&sh);
+        if site(&h) == site(&sh) || (self.c.subdomains && (h == main || h.ends_with(&format!(".{main}")))) {
             return Some(true);
         }
         list(&self.c.domains).iter().any(|d| glob(d, &h)).then_some(false)
     }
+}
+
+/// example.com and www.example.com are one site: most start pages redirect from one to the other
+fn site(host: &str) -> &str {
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
+/// the same site whatever the scheme (http -> https), on its usual port or the same odd one
+fn same_site(a: &Url, b: &Url) -> bool {
+    matches!((a.host_str(), b.host_str()), (Some(x), Some(y)) if site(x) == site(y)) && a.port() == b.port()
 }
 
 /// repeated decoded path segment (>= 3 times): /a/a/a/ loops
@@ -1050,6 +1061,7 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
             }
             let (depth, other) = if home { (it.depth + 1, 0) } else { (it.depth + 1, here + 1) };
             if depth > c.depth || other > c.other_depth {
+                seen.remove(l.as_str()); // a later page may link it from nearer (the start site resets the count)
                 continue;
             }
             if let Some(why) = run.path_rule(&l, home, true) {
@@ -1078,4 +1090,19 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
     // one step early (never later); track the count per hop if users hit it
     run.r.stop = stop_why.into();
     Ok(run.r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "no parent folder" and the site limit hold when the start page redirects to https or to / from www
+    #[test]
+    fn www_and_https_are_the_same_site() {
+        let same = |a: &str, b: &str| same_site(&Url::parse(a).unwrap(), &Url::parse(b).unwrap());
+        assert!(same("http://x.org/a/", "https://www.x.org/b"));
+        assert!(same("http://x.org:8080/a/", "http://www.x.org:8080/b"));
+        assert!(!same("http://x.org/", "http://x.org:8080/"), "another port is another server");
+        assert!(!same("http://x.org/", "http://w.x.org/") && !same("http://www.x.org/", "http://www.y.org/"));
+    }
 }

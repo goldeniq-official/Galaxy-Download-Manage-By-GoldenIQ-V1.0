@@ -210,6 +210,12 @@ fn pac_text(url: &str) -> Option<String> {
 /// g7_pac): when the script names SOCKS at all, a DIRECT answer is refused instead (fail closed, council G7),
 /// and the user is told to set the SOCKS proxy by hand. A script that cannot be read counts as naming SOCKS.
 pub fn pac_router(pac_url: Option<String>, auto_detect: bool, auth: ProxyAuth) -> Router {
+    pac_router_or(pac_url, auto_detect, auth, None)
+}
+
+/// `manual`: the proxy typed under the script in Windows' settings. No script found (WPAD ticked, as Windows has it
+/// from the start, or a script host that is down) means that proxy, like Windows does, not a direct connection.
+fn pac_router_or(pac_url: Option<String>, auto_detect: bool, auth: ProxyAuth, manual: Option<String>) -> Router {
     let socks_in_pac = match &pac_url {
         Some(u) => pac_text(u).is_none_or(|t| t.to_ascii_uppercase().contains("SOCKS")),
         None => false, // WPAD: the script location is found by Windows only (documented limit)
@@ -223,8 +229,11 @@ pub fn pac_router(pac_url: Option<String>, auto_detect: bool, auth: ProxyAuth) -
                 return r.clone();
             }
         }
-        let mut r = pac_routes(pac_url.as_deref(), auto_detect, u.as_str(), &auth).unwrap_or_else(|| vec![Route::Direct]);
-        if socks_in_pac {
+        let found = pac_routes(pac_url.as_deref(), auto_detect, u.as_str(), &auth);
+        let by_hand = found.is_none().then(|| manual.as_ref().map(|p| parse_list(p, u.scheme(), &auth))).flatten();
+        let typed = by_hand.is_some();
+        let mut r = found.or(by_hand).unwrap_or_else(|| vec![Route::Direct]);
+        if socks_in_pac && !typed {
             r = r
                 .into_iter()
                 .map(|x| if x == Route::Direct { Route::Block("pac-socks: set the SOCKS proxy in Settings".into()) } else { x })
@@ -241,7 +250,8 @@ pub fn system_router(auth: ProxyAuth) -> Router {
 }
 
 fn system_router_from(cfg: IeConfig, auth: ProxyAuth) -> Router {
-    let pac = (cfg.pac_url.is_some() || cfg.auto_detect).then(|| pac_router(cfg.pac_url.clone(), cfg.auto_detect, auth.clone()));
+    let pac =
+        (cfg.pac_url.is_some() || cfg.auto_detect).then(|| pac_router_or(cfg.pac_url.clone(), cfg.auto_detect, auth.clone(), cfg.proxy.clone()));
     Arc::new(move |u: &url::Url| {
         if let Some(why) = &cfg.unsupported {
             return vec![Route::Block(why.clone())];
@@ -280,6 +290,16 @@ mod tests {
         assert!(matches!(system_router_from(tls, ProxyAuth::None)(&url::Url::parse("https://e.com/").unwrap())[0], Route::Block(_)));
         assert_eq!(env(&[]).proxy, None);
         assert!(matches!(pac_routes(Some("http://wpad/x.pac"), false, "https://e.com/", &ProxyAuth::None).unwrap()[0], Route::Block(_)));
+    }
+    /// a script that cannot be read leaves the proxy typed in Windows' settings in charge
+    #[cfg(windows)]
+    #[test]
+    fn unreachable_pac_uses_the_manual_proxy() {
+        let cfg =
+            |proxy: Option<&str>| IeConfig { pac_url: Some("http://127.0.0.1:1/x.pac".into()), proxy: proxy.map(Into::into), ..Default::default() };
+        let u = url::Url::parse("http://example.com/").unwrap();
+        assert_eq!(system_router_from(cfg(Some("corp:8080")), ProxyAuth::None)(&u), vec![Route::Http("corp:8080".into(), ProxyAuth::None)]);
+        assert!(matches!(system_router_from(cfg(None), ProxyAuth::None)(&u)[0], Route::Block(_)), "no proxy at all: still closed");
     }
     #[test]
     fn proxy_lists() {

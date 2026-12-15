@@ -410,6 +410,22 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// GDM's Run entry exists, whatever it says (an uninstall removes it and keeps settings.json)
+#[cfg(windows)]
+pub fn autostart_present() -> bool {
+    use windows::Win32::System::Registry::*;
+    let (key, name) = (HSTRING::from(r"Software\Microsoft\Windows\CurrentVersion\Run"), HSTRING::from("Galaxy Download Manager"));
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, &key, &name, RRF_RT_ANY, None, None, None).is_ok() }
+}
+
+/// called every second while something downloads: the idle timer starts again, so Windows does not go to sleep in
+/// mid-download (a computer woken by a wake task sleeps again after 2 minutes otherwise). The screen may turn off.
+#[cfg(windows)]
+pub fn stay_awake() {
+    use windows::Win32::System::Power::{SetThreadExecutionState, ES_SYSTEM_REQUIRED};
+    unsafe { SetThreadExecutionState(ES_SYSTEM_REQUIRED) };
+}
+
 /// Windows says the current internet connection is metered (Q-05: sync waits for an unmetered one)
 #[cfg(windows)]
 pub fn metered() -> bool {
@@ -466,7 +482,9 @@ pub fn play(sound: &str) {
 
 /// Q-04 "wake to download": one Task Scheduler task per queue with `wake` on, run as the user (not elevated),
 /// WakeToRun + AC power only (never on battery); its action starts `gdm.exe --background`, whose scheduler then
-/// starts the queue. Off by default; a queue without wake (or without a timed start) has no task.
+/// starts the queue. Off by default; a queue without wake (or without a timed start) has no task. GDM itself is the
+/// task's program when the task starts it: a time limit or "stop on battery" would kill GDM in mid-download, so
+/// there is neither (PT0S = no limit; it was 5 minutes until 2026-12-15).
 pub fn wake_task_xml(q: &crate::queue::Queue, exe: &Path) -> Option<String> {
     let sch = &q.schedule;
     if !q.wake || !sch.enabled {
@@ -497,10 +515,10 @@ pub fn wake_task_xml(q: &crate::queue::Queue, exe: &Path) -> Option<String> {
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <WakeToRun>true</WakeToRun>
     <StartWhenAvailable>false</StartWhenAvailable>
-    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <Enabled>true</Enabled>
   </Settings>
   <Actions Context="Author"><Exec><Command>{exe}</Command><Arguments>--background</Arguments></Exec></Actions>
@@ -537,6 +555,10 @@ pub fn sync_wake_tasks(old: &[crate::queue::Queue], new: &[crate::queue::Queue])
     use std::os::windows::process::CommandExt;
     // schtasks.exe is a console program: started from GUI gdm.exe without this, each run flashes a console window
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // a debug build or a run on its own data folder never touches the installed GDM's tasks
+    if cfg!(debug_assertions) || std::env::var_os("GDM_DATA").is_some() {
+        return;
+    }
     let Ok(exe) = std::env::current_exe() else { return };
     let jobs = wake_changes(old, new, &exe);
     if jobs.is_empty() {
@@ -613,7 +635,9 @@ mod tests {
         let c = wake_changes(&plain, &waking, exe);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].0, wake_task_name("main"));
-        assert!(c[0].1.is_some(), "wake on: create");
+        let xml = c[0].1.as_deref().expect("wake on: create");
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S<"), "Task Scheduler must never kill GDM while it downloads: {xml}");
+        assert!(xml.contains("<StopIfGoingOnBatteries>false<"), "{xml}");
         assert!(wake_changes(&waking, &waking, exe).is_empty(), "same task: left alone");
         assert_eq!(wake_changes(&waking, &plain, exe), vec![(wake_task_name("main"), None)], "wake off: delete");
         assert_eq!(wake_changes(&waking, &plain[1..], exe), vec![(wake_task_name("main"), None)], "queue deleted: delete");
@@ -630,7 +654,7 @@ mod tests {
         for need in [
             "<WakeToRun>true</WakeToRun>",
             "<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>",
-            "<StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>",
+            "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>", // unplugged in mid-download: a kill would be worse
             "<RunLevel>LeastPrivilege</RunLevel>",
             "<Monday/><Sunday/>",
             "T02:30:00",
