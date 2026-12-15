@@ -342,6 +342,10 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
         { key: "chrome", name: "Chrome", installed: true, connected: P.get("browsers") !== "0", available: true },
         { key: "edge", name: "Edge", installed: true, connected: false, available: true },
         { key: "firefox", name: "Firefox", installed: true, connected: false, available: false },
+        // &browsers=all: every browser GDM knows (gdm-bridge browsers.rs), for the onboarding step 2 height
+        ...(P.get("browsers") === "all"
+          ? ["Brave", "Vivaldi", "Opera"].map((name) => ({ key: name.toLowerCase(), name, installed: true, connected: false, available: true }))
+          : []),
       ];
     case "add_extension":
       return args.browser === "firefox" ? null : args.browser === "edge" ? "edge://extensions" : "chrome://extensions";

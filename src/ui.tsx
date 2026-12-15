@@ -27,8 +27,17 @@ export function Tabs<T extends string>({ value, items, label, onChange }: { valu
   const box = useRef<HTMLDivElement>(null);
   const [cap, setCap] = useState<{ x: number; w: number } | null>(null);
   useLayoutEffect(() => {
-    const b = box.current?.children[at + 1] as HTMLElement | undefined; // [0] is the capsule
-    if (b) setCap({ x: b.offsetLeft, w: b.offsetWidth });
+    const el = box.current;
+    if (!el) return;
+    const measure = () => {
+      const b = el.children[at + 1] as HTMLElement | undefined; // [0] is the capsule
+      if (b) setCap((c) => (c && c.x === b.offsetLeft && c.w === b.offsetWidth ? c : { x: b.offsetLeft, w: b.offsetWidth }));
+    };
+    measure();
+    // labels change width when the language switches or the Khmer font arrives: the capsule stuck out past the bar
+    const ro = new ResizeObserver(measure);
+    for (const b of Array.from(el.children).slice(1)) ro.observe(b);
+    return () => ro.disconnect();
   }, [at, items.length, value]);
   const onKey = (e: RKE<HTMLDivElement>) => {
     const n = items.length;

@@ -1016,3 +1016,38 @@ test("one shape for buttons (contract §3): every painted button from 30 px up i
   }
   expect(odd).toEqual([]);
 });
+
+test("onboarding: each step hangs from the same top, as tall as its content; six browsers stay inside the card", async ({ page }) => {
+  for (const lang of ["km", "en"]) {
+    await open(page, `scene=empty&onboarded=0&browsers=all&lang=${lang}`, 1100, 700);
+    const tops: number[] = [];
+    for (let step = 1; step <= 3; step++) {
+      const m = await page.evaluate(() => {
+        const c = document.querySelector(".ob > .card")!.getBoundingClientRect();
+        const foot = document.querySelector(".ob > .card > .mfoot")!.getBoundingClientRect();
+        const prev = document.querySelector(".ob > .card > .mfoot")!.previousElementSibling!.getBoundingClientRect();
+        return { top: c.top, inside: foot.bottom <= c.bottom + 0.5, empty: foot.top - prev.bottom };
+      });
+      tops.push(Math.round(m.top));
+      expect(m.inside, `${lang} step ${step}: buttons inside the card`).toBe(true);
+      expect(m.empty, `${lang} step ${step}: no empty band above the buttons`).toBeLessThanOrEqual(32);
+      if (step < 3) await page.locator(".ob .btn-p").click();
+    }
+    expect(new Set(tops).size, `${lang}: the card top does not move`).toBe(1);
+  }
+});
+
+test("tabs: the capsule follows its button when the labels change width (language switch in onboarding)", async ({ page }) => {
+  await open(page, "scene=empty&onboarded=0&lang=km", 1100, 700);
+  const fit = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll(".tabs")].map((t) => {
+        const c = t.querySelector(".tabs-cap")!.getBoundingClientRect();
+        const b = t.querySelector("[aria-checked=true]")!.getBoundingClientRect();
+        return Math.abs(c.left - b.left) + Math.abs(c.right - b.right) <= 1.5; // offsetLeft rounds to whole px
+      }),
+    );
+  await expect.poll(fit).toEqual([true, true]);
+  await page.locator(".tabs .tab", { hasText: "English" }).click();
+  await expect.poll(fit).toEqual([true, true]);
+});
