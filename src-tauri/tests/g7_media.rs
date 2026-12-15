@@ -290,7 +290,10 @@ fn media_probe_future_stays_small() {
     let d = std::env::temp_dir().join(format!("gdm-futsize-{}", std::process::id()));
     let a = Arc::new(App::open(&d).unwrap());
     let size = std::mem::size_of_val(&a.media_probe("https://example.com/"));
+    // the shared runner of yt-dlp/ffmpeg/ffprobe: every media future that awaits it carries its size
+    let run = std::mem::size_of_val(&gdm_app::media::run_component(&d, "x", &[], &d, 1, std::time::Duration::from_secs(1)));
     drop(a);
     let _ = std::fs::remove_dir_all(&d);
     assert!(size <= 4096, "media_probe future is {size} bytes: box the heavy part");
+    assert!(run <= 4096, "run_component future is {run} bytes: keep big buffers off it");
 }

@@ -297,7 +297,8 @@ pub async fn run_component(data: &Path, exe: &str, args: &[String], cwd: &Path, 
     });
     let read = async {
         let mut buf = Vec::new();
-        let mut chunk = [0u8; 65536];
+        // on the heap: an array held across .await made this future, and every caller's, 64 KB bigger
+        let mut chunk = vec![0u8; 65536];
         loop {
             let n = out.read(&mut chunk).await.map_err(|e| e.to_string())?;
             if n == 0 {
