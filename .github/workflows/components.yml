@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: RPL-1.5
+# The video helpers' signed list (components.json + .sig) on the LATEST release, without a new GDM release:
+# for a release that has none (v1.0.0), a newer yt-dlp (sites change and an old yt-dlp stops working), or a
+# list near its 180-day expiry. Started by hand: gh workflow run components.yml
+name: components
+
+on:
+  workflow_dispatch:
+
+permissions: read-all
+
+jobs:
+  components:
+    runs-on: windows-2025
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        with:
+          version: 11.15.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile
+      - name: signed components.json onto the latest release
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/components.mjs out
+          pnpm tauri signer sign out/components.json
+          $tag = gh release view --repo $env:GITHUB_REPOSITORY --json tagName -q .tagName
+          gh release upload $tag out/components.json out/components.json.sig --clobber --repo $env:GITHUB_REPOSITORY

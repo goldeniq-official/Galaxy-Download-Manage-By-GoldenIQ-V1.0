@@ -169,6 +169,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           $v = $env:GITHUB_REF_NAME.TrimStart('v')
           $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME"
@@ -185,6 +186,10 @@ jobs:
           $m = [ordered]@{ version = $v; channel = $(if ($v -match '-') { 'beta' } else { 'stable' }); expires = [int][double]::Parse((Get-Date).AddDays(90).ToUniversalTime().Subtract([datetime]'1970-01-01').TotalSeconds); security = [bool]$notes.security; notes_km = $notes.km; notes_en = $notes.en; notes = $notes.en; pub_date = (Get-Date).ToUniversalTime().ToString('o'); platforms = $platforms }
           $m | ConvertTo-Json -Depth 5 -Compress | Set-Content -NoNewline -Encoding utf8NoBOM out/latest.json
           pnpm tauri signer sign out/latest.json
+          # the video helpers' signed list (components.rs MANIFEST_URL reads it from the latest release): without it every
+          # "Set up the video helpers" fails with 404 (v1.0.0 shipped without one, found 2026-12-15)
+          node scripts/components.mjs out
+          pnpm tauri signer sign out/components.json
           # LF lines: with CRLF, `sha256sum -c` (Linux) and `shasum -c` (macOS) fail on every file (v1.0.0 draft, 2026-11-15)
           ((Get-ChildItem out -File | Where-Object Name -notmatch '\.sig$' | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }) -join "`n") + "`n" | Set-Content -NoNewline -Encoding utf8NoBOM out/SHA256SUMS.txt
       - name: the sums check out with sha256sum -c, as a Linux or macOS user runs it
