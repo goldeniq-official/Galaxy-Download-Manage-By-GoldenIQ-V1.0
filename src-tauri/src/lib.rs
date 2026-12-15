@@ -1137,19 +1137,10 @@ async fn pause_all(app: A<'_>) -> R<()> {
 
 #[tauri::command]
 fn resume_all(app: A) -> R<()> {
-    resume_paused(app.inner())
+    app.resume_paused()
 }
 
 /// toolbar and tray "Resume all": every download the user paused (one that stopped on an error keeps its reason)
-fn resume_paused(app: &Arc<App>) -> R<()> {
-    // the first term matches the partial index of unfinished rows (jobs_open): a million finished rows are not read
-    let ids = lock(&app.engine.store)
-        .ids_where("state NOT IN ('complete', 'unprotected') AND state = 'paused' AND (error_code IS NULL OR error_code = 'User')")?;
-    for id in ids {
-        app.start(&id, Unverified::Ask);
-    }
-    Ok(())
-}
 
 #[tauri::command]
 fn open_link(key: String) -> R<()> {
@@ -1830,7 +1821,7 @@ GDM cannot open its data and will close.
                         let _ = rebuild_tray(h, &a2);
                     }
                     "resume" => {
-                        let _ = resume_paused(&a2);
+                        let _ = a2.resume_paused();
                     }
                     "quit" => quit(h, a2.clone()),
                     _ => {}

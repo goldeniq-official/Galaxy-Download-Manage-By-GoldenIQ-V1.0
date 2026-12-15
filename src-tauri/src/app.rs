@@ -1222,6 +1222,17 @@ impl App {
         }
     }
 
+    /// [Resume all] and the restart after sleep: what the user (or nothing) paused, never a failed download
+    pub fn resume_paused(self: &Arc<Self>) -> Result<(), String> {
+        // the first term matches the partial index of unfinished rows (jobs_open): a million finished rows are not read
+        let ids = lock(&self.engine.store)
+            .ids_where("state NOT IN ('complete', 'unprotected') AND state = 'paused' AND (error_code IS NULL OR error_code = 'User')")?;
+        for id in ids {
+            self.start(&id, Unverified::Ask);
+        }
+        Ok(())
+    }
+
     pub async fn pause_all(self: &Arc<Self>, user: bool) {
         let ids: Vec<String> = lock(&self.runs).keys().cloned().collect();
         for id in ids {
