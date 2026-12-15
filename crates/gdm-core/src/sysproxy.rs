@@ -230,10 +230,13 @@ fn pac_router_or(pac_url: Option<String>, auto_detect: bool, auth: ProxyAuth, ma
             }
         }
         let found = pac_routes(pac_url.as_deref(), auto_detect, u.as_str(), &auth);
-        let by_hand = found.is_none().then(|| manual.as_ref().map(|p| parse_list(p, u.scheme(), &auth))).flatten();
-        let typed = by_hand.is_some();
-        let mut r = found.or(by_hand).unwrap_or_else(|| vec![Route::Direct]);
-        if socks_in_pac && !typed {
+        // an empty list (a proxy for http only, asked for https) is a direct connection: said here, so that the
+        // SOCKS rule below sees it
+        let mut r = found
+            .or_else(|| manual.as_ref().map(|p| parse_list(p, u.scheme(), &auth)))
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| vec![Route::Direct]);
+        if socks_in_pac {
             r = r
                 .into_iter()
                 .map(|x| if x == Route::Direct { Route::Block("pac-socks: set the SOCKS proxy in Settings".into()) } else { x })
@@ -300,6 +303,9 @@ mod tests {
         let u = url::Url::parse("http://example.com/").unwrap();
         assert_eq!(system_router_from(cfg(Some("corp:8080")), ProxyAuth::None)(&u), vec![Route::Http("corp:8080".into(), ProxyAuth::None)]);
         assert!(matches!(system_router_from(cfg(None), ProxyAuth::None)(&u)[0], Route::Block(_)), "no proxy at all: still closed");
+        let https = url::Url::parse("https://example.com/").unwrap();
+        let r = system_router_from(cfg(Some("http=corp:8080")), ProxyAuth::None)(&https);
+        assert!(matches!(r.as_slice(), [Route::Block(_)]), "a proxy for http only says nothing about https: still closed, {r:?}");
     }
     #[test]
     fn proxy_lists() {
