@@ -730,6 +730,15 @@ test("v2 a reused download window follows its second job to the end, and a faile
   await expect(page.locator(".pbig")).toHaveText("100%");
 });
 
+test("a stopped row's reason keeps room beside its button: it takes the empty time-left cell", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  const w = await page.locator(".row .st", { has: page.locator(".act", { hasText: "Open in browser" }) }).first().locator(".tx").evaluate((e) => e.clientWidth);
+  expect(w).toBeGreaterThan(80); // 15 px before: one letter
+  // the columns after it stay under their headers
+  const x = await page.evaluate(() => [...document.querySelectorAll(".row")].slice(0, 12).map((r) => Math.round(r.lastElementChild!.getBoundingClientRect().left)));
+  expect(new Set(x).size).toBe(1);
+});
+
 test("v2 window C: a program opens its folder on Enter; Open asks before running it", async ({ page }) => {
   await open(page, "w=dl&mockState=c&lang=en", 520, 388);
   await expect(page.locator(".psafe")).toContainText("SHA-256 a3f1…9c02");

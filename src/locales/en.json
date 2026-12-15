@@ -337,8 +337,8 @@
     "finish": "Done"
   },
   "q": {
-    "main": "Main download queue",
-    "sync": "Synchronization queue",
+    "main": "Main queue",
+    "sync": "Sync queue",
     "none": "No queue",
     "start": "Start queue",
     "stop": "Stop queue",

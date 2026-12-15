@@ -805,7 +805,11 @@ function RowView({ r, idx, sel, focusable, onWhy, cols, grid, onClick, onMenu }:
         onMenu(e.clientX, e.clientY);
       }}
     >
-      {cols.map((c) => {
+      {cols.map((c, ci) => {
+        // a stopped row has no time left: its reason takes that empty cell too (beside "Open in browser" the reason
+        // was cut to one letter)
+        const wide = !running && !(isDone(r) && st.tone === "done") && cols[cols.indexOf("speed") + 1] === "eta";
+        if (c === "eta" && wide && cols[ci - 1] === "speed") return null;
         switch (c) {
           case "name":
             return (
@@ -858,7 +862,7 @@ function RowView({ r, idx, sel, focusable, onWhy, cols, grid, onClick, onMenu }:
             );
         }
         return (
-          <span key={c} role="gridcell" className={running ? "num" : "st " + st.tone}>
+          <span key={c} role="gridcell" aria-colspan={wide ? 2 : undefined} style={wide ? { gridColumn: "span 2" } : undefined} className={running ? "num" : "st " + st.tone}>
             {running ? (
               speed(l.speed)
             ) : isDone(r) && st.tone === "done" ? (
