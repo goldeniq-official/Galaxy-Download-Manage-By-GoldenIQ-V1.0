@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: RPL-1.5
 //! §07 update state machine for the GitHub build (the Store build compiles this out: feature `store`).
 //! U-01: before Tauri's updater runs, GDM checks its own signed manifest: minisign signature with the key
-//! compiled into this binary, version > the highest version ever seen on this channel (no downgrade),
+//! compiled into this binary, version > the running one and >= the highest version ever seen (no downgrade;
+//! equal re-stages an update a restart or failed install lost, council 2026-12-15),
 //! not expired, right channel. Tauri then verifies the installer's own minisign signature.
 //! U-02: install only when idle (no running job for 2 minutes), on "Restart now", or on quit.
 use serde::{Deserialize, Serialize};
@@ -146,15 +147,17 @@ pub fn verify_manifest(body: &[u8], sig_b64: &str, pubkey_b64: &str, now: i64, c
         return Err(Reject::Channel);
     }
     let (new, seen, cur) = (vkey(&m.version).ok_or(Reject::Format)?, vkey(highest_seen), vkey(env!("CARGO_PKG_VERSION")));
-    if seen.is_some_and(|s| new <= s) || cur.is_some_and(|c| new <= c) {
+    // equal to highest_seen is allowed: that version was verified before, is newer than this binary, and was only
+    // staged in memory (a restart or failed install lost it). Below highest_seen stays refused (rollback).
+    if seen.is_some_and(|s| new < s) || cur.is_some_and(|c| new <= c) {
         return Err(Reject::NotNewer);
     }
     Ok(m)
 }
 
 /// after Reject::NotNewer: "latest" only when no version above this binary was ever accepted. highest_seen rises
-/// when an update is staged; a restart or failed install before it ran leaves it above the running version, and
-/// then GDM is not on the latest version (security review 2026-12-15): no claim, as before
+/// when an update is staged; if it is above the running version, the manifest served now is older than one already
+/// verified (an older release or a replay), so GDM is not on the latest version (security review 2026-12-15)
 pub fn not_newer_state(highest_seen: &str) -> State {
     if vkey(highest_seen) > vkey(env!("CARGO_PKG_VERSION")) {
         State::Idle
@@ -280,7 +283,17 @@ mod tests {
         assert_eq!(verify_manifest(forged.as_bytes(), SIG, TEST_PUB, NOW, "stable", "0.9.0"), Err(Reject::Signature), "forged manifest");
         assert_eq!(verify_manifest(BODY, SIG, PUBKEY, NOW, "stable", "0.9.0"), Err(Reject::Signature), "signed with another key");
         assert_eq!(verify_manifest(BODY, "AAAA", TEST_PUB, NOW, "stable", "0.9.0"), Err(Reject::Signature), "garbage signature");
-        assert_eq!(verify_manifest(BODY, SIG, TEST_PUB, NOW, "stable", "99.0.1"), Err(Reject::NotNewer), "same version (replay)");
+        assert!(
+            verify_manifest(BODY, SIG, TEST_PUB, NOW, "stable", "99.0.1").is_ok(),
+            "highest seen, newer than this binary: re-staged after a restart"
+        );
+        assert_eq!(
+            verify_manifest(BODY, SIG, TEST_PUB, 2_000_000_000, "stable", "99.0.1"),
+            Err(Reject::Expired),
+            "re-staging still needs an unexpired manifest"
+        );
+        let forged_same = String::from_utf8_lossy(BODY).replace("stable", "beta");
+        assert_eq!(verify_manifest(forged_same.as_bytes(), SIG, TEST_PUB, NOW, "stable", "99.0.1"), Err(Reject::Signature), "and a valid signature");
         assert_eq!(verify_manifest(BODY, SIG, TEST_PUB, NOW, "stable", "100.0.0"), Err(Reject::NotNewer), "downgrade below highest seen");
         assert_eq!(verify_manifest(BODY, SIG, TEST_PUB, 2_000_000_000, "stable", "0.9.0"), Err(Reject::Expired));
         assert!(verify_manifest(BODY, SIG, TEST_PUB, NOW, "beta", "0.9.0").is_ok(), "beta takes stable");
