@@ -214,10 +214,13 @@ fn n04_type_extension_routes_volumes_but_never_hides_danger() {
 fn long_names_truncated_keep_extension() {
     let n = sanitize(&format!("{}.mp4", "ក".repeat(400)));
     assert!(n.encode_utf16().count() <= 200 && n.ends_with(".mp4"), "{n}");
-    // Linux/macOS: 255 bytes (a Khmer character is 3); Windows keeps the 200 UTF-16 units
-    assert!(cfg!(windows) || n.len() <= 255, "{} bytes", n.len());
+    // Linux/macOS: 255 bytes (a Khmer character is 3) for the longest working name too, "<name>.part.gdm.tmp";
+    // Windows keeps the 200 UTF-16 units (213 with that suffix)
+    let work = |n: &str| format!("{n}.part.gdm.tmp");
+    assert!(cfg!(windows) || work(&n).len() <= 255, "{} bytes", work(&n).len());
     let k = sanitize(&format!("{}.mp4", "ក".repeat(90)));
-    assert!(k.ends_with(".mp4") && (cfg!(windows) || k.len() <= 255), "{} bytes", k.len());
+    assert!(k.ends_with(".mp4") && (cfg!(windows) || work(&k).len() <= 255), "{} bytes", work(&k).len());
+    assert!(work(&n).encode_utf16().count() <= 255);
 }
 
 /// stable stand-in for the weekly cargo-fuzz campaign: 200 000 seeded random names built from hostile pieces

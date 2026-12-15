@@ -904,6 +904,7 @@ async fn run_worker(
     };
     // bytes THIS response may deliver: never past the lease end, never past its own Content-Range end, never past
     // the declared total; a body that keeps going past that is LongBody (E-01/E-03)
+    let from = *next;
     let declared = if resp.status() == StatusCode::PARTIAL_CONTENT { http::content_range(resp.headers()).map(|(_, b, _)| b + 1) } else { None };
     let promised = match (ranged, declared) {
         (true, Some(d)) => end.min(d),
@@ -952,7 +953,11 @@ async fn run_worker(
             chunk = body.next() => match chunk {
                 None => {
                     flush_buf!();
-                    if sh.total.is_some() && *next < end { return Err(WErr::Retry("short body".into())); }
+                    // a reply that delivered all its Content-Range declared, only less than asked (servers that
+                    // cap range replies): not a failure, the segment's next request asks for the rest. Under 64 KiB
+                    // it still counts as one: a server giving a byte per reply would otherwise never fail the job
+                    let capped = ranged && *next >= promised && *next - from >= 64 * 1024;
+                    if sh.total.is_some() && *next < end && !capped { return Err(WErr::Retry("short body".into())); }
                     return Ok(());
                 }
                 Some(Err(e)) => { flush_buf!(); return Err(WErr::Retry(format!("{e} {:?}", std::error::Error::source(&e).map(|s| s.to_string())))); }

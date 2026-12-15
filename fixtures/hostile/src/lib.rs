@@ -11,6 +11,7 @@
 //!   /infinite      200, no length, body never ends                     (E-03)
 //!   /overlong      206 correct Content-Range, then extra bytes          (invariant 5)
 //!   /short         206, body ends early, connection closed
+//!   /capped?cap=N  206 of at most N bytes per reply, Content-Range says so (servers that cap range replies)
 //!   /bad-cr        206 with Content-Range start != requested start     (invariant 5)
 //!   /to-end        206 from the requested start to the END of the file (range end ignored)
 //!   /expiring      302 to a new /signed?tok=N link per visit; a link serves `after` requests, then 403
@@ -322,6 +323,13 @@ Accept-Ranges: bytes
                 s.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {a}-{}/{size}\r\nContent-Length: {}\r\nETag: \"s{seed}-{size}\"\r\n\r\n", b - 1, b - a).as_bytes()).await?;
                 send_bytes(s, seed, a, a + (b - a) / 2, 0, None).await?;
                 Ok(false)
+            }
+            "/capped" => {
+                let (a, b) = clamp(range, size);
+                let b = b.min(a + num("cap", 256 * 1024).max(1));
+                s.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {a}-{}/{size}\r\nContent-Length: {}\r\nETag: \"c{seed}-{size}\"\r\n\r\n", b - 1, b - a).as_bytes()).await?;
+                send_bytes(s, seed, a, b, 0, None).await?;
+                Ok(true)
             }
             "/to-end" => {
                 // ignores the range END (some real servers): 206 from the asked start to the end of the file

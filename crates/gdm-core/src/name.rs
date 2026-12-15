@@ -7,8 +7,9 @@ use unicode_normalization::UnicodeNormalization;
 const MAX_UTF16: usize = 200;
 /// Linux/macOS name limit (ext4, APFS: 255 bytes): a Khmer character is 1 UTF-16 unit but 3 UTF-8 bytes, so
 /// ~85 Khmer characters already failed with ENAMETOOLONG. Windows counts UTF-16 units only (a unit is at
-/// most 3 UTF-8 bytes, so the Windows value never binds).
-const MAX_BYTES: usize = if cfg!(unix) { 255 } else { MAX_UTF16 * 3 };
+/// most 3 UTF-8 bytes, so the Windows value never binds). The working names add up to 13 bytes (".part.gdm.tmp"
+/// of the sidecar's atomic write): a 255-byte name could not create its .part (ENAMETOOLONG).
+const MAX_BYTES: usize = if cfg!(unix) { 255 - ".part.gdm.tmp".len() } else { MAX_UTF16 * 3 };
 const DANGEROUS: &[&str] = &[
     "exe",
     "msi",

@@ -113,6 +113,31 @@ async fn e02_file_changed_mid_download_pauses_never_complete() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_caps_range_replies_is_not_a_failure() {
+    // every reply delivers all its Content-Range declares, only less than asked (http.rs range_ok): the worker asks
+    // for the rest. Counted as "short body" failures, 1 MiB of progress never came between them: TooManyRetries
+    let a = fx().await;
+    let t = engine("cap", quick());
+    let (_, r) = t.get(&a.url(&format!("/capped?size={}&seed=29&cap=262144", 4 * MIB))).await;
+    assert_eq!(r.expect("downloads in 256 KiB replies").sha256, expected_sha256(29, 4 * MIB));
+    // a byte-sized drip per reply still fails the job instead of asking forever
+    let (_, r) = t.get(&a.url(&format!("/capped?size={}&seed=30&cap=100", 4 * MIB))).await;
+    assert!(matches!(r, Err(Fail::TooManyRetries(_))), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e02_start_over_after_the_file_changed_downloads_the_new_file() {
+    // "Start over" on FileChanged (status.ts): the job has a validator, and Restart was honoured only without one,
+    // so every click resumed under the old ETag and stopped with FileChanged again
+    let a = fx().await;
+    let t = engine("e02r", quick());
+    let (id, r) = t.get(&a.url(&format!("/etag-change?size={}&seed=27&after=1&rate=4000000", 16 * MIB))).await;
+    assert_eq!(r.unwrap_err(), Fail::FileChanged);
+    let o = t.engine.run(&id, Unverified::Restart, None).await.expect("start over downloads the file as it is now");
+    assert_eq!(o.sha256, expected_sha256(28, 16 * MIB));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn e02_changed_between_sessions_is_detected_on_resume() {
     // the job checkpoints under ETag A, the process "restarts", the server now serves ETag B (same size)
     let a = fx().await;

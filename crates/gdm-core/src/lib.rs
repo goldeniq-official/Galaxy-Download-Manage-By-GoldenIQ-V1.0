@@ -358,6 +358,9 @@ impl Engine {
                 // the recovered job keeps exactly its own name (its .part is on disk): no counter
                 let name = st.insert_job(&j, &|_| false).map_err(Fail::Io)?;
                 if name != sc.name {
+                    // another job in the list holds the name: the row just made would be an empty "x (1)" that
+                    // downloads from zero under a new name, never this .part
+                    st.delete_jobs(std::slice::from_ref(&sc.job)).map_err(Fail::Io)?;
                     continue;
                 }
                 st.save_checkpoint(&sc.job, &sc.final_url, sc.validator.as_deref(), Some(sc.total), sc.epoch, &sc.segs).map_err(Fail::Io)?;
@@ -570,12 +573,12 @@ impl Engine {
             segs,
         });
         let progress = resume.as_ref().is_some_and(|r| r.segs.iter().any(|s| s[2] > s[0]));
-        if progress && job.validator.is_none() {
-            match unverified {
-                Unverified::Ask => return Err(Fail::NeedsDecision("no strong validator: restart (default) or continue unverified".into())),
-                Unverified::Restart => resume = None,
-                Unverified::SameSession | Unverified::Continue => {}
-            }
+        // Restart is the user's "Start over", with or without a validator: after FileChanged, SizeChanged or
+        // HashMismatch the job has one, and resuming under it only stopped with the same error again
+        if matches!(unverified, Unverified::Restart) {
+            resume = None;
+        } else if progress && job.validator.is_none() && matches!(unverified, Unverified::Ask) {
+            return Err(Fail::NeedsDecision("no strong validator: restart (default) or continue unverified".into()));
         }
         // The .part (N-03, N-10). A job that never created one must not adopt a file it finds there, except an
         // empty single-link file (its own crash between create and recording the file id: nothing to lose).

@@ -53,6 +53,29 @@ async fn d01_truncated_database_restored_and_jobs_recovered() {
     );
 }
 
+/// a sidecar whose name another job in the list already holds is not recovered, and leaves no row behind (an
+/// empty "x (1)" job was committed, then skipped: resuming it downloaded from zero under the other name)
+#[tokio::test(flavor = "multi_thread")]
+async fn d01_a_sidecar_whose_name_is_taken_leaves_no_empty_job() {
+    let a = Fixture::start("127.0.0.1:0").await;
+    let root = tmpdir("d01n");
+    let dl = root.join("Downloads");
+    std::fs::create_dir_all(&dl).unwrap();
+    let e = Engine::open(&root.join("data").join("gdm.db"), quick()).unwrap();
+    let id = e.add(NewJob { url: a.url(&format!("/p/{}/52/1500000/c.bin", 48 * MIB)), dir: dl.clone(), typed: true, ..Default::default() }).unwrap();
+    run_until_checkpoint(&e, &id, Unverified::Ask, Duration::from_secs(20)).await;
+    let mut j = e.job(&id).unwrap();
+    {
+        // the row is lost (an older backup), and another job now holds the name in that folder
+        let mut st = e.store.lock().unwrap();
+        st.delete_jobs(std::slice::from_ref(&id)).unwrap();
+        j.id = "someone-else".into();
+        assert_eq!(st.insert_job(&j, &|_| false).unwrap(), "c.bin");
+    }
+    assert_eq!(e.recover_sidecars(std::slice::from_ref(&dl)).unwrap(), Vec::<String>::new());
+    assert!(e.job(&id).is_err(), "no empty duplicate job: {:?}", e.job(&id).map(|j| j.name));
+}
+
 #[test]
 fn d02_newer_schema_opens_read_only() {
     let root = tmpdir("d02");
@@ -198,6 +221,28 @@ async fn l01_job_limit_under_global() {
     // and at 249 841 B/s on the macOS Intel runner: the time includes start, sha256 and fsync next to the 10 s
     // global-limit test); the upper bound is the guarantee
     assert!((125_000.0..=525_000.0).contains(&rate), "{rate:.0} B/s vs job limit 500 000");
+}
+
+/// a limit the user lifts reaches connections that are already paying for a chunk or waiting their turn: at
+/// 1 KB/s, three 64 KiB chunks were ~190 s of sleeps that set_rate(0) did not shorten
+#[tokio::test(flavor = "multi_thread")]
+async fn l01_a_lifted_limit_frees_the_waiting_connections_at_once() {
+    let b = Bucket::new(1024);
+    let t0 = Instant::now();
+    let takers: Vec<_> = (0..3)
+        .map(|_| {
+            tokio::spawn({
+                let b = b.clone();
+                async move { b.take(64 * 1024).await }
+            })
+        })
+        .collect();
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    b.set_rate(0);
+    for h in takers {
+        h.await.unwrap();
+    }
+    assert!(t0.elapsed() < std::time::Duration::from_secs(3), "{:?} after the limit was lifted", t0.elapsed());
 }
 
 /// a database that is only unavailable (held exclusively by another process: a second GDM, a backup tool) is an
