@@ -72,3 +72,22 @@ async fn r01_refresh_flow_candidate_probe_decide() {
     a.pause(&nid).await;
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// [Paste address] takes web addresses only: a pasted file:/javascript: never becomes the job's new source
+#[test]
+fn r02_paste_takes_web_addresses_only() {
+    let d = std::env::temp_dir().join(format!("gdm-rp-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let a = App::open(&d.join("data")).unwrap();
+    std::fs::create_dir_all(d.join("dl")).unwrap();
+    let id = a.engine.add(gdm_core::NewJob { url: "https://example.com/a.bin".into(), dir: d.join("dl"), ..Default::default() }).unwrap();
+    for bad in ["file:///C:/Windows/win.ini", "javascript:alert(1)", "ftp://example.com/a.bin", "not a link"] {
+        assert_eq!(a.refresh_paste(&id, bad), Err("bad-url".to_string()), "{bad}");
+        assert!(lock(&a.refresh).get(&id).is_none(), "{bad} left a candidate");
+    }
+    assert!(a.refresh_paste("no-such-job", "https://example.com/b.bin").is_err());
+    a.refresh_paste(&id, "  https://example.com/b.bin  ").unwrap();
+    assert_eq!(lock(&a.refresh).get(&id).unwrap().url, "https://example.com/b.bin");
+    drop(a);
+    let _ = std::fs::remove_dir_all(&d);
+}
