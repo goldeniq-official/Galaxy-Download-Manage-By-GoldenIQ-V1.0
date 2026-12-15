@@ -166,9 +166,19 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
 
 pub use gdm_bridge::browsers::browsers;
 
-/// volume checks for the download folder (onboarding step 3, plan-ux §4): filesystem and free bytes
+/// volume checks for the download folder (onboarding step 1, plan-ux §4): filesystem and free bytes. The name is
+/// only for the warning about Windows' "from the internet" mark, so it is empty on macOS and Linux (an ordinary
+/// apfs or ext4 disk got that warning)
 pub fn folder_check(dir: &Path) -> (String, u64) {
-    let fs = std::fs::File::open(dir).map(|f| gdm_core::fsx::fs_name(&f)).unwrap_or_default();
+    #[cfg(windows)]
+    let fs = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS: without it Windows refuses to open a folder and the name was always empty
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(0x0200_0000).open(dir);
+        f.map(|f| gdm_core::fsx::fs_name(&f)).unwrap_or_default()
+    };
+    #[cfg(unix)]
+    let fs = String::new();
     (fs, gdm_core::fsx::free_space(dir))
 }
 
@@ -606,6 +616,15 @@ pub fn sync_wake_tasks(old: &[crate::queue::Queue], new: &[crate::queue::Queue])
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// the onboarding warning (not NTFS: no Mark of the Web) needs the volume's name
+    #[cfg(windows)]
+    #[test]
+    fn folder_check_names_the_file_system() {
+        let (fs, free) = folder_check(&std::env::temp_dir());
+        assert!(matches!(fs.as_str(), "NTFS" | "ReFS"), "{fs:?}");
+        assert!(free > 0);
+    }
+
     /// X-02: nothing the WebView sends becomes a file:, UNC, smb: or custom-scheme launch
     #[test]
     fn x02_only_fixed_links_and_http_pages() {
