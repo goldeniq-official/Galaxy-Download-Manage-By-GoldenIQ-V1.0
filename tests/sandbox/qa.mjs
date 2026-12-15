@@ -102,7 +102,7 @@ class Cdp {
   }
   async eval(expr) {
     const r = await this.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    if (r.exceptionDetails) throw new Error(String(r.exceptionDetails.exception?.description ?? r.exceptionDetails.exception?.value ?? r.exceptionDetails.text));
     return r.result.value;
   }
   close() {
@@ -268,9 +268,11 @@ let gdm = null; // Cdp to GDM's main window (hidden or not: commands work either
 const gdmProcs = () => pwsh("@(Get-Process gdm -ErrorAction SilentlyContinue).Count");
 const killGdm = () => pwsh("Stop-Process -Name gdm -Force -ErrorAction SilentlyContinue; Start-Sleep 2");
 const isDlUrl = (t) => t.url.includes("w=dl");
+// the main window by its exact address: a small window made ready at start is about:blank for a moment
+const isMain = (u) => /^http:\/\/tauri\.localhost\/(index\.html)?$/.test(u);
 async function gdmPage(ms = 30000) {
   gdm?.close();
-  gdm = await attach(P_GDM, (t) => isApp(t) && !isDlUrl(t), ms);
+  gdm = await attach(P_GDM, (t) => isApp(t) && isMain(t.url), ms);
   return gdm;
 }
 const gdmReady = async () => gdm ?? (await gdmPage(5000));
@@ -282,10 +284,11 @@ function offGdm() {
   dlConns.clear();
   killGdm();
 }
+const WAKES = "(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object TaskPath -like '*GoldenIQ*').TaskName";
 const RUNS = "(Get-Item HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run).Property | ForEach-Object { $_ + '=' + (Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run).$_ } | Where-Object { $_ -match 'gdm' }";
 const inv = (cmd, args = {}) => gdm.eval(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
 // the newest 1000 rows are enough for every QA step (the list API is paged since the million-row change)
-const jobs = () => inv("list_page", { lq: { view: "all" }, offset: 0, limit: 1000, count: false }).then((p) => p.rows);
+const jobs = () => inv("list_page", { lq: { view: "all" }, offset: 0, limit: 1000, count: false }).then((p) => p.rows, () => inv("snapshot", { q: null }).then((s) => s.jobs)); // snapshot: the public 1.0.0 (step U)
 const jobBy = async (name) => (await jobs()).find((j) => j.name === name || j.url.endsWith("/" + name));
 const fileOf = (j) => path.join(j.dir, j.name);
 // a job whose host is private (this fixture: 127.0.0.1 / the LAN address) fails with "Forbidden: host -> ip
@@ -328,7 +331,7 @@ const dlConns = new Map(); // DevTools target id -> Cdp
 // what a small window shows; null = its slot is free (hidden dl-0 keeps its old page, so the slot is asked first)
 const POP = `(async () => { const id = (await window.__TAURI_INTERNALS__.invoke("tick", { toastAfter: 0 })).job; if (!id) return null;
   const q = (s) => document.querySelector(s);
-  const v = q(".pfield") ? "a" : q(".pbig") ? "b" : q(".pbar.done") ? "c" : "";
+  const v = q(".pfield") ? "a" : q(".pbar.done") ? "c" : q(".pbig") ? "b" : "";
   return { id, v, name: q(".pname")?.textContent ?? "", title: document.title }; })()`;
 const viewOf = (c) => c.eval(POP).catch(() => null);
 // every small window that holds a job: [{ c, id, v, name, title }]
@@ -360,7 +363,7 @@ const closed = (c) => until(async () => !(await viewOf(c)), 5000, 200);
 async function clearDl() {
   for (const p of await dlPages()) {
     // what Close (C) and Hide (B) do; the buttons' classes change with the file type, the command does not
-    if (p.v === "c" || p.v === "b") await p.c.eval(`window.__TAURI_INTERNALS__.invoke("popup_close", { id: null })`).catch(() => {});
+    if (p.v === "c" || p.v === "b") await p.c.eval(`window.__TAURI_INTERNALS__.invoke("popup_close", { id: ${JSON.stringify(p.id)} })`).catch(() => {});
   }
   await sleep(300);
 }
@@ -378,7 +381,7 @@ async function dlClick(c, sel) {
   const w = ws.sort((p, q) => Math.hypot(p.cx - sx, p.cy - sy) - Math.hypot(q.cx - sx, q.cy - sy))[0];
   win("click", Math.round(w.cx + (b.x + b.w / 2) * b.dpr), Math.round(w.cy + (b.y + b.h / 2) * b.dpr));
 }
-const BTN = { download: ".pacts .btn-p", later: ".pacts .btn-s", cancel: ".pacts .btn-g", pause: ".pacts .btn-s", hide: ".pacts .btn-s:last-child", folder: ".pacts button:nth-of-type(2)" };
+const BTN = { download: ".pacts .btn-p", later: ".pacts .btn-s", cancel: ".pacts .btn-g", pause: ".pacts .btn-s", hide: ".pacts .btn-s:last-child", folder: ".pacts button:has(svg)" };
 const explorerDirs = () => pwsh("(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Document.Folder.Self.Path }").split(/\r?\n/).filter(Boolean);
 const closeExplorer = () => pwsh("(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }");
 
@@ -711,7 +714,8 @@ await step("D19", async () => {
   // GDM quit from the tray, then a browser click: the bridge starts GDM, its small window shows (time it)
   await gdmReady();
   const t = win("tray", "Exit", "ចាកចេញ");
-  if (t === "ok") check("D19", !!(await until(() => gdmProcs() === "0", 15000, 500)), "tray Exit closes GDM", `gdm processes ${gdmProcs()}`);
+  const gone = /^(ok|keys)$/.test(t) && !!(await until(() => gdmProcs() === "0", 15000, 500));
+  if (gone || t === "ok") check("D19", gone, "tray Exit closes GDM", `${t}, gdm processes ${gdmProcs()}`);
   else rec("BLOCKED", "D19", "tray Exit through the real tray menu (GDM is killed instead)", t);
   offGdm();
   const a = await capture("D19", "#gdm_qa_d_zip", "gdm-qa-d.zip", { cold: true });
@@ -848,6 +852,148 @@ await step("D16", async () => {
   await br.eval(`location.href = "http://127.0.0.1:8765/"`).catch(() => {});
 });
 
+// ---- P: every command no other test calls, through the real app (native dialogs get real keys) ----
+// a native dialog blocks its command: send it, wait for the dialog, type `keys`, then read the answer
+async function dialog(cmd, args, keys) {
+  const p = inv(cmd, args).then((v) => ({ v }), (e) => ({ e: String(e.message).split("\n")[0] }));
+  await sleep(2500);
+  pwsh(`Add-Type -AssemblyName System.Windows.Forms; ${keys.map((k) => `[System.Windows.Forms.SendKeys]::SendWait('${k}'); Start-Sleep -Milliseconds 600`).join("; ")}`);
+  const r = await Promise.race([p, sleep(15000).then(() => ({ e: "the dialog stayed open" }))]);
+  return r.e ?? r.v;
+}
+await step("P", async () => {
+  if (!gdm) await gdmPage();
+  const err = (p) => p.then(() => "no error", (e) => String(e.message).split("\n")[0]);
+  const c = await inv("list_counts");
+  const js = await jobs();
+  check("P1", c.all === js.length && c.unfinished + c.done === c.all, "list_counts agrees with the list", JSON.stringify(c));
+  const done = js.find((j) => j.state === "complete");
+  const rows = await inv("rows_get", { ids: [done.id] });
+  check("P1", rows.length === 1 && rows[0].name === done.name, "rows_get returns the asked row", rows[0]?.name);
+  const d = await inv("job_detail", { id: done.id });
+  check("P1", d.dir === done.dir && /^[0-9a-f]{64}$/.test(d.sha256 ?? ""), "job_detail: folder and SHA-256", d.sha256);
+  await inv("job_desc", { id: done.id, text: "QA ពិពណ៌នា" });
+  check("P1", (await inv("rows_get", { ids: [done.id] }))[0].description === "QA ពិពណ៌នា", "job_desc is stored and read back");
+  const fc = await inv("folder_check");
+  check("P1", fc.fs === "NTFS" && fc.free > 0, "folder_check", JSON.stringify(fc));
+  check("P1", (await inv("catch_default")).includes("zip"), "catch_default lists the built-in types");
+  const cs = await inv("components_state");
+  check("P1", cs.ytdlp === false && cs.ffmpeg === false, "components_state: no video helper on a clean PC", JSON.stringify(cs));
+  const bp = await inv("batch_preview", { b: { pattern: "http://127.0.0.1:8765/n*.zip", from: "1", to: "12", width: 3 } });
+  check("P1", bp.count === 12 && bp.first[0].endsWith("/n001.zip"), "batch_preview", JSON.stringify(bp.first));
+
+  // pause and connection count on a running job, then the main window shows it
+  const first = await inv("add_url", { url: "http://127.0.0.1:8765/f/gdm-qa-slow.zip?p=1", again: true });
+  const id = await inv("info_confirm", { id: first, name: "gdm-qa-p.zip", category: null, later: false }); // renamed = a new id
+  const run = await until(async () => {
+    const j = await unblock((await jobs()).find((x) => x.id === id));
+    return j?.state === "downloading" && j.done > 0 ? j : null;
+  }, 20000);
+  check("P2", !!run, "a job for the pause test is running", run?.state);
+  await inv("job_conns", { id, n: 2 });
+  await inv("job_pause", { id });
+  const ps = await until(async () => (await jobs()).find((x) => x.id === id && x.state === "paused"), 8000);
+  check("P2", !!ps, "job_pause pauses it", ps?.state);
+  check("P2", /has-progress/.test(await err(inv("job_move", { id }))), "job_move refuses a job with downloaded parts");
+  win("front", "chrome");
+  await inv("show_main_job", { id });
+  check("P2", !!(await until(() => mainShown(), 8000)), "show_main_job brings the main window up", win("list", "gdm"));
+
+  // logins: the password lands in Credential Manager and leaves it again
+  const l = await inv("login_set", { prefix: "http://127.0.0.1:8765/auth/", user: "qa", password: "qa-pass" });
+  const creds = () => spawnSync("cmdkey", ["/list"], { encoding: "utf8" }).stdout;
+  check("P3", (await inv("login_list")).some((x) => x.id === l.id) && creds().includes(`GDM/site/${l.id}`), "login_set: in the list and in Credential Manager", l.id);
+  await inv("login_delete", { id: l.id });
+  check("P3", !(await inv("login_list")).length && !creds().includes(`GDM/site/${l.id}`), "login_delete removes both");
+  const keepProxy = (await inv("settings_get")).proxy;
+  await inv("proxy_login_set", { host: "127.0.0.1:9", user: "qa", password: "qa-pass", windows: false });
+  check("P3", (await inv("settings_get")).proxy.user === "qa" && /GDM\/(site\/)?proxy/.test(creds()), "proxy_login_set stores the proxy login");
+  await inv("settings_set", { patch: { proxy: keepProxy } });
+  check("P3", !!(await until(() => !/GDM\/(site\/)?proxy/.test(creds()), 5000)), "turning the proxy login off removes its password");
+
+  // Grabber: folder, progress and Stop while it runs
+  check("P4", /Grabber$/.test(await inv("grab_pick_dir", { pick: false })), "grab_pick_dir: default folder");
+  const g = inv("grab_run", { cfg: { start: "http://127.0.0.1:8765/", typed: true, depth: 2, delay_ms: 3000, types: "" }, user: null, password: null }).then((r) => r, (e) => String(e));
+  const pr = await until(() => inv("grab_progress"), 8000, 200);
+  await inv("grab_cancel");
+  const rep = await Promise.race([g, sleep(15000)]);
+  check("P4", !!pr && !!rep, "grab_progress reports, grab_cancel ends the run", `${JSON.stringify(pr)} -> ${JSON.stringify(rep)?.slice(0, 120)}`);
+
+  // native dialogs: Esc changes nothing; a typed path is used
+  const s0 = await inv("settings_get");
+  for (const [cmd, args] of [["pick_download_dir", {}], ["sound_pick", { event: "complete" }], ["export_pick", {}], ["import_pick", {}]]) {
+    const r = await dialog(cmd, args, ["{ESC}"]);
+    check("P5", r === null, `${cmd}: Esc cancels`, JSON.stringify(r));
+  }
+  const s1 = await inv("settings_get");
+  check("P5", s1.download_dir === s0.download_dir && JSON.stringify(s1.sounds) === JSON.stringify(s0.sounds), "cancelled pickers change no setting");
+  const ex = path.join(os.tmpdir(), "gdm-qa-export.json");
+  const er = await dialog("export_pick", {}, [ex, "{ENTER}"]);
+  check("P5", fs.existsSync(ex) && JSON.parse(fs.readFileSync(ex, "utf8")), "export_pick writes the list to the typed file", JSON.stringify(er));
+  const ir = await dialog("import_pick", {}, [ex, "{ENTER}"]);
+  check("P5", ir?.count > 0 && ir.has_settings === true, "import_pick reads that file back", `${ir?.count} links, settings ${ir?.has_settings}`);
+  rec("NOTE", "P5", "sound_test returns (nobody listens)", String(await inv("sound_test", { event: "complete" })));
+
+  // updater: no signed release is live; a check must end in words, and Restart with nothing staged must not quit GDM
+  await inv("update_check");
+  const up = (await inv("tick", { toastAfter: 0 }).catch(() => null))?.update;
+  rec("NOTE", "P6", "update_check against the live address", JSON.stringify(up));
+  await inv("update_restart");
+  await sleep(2000);
+  check("P6", gdmProcs() === "1" && (await inv("settings_get")).onboarded === true, "update_restart with nothing staged leaves GDM running");
+
+  // the extension popup, in the browser
+  const pu = await fetch(`http://127.0.0.1:${P_BR}/json/new?${encodeURIComponent(`chrome-extension://${DEV_ID}/popup.html`)}`, { method: "PUT" }).then((r) => r.json(), () => null);
+  const pc = pu && (await attach(P_BR, (t) => t.id === pu.id, 10000));
+  if (check("P7", !!pc, "the extension popup opens")) {
+    const st = await until(() => pc.eval(`document.getElementById("state").className.includes("ok") && { state: document.getElementById("state").textContent, recent: [...document.querySelectorAll("#recent .meta")].map((x) => x.textContent), want: ["complete","paused","downloading","failed","queued"].map((k) => chrome.i18n.getMessage("st_" + k)) }`), 10000);
+    check("P7", !!st, "popup: connected to GDM", st?.state);
+    check("P7", st?.recent.length > 0 && st.recent.every((x) => st.want.includes(x)), "popup: recent downloads show their state in words", st?.recent.join(", "));
+    const cut = await pc.eval(`[...document.querySelectorAll("li .meta")].filter((x) => x.scrollWidth > x.clientWidth).map((x) => x.textContent)`);
+    check("P7", !cut.length, "popup: no state or time is cut beside a long name", cut.join(", "));
+    await pc.eval(`document.getElementById("catch").click()`);
+    const off = await until(() => pc.eval(`chrome.storage.local.get("paused").then((s) => s.paused === true)`), 5000);
+    await pc.eval(`document.getElementById("catch").click()`);
+    const on = await until(() => pc.eval(`chrome.storage.local.get("paused").then((s) => s.paused === false)`), 5000);
+    check("P7", !!off && !!on, "popup: the catch switch turns catching off and on");
+    const f = path.join(SHOTS, "popup.png");
+    fs.writeFileSync(f, Buffer.from((await pc.send("Page.captureScreenshot")).data, "base64"));
+    rec("NOTE", "P7", "popup", "popup.png");
+    pc.close();
+    await fetch(`http://127.0.0.1:${P_BR}/json/close/${pu.id}`).catch(() => {});
+  }
+
+  // browser help: the extensions page is on the clipboard, the browser and the extension folder open
+  closeExplorer();
+  pwsh("Set-Clipboard 'before'");
+  const pg = await inv("add_extension", { browser: "edge" });
+  check("P8", pg === "edge://extensions" && pwsh("Get-Clipboard") === pg, "add_extension(edge): the page address is really on the clipboard", pwsh("Get-Clipboard"));
+  const xd = await until(() => explorerDirs().find((x) => x.toLowerCase() === INST.toLowerCase()), 10000, 1000);
+  check("P8", !!xd, "and Explorer shows the extension folder", xd || explorerDirs().join(", "));
+  rec("NOTE", "P8", "screen", shot("P8", "add-extension"));
+  closeExplorer();
+  check("P8", (await err(inv("open_link", { key: "nope" }))).includes("unknown link"), "open_link refuses an unknown key");
+  const edges = () => +pwsh("@(Get-Process msedge -ErrorAction SilentlyContinue).Count");
+  const killEdge = () => pwsh("Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1");
+  killEdge();
+  await inv("open_link", { key: "privacy" });
+  check("P8", !!(await until(() => edges() > 0, 15000, 1000)), "open_link opens the default browser");
+  killEdge();
+  await inv("job_page", { id: done.id });
+  check("P8", !!(await until(() => edges() > 0, 15000, 1000)), "job_page opens the download's page");
+  killEdge();
+
+  // wake to download: one task while it is on; left on here so that G proves the uninstaller removes it
+  const qs = (await inv("settings_get")).queues;
+  qs[0].wake = true;
+  qs[0].schedule = { ...qs[0].schedule, enabled: true, start: "03:00", days: 127 };
+  await inv("settings_set", { patch: { queues: qs } });
+  const task = await until(() => pwsh(WAKES), 10000, 1000);
+  check("P9", /GDM wake/.test(task ?? ""), "wake to download on -> one scheduled task", task ?? "none");
+  const wx = pwsh("Export-ScheduledTask -TaskPath '\\GoldenIQ\\' -TaskName 'GDM wake main'");
+  check("P9", /<WakeToRun>true/.test(wx) && /PT0S/.test(wx), "Windows took the task as written (wakes the PC, no time limit)", wx.replace(/\s+/g, " ").slice(0, 280));
+});
+
 // ---- E: settings that touch Windows ----
 await step("E", async () => {
   if (!gdm) await gdmPage();
@@ -902,9 +1048,73 @@ await step("G", async () => {
   check("G1", hosts === "0", "browser links removed", hosts);
   check("G1", !pwsh("(Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run -ErrorAction SilentlyContinue).'Galaxy Download Manager'"), "no autostart left");
   check("G1", !pwsh("Get-ChildItem HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object DisplayName -like 'Galaxy*'"), "Apps & features entry removed");
+  check("G1", !pwsh(WAKES), "the wake task is gone", pwsh(WAKES));
   check("G1", keep.length > 0 && keep.every((f) => fs.existsSync(f)), "the user's downloaded files are kept", `${keep.filter((f) => fs.existsSync(f)).length}/${keep.length}`);
   const data = [path.join(LAD, "GoldenIQ.GalaxyDownloadManager"), path.join(process.env.APPDATA, "GoldenIQ.GalaxyDownloadManager"), path.join(LAD, "GDM")].filter((d) => fs.existsSync(d));
   rec("NOTE", "G1", "data left after uninstall (list/settings for a reinstall)", data.join(", ") || "none");
+});
+
+// ---- U: an older build (start.ps1 -Old) is replaced by this one: list, settings and files stay ----
+await step("U", async () => {
+  const old = path.join(IN, "old.exe");
+  if (!fs.existsSync(old)) return rec("NOTE", "U", "no older build given (start.ps1 -Old)");
+  for (const d of [path.join(LAD, "GoldenIQ.GalaxyDownloadManager"), path.join(process.env.APPDATA, "GoldenIQ.GalaxyDownloadManager")]) fs.rmSync(d, { recursive: true, force: true });
+  if (!check("U1", spawnSync(old, ["/S"], { timeout: 180000 }).status === 0, "the older build installs")) return;
+  const start = () => spawn(path.join(INST, "gdm.exe"), [], { stdio: "ignore", detached: true }).unref();
+  const size = () => fs.statSync(path.join(INST, "gdm.exe")).size;
+  start();
+  await gdmPage(40000);
+  await inv("settings_set", { patch: { onboarded: true, lang: "en", queues: (await inv("settings_get")).queues.map((q, i) => (i ? q : { ...q, max_active: 2 })) } });
+  await addStarted("http://127.0.0.1:8765/f/gdm-qa-c.zip");
+  const a = await finish("gdm-qa-c.zip");
+  const half = await inv("add_url", { url: "http://127.0.0.1:8765/f/gdm-qa-slow.zip" });
+  await inv("info_confirm", { id: half, name: null, category: null, later: false });
+  const mid = await until(async () => {
+    const j = await unblock((await jobs()).find((x) => x.id === half));
+    return j?.done > 2 << 20 ? j : null;
+  }, 40000);
+  if (!check("U1", !!a && !!mid, "older build: one finished file, one half way", `${a?.state} ${mid?.done}`)) return;
+  const was = size();
+  check("U2", spawnSync(path.join(IN, "setup.exe"), ["/S"], { timeout: 180000 }).status === 0 && size() !== was, "this build installs over it while it downloads", `${was} -> ${size()}`);
+  start();
+  await gdmPage(40000);
+  const s = await inv("settings_get");
+  check("U2", s.onboarded && s.lang === "en" && s.queues[0].max_active === 2, "settings kept");
+  const f1 = (await jobs()).find((x) => x.id === a.id);
+  check("U2", f1?.state === "complete" && sha(fileOf(f1)) === want("gdm-qa-c.zip"), "the finished file is listed and untouched");
+  const m1 = (await jobs()).find((x) => x.id === half);
+  check("U2", m1?.done > 0, "the half download kept its progress", `${m1?.state} ${m1?.done}`);
+  if (m1?.state !== "downloading") await inv("job_start", { id: half, decision: null });
+  const f2 = await until(async () => (await jobs()).find((x) => x.id === half && x.state === "complete"), 60000, 700);
+  check("U2", !!f2 && sha(fileOf(f2)) === want("gdm-qa-slow.zip"), "and finishes with the exact bytes");
+  offGdm();
+});
+
+// ---- V: the real updater: a build numbered lower (start.ps1 -Upd) finds, checks and installs the public release ----
+await step("V", async () => {
+  const upd = path.join(IN, "upd.exe");
+  if (!fs.existsSync(upd)) return rec("NOTE", "V", "no lower-numbered build given (start.ps1 -Upd)");
+  for (const d of [path.join(LAD, "GoldenIQ.GalaxyDownloadManager"), path.join(process.env.APPDATA, "GoldenIQ.GalaxyDownloadManager")]) fs.rmSync(d, { recursive: true, force: true });
+  if (!check("V1", spawnSync(upd, ["/S"], { timeout: 180000 }).status === 0, "the lower-numbered build installs")) return;
+  const ver = () => pwsh(`(Get-Item '${path.join(INST, "gdm.exe")}').VersionInfo.ProductVersion`);
+  const from = ver();
+  spawn(path.join(INST, "gdm.exe"), [], { stdio: "ignore", detached: true }).unref();
+  await gdmPage(40000);
+  await inv("settings_set", { patch: { onboarded: true, lang: "en" } });
+  const up = () => inv("tick", { toastAfter: 0 }).then((t) => t.update);
+  if ((await up()).state === "idle") await inv("update_check");
+  const u = await until(async () => {
+    const x = await up();
+    return x.state === "ready" || x.error ? x : null;
+  }, 180000, 500);
+  if (!check("V1", u?.state === "ready", "it finds the signed release, downloads it and checks both signatures", `${from} -> ${JSON.stringify(u)?.slice(0, 200)}`)) return;
+  rec("NOTE", "V1", "screen", shot("V1", "update-ready"));
+  inv("update_restart").catch(() => {}); // GDM exits inside this call
+  const now = await until(() => ver() === u.version && gdmProcs() === "1" && ver(), 120000, 1500);
+  check("V2", !!now, "Restart installs it and GDM starts again by itself", `${ver()}, gdm processes ${gdmProcs()}`);
+  await sleep(4000);
+  rec("NOTE", "V2", "screen", shot("V2", "after-update"));
+  offGdm();
 });
 
 rec("NOTE", "UX", `"Allow" clicks a user needed for downloads from this PC / the local network`, String(allowClicks));
@@ -921,7 +1131,6 @@ const NOT = [
   ["Display scaling 125-200 %, small and 4K screens", "Sandbox keeps one scale; the window-fit logic has a unit test"],
   ["Reboot / power loss during a download", "Sandbox resets on reboot (the app-kill test D13 covers the app side)"],
   ["SmartScreen / antivirus reputation of the signed installer", "needs the SignPath-signed release build"],
-  ["Upgrade from the previous public version", "no public version exists yet (first release 1.0.0)"],
   ["Video downloads (pause keeps progress)", "the Sandbox has no yt-dlp"],
   ["Five captures at once (all four small windows busy -> main-window Download info)", "not driven here"],
 ];

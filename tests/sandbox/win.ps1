@@ -150,7 +150,8 @@ switch ($cmd) {
     Press $icon $true; Start-Sleep -Milliseconds 700
     $item = $null
     foreach ($m in $AE::RootElement.FindAll($kids, (& $byClass "#32768"))) { foreach ($n in $a1, $a2) { if (-not $item -and $n) { $item = & $hit $m $n } } }
-    if (-not $item) { "no menu item"; break }
+    # UI Automation does not always see the menu: the keyboard does (Up from nothing = the last item, Exit)
+    if (-not $item) { [System.Windows.Forms.SendKeys]::SendWait("{UP}"); Start-Sleep -Milliseconds 200; [System.Windows.Forms.SendKeys]::SendWait("{ENTER}"); "keys"; break }
     Press $item $false
     "ok"
   }
