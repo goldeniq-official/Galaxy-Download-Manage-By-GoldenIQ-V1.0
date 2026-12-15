@@ -878,7 +878,12 @@ async function dialog(cmd, args, keys) {
   const p = inv(cmd, args).then((v) => ({ v }), (e) => ({ e: String(e.message).split("\n")[0] }));
   await sleep(2500);
   pwsh(`Add-Type -AssemblyName System.Windows.Forms; ${keys.map((k) => `[System.Windows.Forms.SendKeys]::SendWait('${k}'); Start-Sleep -Milliseconds 600`).join("; ")}`);
-  const r = await Promise.race([p, sleep(15000).then(() => ({ e: "the dialog stayed open" }))]);
+  // Esc again if someone at the host clicked elsewhere in the Sandbox meanwhile (the Start menu took it, 2026-12-15)
+  if (keys[0] === "{ESC}" && !(await Promise.race([p, sleep(4000)]))) {
+    win("front", "gdm");
+    pwsh("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{ESC}')");
+  }
+  const r = await Promise.race([p, sleep(10000).then(() => ({ e: "the dialog stayed open" }))]);
   return r.e ?? r.v;
 }
 await step("P", async () => {
@@ -1122,7 +1127,7 @@ await step("V", async () => {
   await gdmPage(40000);
   await inv("settings_set", { patch: { onboarded: true, lang: "en" } });
   const up = () => inv("tick", { toastAfter: 0 }).then((t) => t.update);
-  if ((await up()).state === "idle") await inv("update_check");
+  if ((await up()).state === "idle") inv("update_check").catch(() => {}); // answers only when the whole update is downloaded: the state below says when
   const u = await until(async () => {
     const x = await up();
     return x.state === "ready" || x.error ? x : null;
