@@ -165,7 +165,7 @@ export const api = {
   componentsState: () => call<{ ytdlp: boolean; ffmpeg: boolean }>("components_state"),
   /** the helpers updated or installed now; empty = already up to date */
   componentsInstall: () => call<string[]>("components_install"),
-  mediaProbe: (url: string) => call<Probe>("media_probe", { url }),
+  mediaProbe: (url: string, auto = false) => call<Probe>("media_probe", auto ? { url, auto } : { url }),
   mediaStart: (token: string, choice: number) => call<void>("media_start", { token, choice }),
   categoryPickDir: (id: string, clear: boolean) => call<string | null>("category_pick_dir", { id, clear }),
   /** the built-in table's types by smart folder id (read-only) */

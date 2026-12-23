@@ -62,7 +62,7 @@ export function G7Dialogs() {
   if (dlg.k === "refresh") return <RefreshDialog id={dlg.id} />;
   if (dlg.k === "url") return <UrlDialog id={dlg.id} />;
   if (dlg.k === "grab") return <GrabberDialog />;
-  return <VideoDialog initial={dlg.url} />;
+  return <VideoDialog initial={dlg.url} auto={dlg.auto} />;
 }
 
 const close = () => useStore.getState().setDlg(null);
@@ -464,20 +464,22 @@ export function HelperUpdate({ onDone }: { onDone?: () => void }) {
   );
 }
 
-function VideoDialog({ initial }: { initial?: string }) {
+/** auto: opened by itself from the browser, its first look-up reaches no private address (the page chose it); Find
+ *  (the user's own press, the address in view) may, like a typed address */
+function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
   const { t } = useTranslation();
   const [url, setUrl] = useState(initial ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [pr, setPr] = useState<Probe | null>(null);
   const [pick, setPick] = useState(0);
-  const find = async () => {
+  const find = async (first = false) => {
     if (!/^https?:\/\/\S+$/i.test(url.trim())) return setErr("bad-url");
     setBusy(true);
     setErr("");
     setPr(null);
     try {
-      setPr(await api.mediaProbe(url.trim()));
+      setPr(await api.mediaProbe(url.trim(), first && !!auto));
       setPick(0);
     } catch (e) {
       setErr(errText(e));
@@ -499,7 +501,7 @@ function VideoDialog({ initial }: { initial?: string }) {
   useEffect(() => {
     if (initial && !asked.current) {
       asked.current = true;
-      void find();
+      void find(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

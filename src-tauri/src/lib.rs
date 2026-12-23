@@ -742,11 +742,13 @@ fn proxy_login_set(app: A, host: String, user: String, password: String, windows
 }
 
 #[tauri::command]
-async fn media_probe(app: A<'_>, url: String) -> R<media::Probe> {
+/// auto: the quality list opened by itself for a page the browser sent (not typed, not confirmed): its host gets
+/// no private-network exemption (W-02)
+async fn media_probe(app: A<'_>, url: String, auto: Option<bool>) -> R<media::Probe> {
     if url.len() > gdm_bridge::MAX_URL {
         return Err("bad-url".into());
     }
-    app.inner().clone().media_probe(url.trim()).await
+    app.inner().clone().media_probe(url.trim(), !auto.unwrap_or(false)).await
 }
 
 #[tauri::command]

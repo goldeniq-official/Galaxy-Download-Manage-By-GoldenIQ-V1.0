@@ -10,7 +10,7 @@ import i18n from "./i18n";
 
 export type Nav = "all" | "unfinished" | "done" | "smart" | `cat:${string}` | `q:${string}`;
 /** the one G7 dialog open at a time */
-export type Dlg = { k: "batch" } | { k: "video"; url?: string } | { k: "import"; pv: ImportPreview } | { k: "refresh"; id: string } | { k: "url"; id: string } | { k: "grab" };
+export type Dlg = { k: "batch" } | { k: "video"; url?: string; auto?: boolean } | { k: "import"; pv: ImportPreview } | { k: "refresh"; id: string } | { k: "url"; id: string } | { k: "grab" };
 
 export const PAGE = 200;
 /** the list on screen: pages by number, each with the list generation it was fetched at */
@@ -257,7 +257,7 @@ export async function boot() {
         // "Download video" pressed in the browser: the quality list at once; a dialog the user is in (any modal:
         // Download Info, Settings, Add, another video) is never covered, the same ask waits in a toast instead
         const url = t.nav.slice(6);
-        if (!st.dlg && !document.querySelector(".scrim")) set({ dlg: { k: "video", url } });
+        if (!st.dlg && !document.querySelector(".scrim")) set({ dlg: { k: "video", url, auto: true } });
         else st.notify("video-link", url);
       }
       else if (t.nav?.startsWith("job:")) {

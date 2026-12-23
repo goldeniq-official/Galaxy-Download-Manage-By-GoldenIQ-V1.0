@@ -373,24 +373,25 @@ pub async fn run_component(data: &Path, exe: &str, args: &[String], cwd: &Path, 
 
 impl App {
     /// a policy relay for one yt-dlp run: the user's proxy routes (or direct), no private destinations
-    async fn ytdlp_relay(&self, page_host: &str) -> Result<(Arc<Relay>, Arc<gdm_core::net::Policy>, String), String> {
+    async fn ytdlp_relay(&self, page_host: &str, lan_ok: bool) -> Result<(Arc<Relay>, Arc<gdm_core::net::Policy>, String), String> {
         let p = lock(&self.settings).proxy.clone();
         let router = crate::proxy::router(&p).unwrap_or_else(|| Arc::new(|_: &url::Url| vec![Route::Direct]));
         let r = Relay::start(router).await.map_err(|e| e.to_string())?;
-        // W-02: the user typed this page, so its own host may be on the LAN (a NAS); nothing else private
-        let policy = Arc::new(gdm_core::net::Policy { allow_private: vec![page_host.to_string()] });
+        // W-02: the user typed or confirmed this page, so its own host may be on the LAN (a NAS); nothing else
+        // private. A page the browser sent that nobody confirmed yet (lan_ok false) gets no exemption at all.
+        let policy = Arc::new(gdm_core::net::Policy { allow_private: if lan_ok { vec![page_host.to_string()] } else { vec![] } });
         let (u, pw) = r.register(&policy);
         let proxy = format!("http://{u}:{pw}@{}", r.addr);
         Ok((r, policy, proxy))
     }
 
     /// extract-only yt-dlp for a page (with the cookie the extension sent for it, if still in memory)
-    async fn probe_info(&self, page: &str) -> Result<gdm_media::Info, String> {
+    async fn probe_info(&self, page: &str, lan_ok: bool) -> Result<gdm_media::Info, String> {
         if !crate::components::has(&self.data, &crate::components::exe("yt-dlp")) {
             return Err("need-component".into());
         }
         let host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from)).ok_or("bad-url")?;
-        let (relay, _policy, proxy) = self.ytdlp_relay(&host).await?;
+        let (relay, _policy, proxy) = self.ytdlp_relay(&host, lan_ok).await?;
         let work = work_dir(&self.data)?;
         let cookies = match page_cookie(page).map(|c| gdm_media::CookieFile::create(&work, page, &c)).transpose() {
             Ok(c) => c,
@@ -421,10 +422,11 @@ impl App {
     }
 
     /// paste a page address: extract-only yt-dlp => the quality list (or a clear refusal)
-    pub async fn media_probe(self: &Arc<Self>, page: &str) -> Result<Probe, String> {
+    /// lan_ok: the page was typed or confirmed by the user (its host may be on the LAN, W-02)
+    pub async fn media_probe(self: &Arc<Self>, page: &str, lan_ok: bool) -> Result<Probe, String> {
         // boxed: probe_info's state is ~65 KB, and Tauri builds a command's future on the main thread, already deep
         // in WebView2's message loop: unboxed, [Find video] overflowed the release build's main stack (0xC00000FD)
-        let info = Box::pin(self.probe_info(page)).await?;
+        let info = Box::pin(self.probe_info(page, lan_ok)).await?;
         let choices = gdm_media::choices(&info);
         if choices.is_empty() {
             return Err("no-formats".into());
@@ -580,7 +582,8 @@ impl App {
     /// ids get their new addresses; a part whose size or segment count changed starts over. Format gone =>
     /// "media-expired" (the user opens the page again).
     async fn media_refresh(&self, page: &str, net: &Net, m: &mut Manifest, dir: &Path) -> Result<(), String> {
-        let info = Box::pin(self.probe_info(page)).await?;
+        // the user chose this video with its page in view and pressed Download: confirmed
+        let info = Box::pin(self.probe_info(page, true)).await?;
         for p in &mut m.parts {
             let f = info.formats.iter().find(|f| f.id == p.format).ok_or("media-expired")?;
             p.headers = send_headers(&f.http_headers);

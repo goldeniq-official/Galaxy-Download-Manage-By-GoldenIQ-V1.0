@@ -604,9 +604,13 @@ test("G7 copied video link: a toast asks first, Choose quality opens the quality
 test("Download video pressed in the browser: the quality list opens at once and looks it up, nothing starts by itself", async ({ page }) => {
   await open(page, "scene=states&lang=en&videoask=2", 1100, 700);
   await expect(page.locator(".modal [role=radio]")).toHaveCount(4);
-  expect(await calls(page, "media_probe")).toEqual([{ url: "https://video.example.org/watch?v=abc" }]);
+  // W-02: the look-up that ran by itself is marked auto (no private-network exemption); the user's own Find is not
+  expect(await calls(page, "media_probe")).toEqual([{ url: "https://video.example.org/watch?v=abc", auto: true }]);
   expect(await calls(page, "media_start")).toHaveLength(0);
   await expect(page.locator(".toast")).toHaveCount(0);
+  await page.locator(".modal input").press("Enter");
+  await expect.poll(() => calls(page, "media_probe")).toHaveLength(2);
+  expect((await calls(page, "media_probe"))[1]).toEqual({ url: "https://video.example.org/watch?v=abc" });
 });
 
 test("Download video pressed while a dialog is open: that dialog stays, the ask waits in a toast", async ({ page }) => {

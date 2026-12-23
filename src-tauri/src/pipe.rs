@@ -186,6 +186,17 @@ pub fn glob(pat: &str, s: &str) -> bool {
     p.ends_with('*') || pos == s.len()
 }
 
+/// a page address the browser sent that must be shown to the user before GDM looks it up (W-02): LAN form, or an
+/// address literal that is not public (lan_host leaves link-local out: 169.254.169.254 is cloud metadata)
+fn needs_ask(u: &url::Url) -> bool {
+    let ip = match u.host() {
+        Some(url::Host::Ipv4(a)) => Some(std::net::IpAddr::V4(a)),
+        Some(url::Host::Ipv6(a)) => Some(std::net::IpAddr::V6(a)),
+        _ => None,
+    };
+    gdm_core::net::lan_host(u) || ip.is_some_and(|ip| !gdm_core::net::public(ip))
+}
+
 /// the browser's session for one job: its Cookie, plus its User-Agent (becomes the job's UA, never a header)
 fn browser_creds(cookie: Option<String>, ua: Option<String>) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = cookie.filter(|c| !c.is_empty()).map(|c| ("Cookie".to_string(), c)).into_iter().collect();
@@ -299,9 +310,10 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             crate::media::remember_cookie(&page, cookie);
             // the user pressed "Download video" on the page or a stream in the popup: the quality list opens at once
             // and looks the video up, like IDM's panel; nothing starts before its Download button. The address comes
-            // from the page, so one in LAN form (a router, a NAS) asks first in a toast that shows it (W-02: the
-            // look-up may reach that host)
-            if url::Url::parse(&page).is_ok_and(|u| !gdm_core::net::lan_host(&u)) {
+            // from the page, so one in LAN form (a router, a NAS) or any address that is not public (169.254.169.254
+            // too) asks first in a toast that shows it (W-02); the look-up opened by itself gets no private-network
+            // exemption either (media_probe auto), so a public-looking name pointed at the LAN is refused
+            if url::Url::parse(&page).is_ok_and(|u| !needs_ask(&u)) {
                 crate::show_main_nav(app, format!("video:{page}"), true);
             } else {
                 app.push_toast("video-link", "", &page);
@@ -332,6 +344,30 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// W-02: "Download video" from a page opens the quality list by itself only for a public address; a LAN or
+    /// any non-public literal (cloud metadata, loopback, mapped v6) asks first in a toast
+    #[test]
+    fn video_from_browser_asks_for_private_addresses() {
+        let ask = |s: &str| needs_ask(&url::Url::parse(s).unwrap());
+        for s in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://192.168.1.1/v.mp4",
+            "http://10.0.0.5/watch",
+            "http://127.0.0.1:8080/",
+            "http://[::1]/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://[fe80::1]/",
+            "http://nas/v",
+            "http://tv.local/v",
+            "http://0x7f.1/",
+        ] {
+            assert!(ask(s), "{s} must ask first");
+        }
+        for s in ["https://www.youtube.com/watch?v=x", "https://video.example.org/w", "http://93.184.216.34/v"] {
+            assert!(!ask(s), "{s} opens by itself");
+        }
+    }
 
     /// IDM parity: link-menu links carry the browser session, but the cookie only reaches links of its own origin;
     /// every link (and a caught download) keeps the browser's UA
