@@ -60,7 +60,7 @@
     "message": "the page made this file itself"
   },
   "why_post": {
-    "message": "sent by a form, GDM cannot repeat it"
+    "message": "made by a form: the browser finishes it, so the form is not sent twice"
   },
   "why_done": {
     "message": "it finished before GDM could take it"
@@ -114,5 +114,23 @@
         "content": "$1"
       }
     }
+  },
+  "proxyUse": {
+    "message": "Use this browser's proxy in GDM"
+  },
+  "proxySent": {
+    "message": "Sent to GDM: press “Use it” there to confirm"
+  },
+  "proxy_direct": {
+    "message": "This browser uses no proxy"
+  },
+  "proxy_pac": {
+    "message": "This browser's proxy is chosen by a script: set the same proxy in GDM › Settings › Network"
+  },
+  "proxy_unsupported": {
+    "message": "GDM cannot use this kind of proxy: set it in GDM › Settings › Network"
+  },
+  "proxy_offline": {
+    "message": "GDM is not running"
   }
 }

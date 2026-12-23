@@ -6,7 +6,9 @@ mod hls;
 mod ytdlp;
 
 pub use hls::{decrypt_segment, parse_m3u8, Key, Playlist, SegKey, Variant, MAX_DEPTH, MAX_SEGMENTS, MAX_TEXT, MAX_VARIANTS};
-pub use ytdlp::{choices, parse_info, ytdlp_args, ytdlp_args_with, Choice, CookieFile, Format, Info, FORBIDDEN, MAX_CHOICES, MAX_FORMATS, MAX_JSON};
+pub use ytdlp::{
+    choices, parse_info, ytdlp_args, ytdlp_args_with, Choice, CookieFile, Format, Info, Sub, FORBIDDEN, MAX_CHOICES, MAX_FORMATS, MAX_JSON, MAX_SUBS,
+};
 
 /// Text looks like a DASH manifest (an `<MPD` element). Detection only: v1.0 has no DASH fetcher.
 pub fn is_dash_mpd(text: &str) -> bool {

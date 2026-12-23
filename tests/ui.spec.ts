@@ -436,6 +436,41 @@ test("G7 video: DRM is refused with a clear message; a page with formats lists t
   expect(await calls(page, "media_start")).toEqual([{ token: "t-1", choice: 1 }]);
 });
 
+test("video subtitles (IDM parity): none by default, the app's language first, one goes into a video file, never an audio one", async ({ page }) => {
+  await open(page, "scene=states&lang=km", 1100, 700);
+  await tasks(page, 1);
+  await page.locator(".modal input").fill("https://video.example.org/watch?v=abc");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".modal [role=radio]")).toHaveCount(4);
+  const sel = page.locator(".modal select");
+  await expect(sel).toHaveValue("-1");
+  // Khmer UI: the Khmer track is listed first, machine captions are marked
+  await expect(sel.locator("option")).toHaveText(["គ្មានអក្សររត់", "ខ្មែរ", "English", "Japanese (Original) (ស្វ័យប្រវត្តិ)"]);
+  await sel.selectOption({ label: "ខ្មែរ" });
+  await page.locator(".modal .btn-p").click();
+  expect(await calls(page, "media_start")).toEqual([{ token: "t-1", choice: 0, sub: 1 }]);
+});
+
+test("video subtitles: an audio-only choice turns the list off and sends none; a page without subtitles shows no list", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await tasks(page, 1);
+  await page.locator(".modal input").fill("https://video.example.org/watch?v=abc");
+  await page.keyboard.press("Enter");
+  const sel = page.locator(".modal select");
+  await sel.selectOption({ label: "English" });
+  await page.locator(".modal [role=radio]").nth(3).click(); // Audio · m4a
+  await expect(sel).toBeDisabled();
+  await expect(sel).toHaveValue("-1");
+  await page.locator(".modal .btn-p").click();
+  expect(await calls(page, "media_start")).toEqual([{ token: "t-1", choice: 3 }]);
+  await open(page, "scene=states&lang=en&nosubs=1", 1100, 700);
+  await tasks(page, 1);
+  await page.locator(".modal input").fill("https://video.example.org/watch?v=abc");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".modal [role=radio]")).toHaveCount(4);
+  await expect(page.locator(".modal select")).toHaveCount(0);
+});
+
 test("G7 video: components missing => D10 notice, install, then probe again", async ({ page }) => {
   await open(page, "scene=states&lang=en&comp=0", 1100, 700);
   await tasks(page, 1);
@@ -964,6 +999,28 @@ test("Add URL with a login (IDM's Use authorization): the login is saved for tha
   expect(await calls(page, "login_set")).toEqual([{ prefix: "https://files.example.com/private/report.pdf", user: "ana", password: "s3cret" }]);
 });
 
+test("toolbar buttons (IDM's Customize toolbar): right-click the toolbar to add Add video or hide Grabber; Default buttons puts them back", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1300, 700);
+  const btns = () => page.locator(".top > button").allInnerTexts();
+  expect(await btns()).toEqual(["Add link", "Resume", "Pause", "Delete", "Start queue", "Grabber", ""]);
+  await page.locator(".top").click({ button: "right", position: { x: 700, y: 10 } });
+  await expect(page.locator(".menu .mi", { hasText: "Grabber" })).toHaveAttribute("aria-checked", "true");
+  await page.locator(".menu .mi", { hasText: "Add video" }).click();
+  await expect.poll(btns).toEqual(["Add link", "Resume", "Pause", "Delete", "Start queue", "Grabber", "Add video", ""]);
+  await page.locator(".top").click({ button: "right", position: { x: 700, y: 10 } });
+  await page.locator(".menu .mi", { hasText: "Grabber" }).click();
+  await expect.poll(btns).toEqual(["Add link", "Resume", "Pause", "Delete", "Start queue", "Add video", ""]);
+  expect(JSON.stringify((await calls(page, "settings_set")).at(-1))).toContain("tb:resume,pause,delete,queue,video");
+  await page.locator(".top button", { hasText: "Add video" }).click();
+  await expect(page.locator(".modal h2")).toHaveText("Add video");
+  await page.keyboard.press("Escape");
+  // also from the Tasks menu; Default buttons drops the choice
+  await page.locator(".top button[aria-haspopup=menu]").click();
+  await page.locator(".menu .mi", { hasText: "Toolbar buttons…" }).click();
+  await page.locator(".menu .mi", { hasText: "Default buttons" }).click();
+  await expect.poll(btns).toEqual(["Add link", "Resume", "Pause", "Delete", "Start queue", "Grabber", ""]);
+});
+
 test("columns (IDM's Customize columns): right-click the header to show Description or hide Time left; the sort is kept", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1100, 700);
   const heads = () => page.locator(".cols [role=columnheader]").allInnerTexts();
@@ -1184,4 +1241,16 @@ test("grabber Add clicked twice while the first add runs adds the files once", a
   await add.dblclick();
   await expect(page.locator(".modal")).toHaveCount(0);
   expect(await calls(page, "grab_add")).toHaveLength(1);
+});
+
+test("browser's proxy (IDM's get from browser): the toast shows it, nothing changes until Use it, then GDM's proxy is that one", async ({ page }) => {
+  await open(page, "scene=states&lang=en&bproxy=1", 1100, 700);
+  const toast = page.locator(".toast.browser-proxy");
+  await expect(toast).toContainText("Use your browser's proxy in GDM?");
+  await expect(toast).toContainText("HTTP 127.0.0.1:8080");
+  expect(await calls(page, "browser_proxy_use")).toHaveLength(0);
+  await toast.locator("button", { hasText: "Use it" }).click();
+  expect(await calls(page, "browser_proxy_use")).toEqual([{ id: "bp1" }]);
+  await expect(page.locator(".toast")).toContainText("GDM now downloads through this proxy");
+  await expect(page.locator(".toast.browser-proxy")).toHaveCount(0);
 });

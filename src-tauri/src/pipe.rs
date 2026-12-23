@@ -197,6 +197,22 @@ fn needs_ask(u: &url::Url) -> bool {
     gdm_core::net::lan_host(u) || ip.is_some_and(|ip| !gdm_core::net::public(ip))
 }
 
+/// the browser's proxy the user sent from the popup (IDM's "get from browser"), waiting for [Use it] in its toast:
+/// (toast id, mode, http, socks, bypass). The toast shows exactly this; a newer one replaces it and gets a new id.
+pub type BrowserProxy = (String, String, String, String, Vec<String>);
+pub static BROWSER_PROXY: std::sync::Mutex<Option<BrowserProxy>> = std::sync::Mutex::new(None);
+static PROXY_N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// what the toast shows: the proxy GDM would use, in words
+fn proxy_label(mode: &str, http: &str, socks: &str) -> String {
+    match (mode, http.is_empty(), socks.is_empty()) {
+        ("system", ..) => "Windows".into(),
+        (_, false, false) => format!("HTTP {http} · SOCKS5 {socks}"),
+        (_, false, true) => format!("HTTP {http}"),
+        _ => format!("SOCKS5 {socks}"),
+    }
+}
+
 /// the browser's session for one job: its Cookie, plus its User-Agent (becomes the job's UA, never a header)
 fn browser_creds(cookie: Option<String>, ua: Option<String>) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = cookie.filter(|c| !c.is_empty()).map(|c| ("Cookie".to_string(), c)).into_iter().collect();
@@ -321,6 +337,16 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             }
             json!({"ok": true})
         }
+        Msg::Proxy { mode, http, socks, bypass } => {
+            // shown, never applied by itself: the popup could be any extension page's click, and a proxy sees every
+            // download; the user reads the address in the toast and presses [Use it] (browser_proxy_use)
+            let id = format!("bp{}", PROXY_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1);
+            let label = proxy_label(&mode, &http, &socks);
+            *lock(&BROWSER_PROXY) = Some((id.clone(), mode, http, socks, bypass));
+            app.push_toast("browser-proxy", &id, &label);
+            crate::show_main(app, true);
+            json!({"ok": true})
+        }
         Msg::Links { urls, referrer, cookie, ua } => {
             if lock(&app.pending).len() + urls.len() > 600 {
                 return json!({"ok": false, "error": "busy"});
@@ -344,6 +370,15 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// the toast shows the proxy GDM would use, as it is
+    #[test]
+    fn browser_proxy_label() {
+        assert_eq!(proxy_label("manual", "127.0.0.1:8080", ""), "HTTP 127.0.0.1:8080");
+        assert_eq!(proxy_label("manual", "", "[::1]:1080"), "SOCKS5 [::1]:1080");
+        assert_eq!(proxy_label("manual", "h:1", "s:2"), "HTTP h:1 · SOCKS5 s:2");
+        assert_eq!(proxy_label("system", "", ""), "Windows");
+    }
 
     /// W-02: "Download video" from a page opens the quality list by itself only for a public address; a LAN or
     /// any non-public literal (cloud metadata, loopback, mapped v6) asks first in a toast

@@ -78,7 +78,8 @@ export interface RefreshCheck { size: number | null; same_size: boolean; strong:
 export interface Candidate { url: string; check: RefreshCheck | null; error: string | null }
 export interface SiteLogin { id: string; prefix: string; user: string }
 export interface MediaChoice { label: string; height: number | null; container: string; est_size: number | null }
-export interface Probe { token: string; title: string; choices: MediaChoice[] }
+export interface MediaSub { name: string; lang: string; auto: boolean }
+export interface Probe { token: string; title: string; choices: MediaChoice[]; subs: MediaSub[] }
 export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][]; limit_kbps: number }
 /** available: GDM can add its extension there today (false = no store item yet: "coming soon") */
 export interface Browser { key: string; name: string; installed: boolean; connected: boolean; available: boolean }
@@ -108,6 +109,8 @@ export const api = {
   tick: (toastAfter: number) => call<Tick>("tick", { toastAfter }),
   settingsGet: () => call<Settings>("settings_get"),
   settingsSet: (patch: Partial<Settings>) => call<Settings>("settings_set", { patch }),
+  /** [Use it] on the "browser's proxy" toast: GDM's proxy becomes what that toast (id) showed */
+  browserProxyUse: (id: string) => call<Settings>("browser_proxy_use", { id }),
   pickDownloadDir: () => call<string | null>("pick_download_dir"),
   folderCheck: () => call<FolderCheck>("folder_check"),
   addUrl: (url: string, again = false) => call<string>("add_url", { url, again }),
@@ -166,7 +169,8 @@ export const api = {
   /** the helpers updated or installed now; empty = already up to date */
   componentsInstall: () => call<string[]>("components_install"),
   mediaProbe: (url: string, auto = false) => call<Probe>("media_probe", auto ? { url, auto } : { url }),
-  mediaStart: (token: string, choice: number) => call<void>("media_start", { token, choice }),
+  /** sub: an index into the probe's subtitle tracks, put into the video file */
+  mediaStart: (token: string, choice: number, sub?: number) => call<void>("media_start", sub == null ? { token, choice } : { token, choice, sub }),
   categoryPickDir: (id: string, clear: boolean) => call<string | null>("category_pick_dir", { id, clear }),
   /** the built-in table's types by smart folder id (read-only) */
   knownTypes: () => call<Record<string, string[]>>("known_types"),

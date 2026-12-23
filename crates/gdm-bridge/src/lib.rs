@@ -67,6 +67,18 @@ pub enum Msg {
         #[serde(default)]
         cookie: Option<String>,
     },
+    /// popup "Use this browser's proxy in GDM" (IDM's "get from browser"): the browser's own proxy setting, read
+    /// with chrome.proxy after the user's click. GDM shows it and applies it only when the user says so.
+    /// mode: "manual" (http and/or socks host:port, bypass in GDM's list form) | "system"
+    Proxy {
+        mode: String,
+        #[serde(default)]
+        http: String,
+        #[serde(default)]
+        socks: String,
+        #[serde(default)]
+        bypass: Vec<String>,
+    },
     /// gdm.exe command line (I-02). Never accepted from a browser: `parse` (the bridge's decoder) refuses it,
     /// and the pipe server accepts it only from a client process whose image is gdm.exe itself.
     Cli {
@@ -123,6 +135,18 @@ impl Msg {
             }
             Msg::Status {} => true,
             Msg::Video { page, cookie } => http_url(page) && cookie.as_ref().is_none_or(|c| c.len() <= 16 * 1024),
+            Msg::Proxy { mode, http, socks, bypass } => {
+                // host:port only: letters, digits, . - : [ ] (an IPv6 literal); a pattern adds * and < > (<local>)
+                let hp = |s: &str| s.len() <= 262 && s.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
+                let pat = |s: &str| !s.is_empty() && s.len() <= 253 && s.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]*<>_".contains(c));
+                match mode.as_str() {
+                    "system" => http.is_empty() && socks.is_empty() && bypass.is_empty(),
+                    "manual" => {
+                        (!http.is_empty() || !socks.is_empty()) && hp(http) && hp(socks) && bypass.len() <= 100 && bypass.iter().all(|b| pat(b))
+                    }
+                    _ => false,
+                }
+            }
             Msg::Cli { cmd, url, dir, name, .. } => {
                 matches!(cmd.as_str(), "d" | "s" | "list")
                     && (cmd != "d" || url.as_deref().is_some_and(http_url))
@@ -173,6 +197,32 @@ pub use ipc::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// the browser's proxy: host:port and GDM's bypass forms only, nothing that could smuggle a URL or a command
+    #[test]
+    fn proxy_from_the_browser_is_checked() {
+        let m = |mode: &str, http: &str, socks: &str, bypass: &[&str]| Msg::Proxy {
+            mode: mode.into(),
+            http: http.into(),
+            socks: socks.into(),
+            bypass: bypass.iter().map(|s| s.to_string()).collect(),
+        };
+        assert!(m("manual", "127.0.0.1:8080", "", &["<local>", "*.corp.example", "192.168.*"]).validate().is_ok());
+        assert!(m("manual", "", "[::1]:1080", &[]).validate().is_ok());
+        assert!(m("system", "", "", &[]).validate().is_ok());
+        for bad in [
+            m("manual", "", "", &[]),
+            m("manual", "http://evil/x", "", &[]),
+            m("manual", "a b:1", "", &[]),
+            m("manual", "h:1", "", &["a\nb"]),
+            m("manual", "h:1", "", &[""]),
+            m("system", "h:1", "", &[]),
+            m("pac", "", "", &[]),
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        assert!(m("manual", "h:1", "", &vec!["*.a"; 101]).validate().is_err());
+    }
     #[test]
     fn b01_unknown_or_path_fields_rejected() {
         assert!(parse(br#"{"t":"handoff","hid":"1","url":"https://e.com/a.exe","dir":"C:/Startup"}"#).is_err());

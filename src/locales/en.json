@@ -63,7 +63,8 @@
     "proxyUnreachable": "Your proxy does not answer · check Settings › Network",
     "proxyAuth": "Your proxy refused the login · check its user and password in Settings › Network",
     "mediaExpired": "This video link expired, open the page again",
-    "mediaManifest": "This download's working files were changed; remove it and download again"
+    "mediaManifest": "This download's working files were changed; remove it and download again",
+    "subtitleBad": "The subtitles could not be downloaded · try again, or find the video again and choose no subtitles"
   },
   "act": {
     "open": "Open",
@@ -154,6 +155,9 @@
     "chooseQuality": "Choose quality",
     "dismiss": "Dismiss",
     "video-link": "Download this video?",
+    "browser-proxy": "Use your browser's proxy in GDM?",
+    "useIt": "Use it",
+    "proxy-set": "GDM now downloads through this proxy",
     "grabbed": "Added from the site grabber",
     "busy": "All four download windows are open",
     "show": "Show",
@@ -414,6 +418,10 @@
     "find": "Find video",
     "busy": "Looking for the video on this page…",
     "quality": "Quality",
+    "subs": "Subtitles",
+    "noSubs": "No subtitles",
+    "autoSub": "{{name}} (automatic)",
+    "subsAudio": "Audio files have no subtitles",
     "unknown": "size unknown",
     "go": "Download",
     "err": "Could not read this page: {{e}}",
@@ -641,7 +649,20 @@
     "resume": "Resume",
     "pause": "Pause",
     "delete": "Delete",
-    "grab": "Grabber"
+    "grab": "Grabber",
+    "choose": "Toolbar buttons",
+    "reset": "Default buttons",
+    "b": {
+      "resume": "Resume",
+      "pause": "Pause",
+      "delete": "Delete",
+      "queue": "Start / stop queue",
+      "grab": "Grabber",
+      "video": "Add video",
+      "batch": "Batch download",
+      "scheduler": "Scheduler",
+      "removeDone": "Remove completed"
+    }
   },
   "list": {
     "done": "Done",

@@ -197,7 +197,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     assert!(fixture_requests > 0 && fixture_requests == relayed, "fixture {fixture_requests} vs relay {relayed}");
     let pending = lock(&a.media).remove(&probe.token).unwrap();
     let c = pending.choices[0].clone();
-    let name = a.media_job(&pending, &c).await.unwrap();
+    let name = a.media_job(&pending, &c, None).await.unwrap();
     let rows = a.view_rows(lock(&a.engine.store).list(None, 100).unwrap());
     let r = rows.iter().find(|r| r.row.name == name).unwrap();
     assert!(r.row.state == "complete" || r.row.state == "unprotected");
@@ -215,12 +215,12 @@ async fn f07_real_components_hls_page_and_dash_pair() {
         std::fs::write(parts.join("job.json"), serde_json::to_vec(&m).unwrap()).unwrap();
         parts
     };
-    let id = a.media_add(&pending, &c).unwrap();
+    let id = a.media_add(&pending, &c, None).unwrap();
     let parts = expire(&id, None);
     a.media_run(&id, &parts, None, Default::default()).await.unwrap();
     let j = a.engine.job(&id).unwrap();
     assert!(j.state == "complete" || j.state == "unprotected", "refreshed address: {j:?}");
-    let id = a.media_add(&pending, &c).unwrap();
+    let id = a.media_add(&pending, &c, None).unwrap();
     let parts = expire(&id, Some("gone"));
     assert_eq!(a.media_run(&id, &parts, None, Default::default()).await.unwrap_err(), gdm_core::Fail::Io("media-expired".into()));
     assert!(parts.join("job.json").is_file());
@@ -238,7 +238,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let choices = gdm_media::choices(&info);
     let pair = choices.iter().find(|c| c.video_id.is_some() && c.audio_id.is_some()).cloned().expect("a video+audio choice");
     let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices, lan_ok: true };
-    let name = a.media_job(&p, &pair).await.unwrap();
+    let name = a.media_job(&p, &pair, None).await.unwrap();
     let out = std::path::PathBuf::from(&lock(&a.settings).download_dir).join("Video").join(&name);
     let probe = std::process::Command::new(b.join("ffprobe.exe"))
         .args(["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0"])
@@ -251,9 +251,62 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     assert_eq!(kind("audio"), 1, "{streams}");
     assert!(name.starts_with("Pair test") && (name.ends_with(".mp4") || name.ends_with(".mkv")), "{name}");
 
+    // 2s. subtitles (IDM parity): the chosen track goes into the file with the container's codec and its language;
+    //      fetched first, so a bad one fails before any video is downloaded
+    fx.add_blob("k.vtt", "WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nសួស្តី ពិភពលោក\n".as_bytes().to_vec());
+    fx.add_blob("e.srt", b"1\n00:00:00,000 --> 00:00:01,500\nHello\n".to_vec());
+    fx.add_blob("bad.vtt", b"<html>not found</html>".to_vec());
+    let ffprobe = |out: &std::path::Path| {
+        let o = std::process::Command::new(b.join("ffprobe.exe"))
+            .args(["-v", "error", "-show_entries", "stream=codec_type,codec_name:stream_tags=language", "-of", "csv=p=0"])
+            .arg(out)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    let subbed = |vcodec: &str, audio: bool, subs: &str| {
+        let a = if audio {
+            format!(
+                r#",{{"format_id":"a1","ext":"m4a","url":"{}","protocol":"https","vcodec":"none","acodec":"mp4a.40.2","tbr":128}}"#,
+                fx.url("/static/audio.m4a")
+            )
+        } else {
+            String::new()
+        };
+        let json = format!(
+            r#"{{"title":"Sub test","formats":[{{"format_id":"v1","ext":"mp4","url":"{}","protocol":"https","vcodec":"{vcodec}","acodec":"none","height":240,"tbr":300}}{a}],"subtitles":{subs}}}"#,
+            fx.url("/static/video.mp4")
+        );
+        let info = gdm_media::parse_info(&json).unwrap();
+        let choices = gdm_media::choices(&info);
+        let c = choices.iter().find(|c| c.video_id.is_some()).cloned().unwrap();
+        (gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices, lan_ok: true }, c)
+    };
+    let dir = std::path::PathBuf::from(&lock(&a.settings).download_dir).join("Video");
+    // mp4 (H.264 label) + AAC + Khmer WebVTT => mov_text, khm
+    let (p, c) = subbed("avc1.4d401e", true, &format!(r#"{{"km":[{{"ext":"vtt","url":"{}","name":"ខ្មែរ"}}]}}"#, fx.url("/static/k.vtt")));
+    assert_eq!(c.container, "mp4");
+    let name = a.media_job(&p, &c, Some(0)).await.unwrap();
+    let s = ffprobe(&dir.join(&name));
+    assert!(name.ends_with(".mp4") && s.contains("video") && s.contains("audio") && s.contains("mov_text,subtitle,khm"), "{name}: {s}");
+    // mkv + English SRT, and a single part without sound (the optional audio map)
+    let (p, c) = subbed("mp4v.20.9", false, &format!(r#"{{"en":[{{"ext":"srt","url":"{}","name":"English"}}]}}"#, fx.url("/static/e.srt")));
+    let name = a.media_job(&p, &c, Some(0)).await.unwrap();
+    let s = ffprobe(&dir.join(&name));
+    assert!(name.ends_with(".mkv") && s.contains("video") && !s.contains("audio") && s.contains("subrip,subtitle,eng"), "{name}: {s}");
+    // an error page instead of a subtitle: refused before the video is fetched
+    let (p, c) = subbed("avc1.4d401e", true, &format!(r#"{{"km":[{{"ext":"vtt","url":"{}"}}]}}"#, fx.url("/static/bad.vtt")));
+    fx.clear_log();
+    let e = a.media_job(&p, &c, Some(0)).await.unwrap_err();
+    assert!(e.contains("subtitle-bad"), "{e}");
+    assert!(!format!("{:?}", fx.log()).contains("video.mp4"), "no video fetched before the subtitle was good");
+    // a subtitle index for an audio-only file is refused
+    let audio = p.choices.iter().find(|c| c.video_id.is_none()).cloned().unwrap();
+    assert_eq!(a.media_add(&p, &audio, Some(0)).unwrap_err(), "bad-sub");
+
     // 2b. a video row is a job: running() counts it (the updater waits), pause keeps its parts, resume finishes
     //     it and then the parts go; remove deletes them
-    let id = a.media_add(&p, &pair).unwrap();
+    let id = a.media_add(&p, &pair, None).unwrap();
     let parts = gdm_app::media::parts_of(&a.engine, &id).unwrap();
     a.start(&id, gdm_core::Unverified::Ask);
     assert_eq!(a.running(), 1);
@@ -269,7 +322,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let j = a.engine.job(&id).unwrap();
     assert!(j.state == "complete" || j.state == "unprotected", "{j:?}");
     assert!(!parts.exists(), "a finished video leaves no parts folder");
-    let id = a.media_add(&p, &pair).unwrap();
+    let id = a.media_add(&p, &pair, None).unwrap();
     let parts = gdm_app::media::parts_of(&a.engine, &id).unwrap();
     a.remove(&id, false).await.unwrap();
     assert!(!parts.exists() && a.engine.job(&id).is_err(), "remove deletes the row and its parts");
@@ -280,7 +333,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let dash = pending.info.formats.iter().filter(|f| f.protocol == "http_dash_segments").collect::<Vec<_>>();
     assert!(dash.len() >= 2 && dash.iter().all(|f| f.fragments.len() >= 4), "video + audio with init + segments: {dash:?}");
     let c = pending.choices.iter().find(|c| c.video_id.is_some() && c.audio_id.is_some()).cloned().expect("a DASH video+audio choice");
-    let name = a.media_job(&pending, &c).await.unwrap();
+    let name = a.media_job(&pending, &c, None).await.unwrap();
     let out = std::path::PathBuf::from(&lock(&a.settings).download_dir).join("Video").join(&name);
     let probe = std::process::Command::new(b.join("ffprobe.exe"))
         .args(["-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0"])
@@ -304,7 +357,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let choices = gdm_media::choices(&info);
     for c in choices.clone() {
         let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info: info.clone(), choices: choices.clone(), lan_ok: true };
-        let name = a.media_job(&p, &c).await.unwrap_or_else(|e| panic!("{}: {e}", c.label));
+        let name = a.media_job(&p, &c, None).await.unwrap_or_else(|e| panic!("{}: {e}", c.label));
         eprintln!("HLS fMP4 / AAC result: {name}"); // media_job checked the streams with ffprobe (M-06)
     }
     drop(a);
