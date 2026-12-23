@@ -511,11 +511,15 @@ impl Store {
     }
 
     /// I-04: many jobs in ONE transaction (a batch of 10 000 is one commit, all or nothing)
-    pub fn insert_jobs(&mut self, jobs: &[Job], taken: &dyn Fn(&Job, &str) -> bool) -> Result<Vec<String>, String> {
+    /// `flags` (`jobs.flags`) are written in the same transaction: a row never exists without them (POST_ONCE)
+    pub fn insert_jobs(&mut self, jobs: &[Job], taken: &dyn Fn(&Job, &str) -> bool, flags: i64) -> Result<Vec<String>, String> {
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
         let mut names = Vec::with_capacity(jobs.len());
         for j in jobs {
             names.push(Self::insert_tx(&tx, j, &|n| taken(j, n))?);
+            if flags != 0 {
+                tx.execute("UPDATE jobs SET flags = ?2 WHERE id = ?1", params![j.id, flags]).map_err(err)?;
+            }
         }
         tx.commit().map_err(err)?;
         Ok(names)

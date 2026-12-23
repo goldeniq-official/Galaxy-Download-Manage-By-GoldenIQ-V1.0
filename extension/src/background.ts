@@ -103,7 +103,8 @@ chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
     if (d.tabId >= 0) note(d.url, d.method === "GET" ? { method: d.method, get: Date.now() } : { method: d.method, post: Date.now() });
     if (d.tabId >= 0 && d.method !== "GET") rememberPost(d.url);
-    if (d.tabId >= 0 && d.method === "POST" && (d.type === "main_frame" || d.type === "sub_frame")) keepForm(d);
+    // a page's own form only (main_frame): a form in a frame may be another site's page around it (SameSite)
+    if (d.tabId >= 0 && d.method === "POST" && d.type === "main_frame") keepForm(d);
     return undefined;
   },
   { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] },
@@ -161,6 +162,15 @@ function keepForm(d: chrome.webRequest.OnBeforeRequestDetails) {
   l.push({ at: now, rid: d.requestId, body, from });
   forms.set(d.url, l.slice(-5));
 }
+/** scheme, host and port; "" for none, an opaque one ("null") or a bad address */
+const originOf = (u?: string) => {
+  try {
+    const o = u ? new URL(u).origin : "";
+    return /^https?:\/\//.test(o) ? o : "";
+  } catch {
+    return "";
+  }
+};
 const formType = (ct?: string) => /^(application\/x-www-form-urlencoded|text\/plain)\s*(;|$)/i.test(ct ?? "");
 /** the one form this download answers, on a site the user lets GDM take form downloads from; null = the browser
  * keeps it (another form or a link to the same address meanwhile, no bytes, a file in it, not allowed) */
@@ -172,7 +182,8 @@ async function formFor(item: chrome.downloads.DownloadItem): Promise<Form | null
   if (l.length !== 1 || (ev?.get && ev.get >= l[0].at) || !l[0].body || !formType(l[0].ctype)) return null;
   // only a form the site's own page sent: GDM sends the site's cookies, which the browser may have kept from a form
   // another site posted here (SameSite); unknown sender = the browser keeps it
-  if (!l[0].from || hostOf(l[0].from) !== hostOf(item.url)) return null;
+  const own = originOf(item.url);
+  if (!own || originOf(l[0].from) !== own) return null;
   const sites = ((await chrome.storage.local.get("formSites")).formSites as string[] | undefined) ?? [];
   if (!sites.includes(hostOf(item.url))) return null;
   forms.delete(item.url); // one download per form
@@ -345,23 +356,25 @@ async function withName(item: chrome.downloads.DownloadItem): Promise<chrome.dow
 type Went = { name: string; why: string; at: number; host?: string };
 const handled = new Set<number>();
 const holding = new Set<number>();
+const heldForms = new Set<number>(); // those of `holding` that answer a form: never asked for again with a GET
 let went: Went[] = [];
 let notice = false;
 const session = chrome.storage.session;
 const loaded = session
-  .get(["handled", "holding", "went", "notice"])
+  .get(["handled", "holding", "heldForms", "went", "notice"])
   .then(async (s) => {
     for (const id of Array.isArray(s.handled) ? (s.handled as number[]) : []) handled.add(id);
     went = Array.isArray(s.went) ? (s.went as Went[]) : [];
     notice = !!s.notice;
+    const formIds = Array.isArray(s.heldForms) ? (s.heldForms as number[]) : [];
     for (const id of Array.isArray(s.holding) ? (s.holding as number[]) : []) {
       await chrome.downloads.resume(id).catch(() => {});
-      void orphan(id);
+      void orphan(id, formIds.includes(id));
     }
-    await session.set({ holding: [] });
+    await session.set({ holding: [], heldForms: [] });
   })
   .catch(() => {});
-const save = () => session.set({ handled: [...handled].slice(-500), holding: [...holding], went, notice }).catch(() => {});
+const save = () => session.set({ handled: [...handled].slice(-500), holding: [...holding], heldForms: [...heldForms], went, notice }).catch(() => {});
 
 const restarting = new Set<string>(); // URLs this worker restarts in the browser: their new download is not caught
 
@@ -384,11 +397,11 @@ async function unpause(item: chrome.downloads.DownloadItem): Promise<string> {
 /** the worker that held this download's name (see `naming`) died: nobody will answer for it, so it would wait for
  * ever. A GET starts again; a form's answer cannot be asked for again (a GET there is another page), so the user
  * is told to send the form again */
-async function orphan(id: number) {
+async function orphan(id: number, form: boolean) {
   await new Promise((r) => setTimeout(r, 1000)); // a download that is not waiting has its name by then
   const [now] = await chrome.downloads.search({ id }).catch(() => [] as chrome.downloads.DownloadItem[]);
   if (now?.state !== "in_progress" || now.filename) return;
-  if ((await methodOf(now)) === "GET") await startAgain(now);
+  if (!form && (await methodOf(now)) === "GET") await startAgain(now);
   else await leave(now, "lost-resume", false);
 }
 async function startAgain(item: chrome.downloads.DownloadItem): Promise<string> {
@@ -408,6 +421,7 @@ async function startAgain(item: chrome.downloads.DownloadItem): Promise<string> 
 async function leave(item: chrome.downloads.DownloadItem, why: string, paused: boolean) {
   if (paused) why = (await unpause(item)) || why;
   holding.delete(item.id);
+  heldForms.delete(item.id);
   if (why && !SILENT.has(why)) {
     // a form's download names its site: the popup offers to let GDM take that site's form downloads
     went = [{ name: nameOf(item).slice(0, 200), why, at: Date.now(), ...(why === "post" ? { host: hostOf(item.url) } : {}) }, ...went].slice(0, 10);
@@ -439,6 +453,7 @@ async function caught(created: chrome.downloads.DownloadItem) {
     return leave(created, "done", false); // already finished (or not pausable): the browser has it
   }
   holding.add(created.id);
+  if (form) heldForms.add(created.id);
   await save();
   const item = await withName(created);
   const why = await decide(item, !!form);
@@ -513,6 +528,7 @@ async function handOver(item: chrome.downloads.DownloadItem, hid: string) {
     cancelled = false;
   }
   holding.delete(item.id);
+  heldForms.delete(item.id);
   await save();
   const [now] = await chrome.downloads.search({ id: item.id }).catch(() => [] as chrome.downloads.DownloadItem[]);
   // GDM keeps the job unless the browser really finished (or still runs) its own copy: never lose both

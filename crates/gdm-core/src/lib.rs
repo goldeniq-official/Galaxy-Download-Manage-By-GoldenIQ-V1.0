@@ -375,13 +375,22 @@ impl Engine {
 
     /// create a job: validate the URL, sanitize the name, reserve it (N-04). Nothing is downloaded yet.
     pub fn add(&self, nj: NewJob) -> Result<String, Fail> {
-        let mut v = self.add_many(vec![nj], false)?;
+        self.add_with_flags(nj, 0)
+    }
+
+    /// `add` with `jobs.flags` set as the row is made (`store::POST_ONCE`: a form's file is never a GET row)
+    pub fn add_with_flags(&self, nj: NewJob, flags: i64) -> Result<String, Fail> {
+        let mut v = self.add_inner(vec![nj], false, flags)?;
         v.pop().ok_or_else(|| Fail::Io("add".into()))
     }
 
     /// batch / import (I-03, I-04): every job validated first, then all inserted in one transaction.
     /// `paused`: the jobs wait for the user (import, batch: nothing starts by itself, whatever the count)
     pub fn add_many(&self, list: Vec<NewJob>, paused: bool) -> Result<Vec<String>, Fail> {
+        self.add_inner(list, paused, 0)
+    }
+
+    fn add_inner(&self, list: Vec<NewJob>, paused: bool, flags: i64) -> Result<Vec<String>, Fail> {
         let mut dirs: std::collections::HashMap<PathBuf, fsx::Dir> = Default::default();
         let mut jobs = Vec::with_capacity(list.len());
         let mut creds = vec![];
@@ -446,7 +455,7 @@ impl Engine {
         let taken = |j: &store::Job, n: &str| {
             by_path.get(&j.dir).is_some_and(|d| d.exists(n) || d.exists(&format!("{n}.part")) || d.exists(&sidecar::leaf(n)))
         };
-        self.st().insert_jobs(&jobs, &taken).map_err(Fail::Io)?;
+        self.st().insert_jobs(&jobs, &taken, flags).map_err(Fail::Io)?;
         let mut c = self.creds.lock().unwrap_or_else(|p| p.into_inner());
         for (id, cr) in creds {
             c.insert(id, cr);

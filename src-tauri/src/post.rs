@@ -148,14 +148,8 @@ impl App {
         let guess = name.clone().unwrap_or_else(|| gdm_core::name::file_name(None, &u));
         let dir = self.category_dir(&self.category_for_url(&guess, url));
         std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
-        let id = self.engine.add(gdm_core::NewJob { url: url.into(), dir, name, referrer, creds, sha256: None, typed }).map_err(|e| e.code())?;
-        // ponytail: two statements (add, then the flag); a crash between them leaves a queued row without it, which
-        // nothing starts by itself. A failed flag write never leaves a row that a start would fetch with GET
-        let flagged = lock(&self.engine.store).conn.execute("UPDATE jobs SET flags = flags | ?2 WHERE id = ?1", (&id, POST_ONCE));
-        if let Err(e) = flagged {
-            let _ = self.engine.remove(&id, false);
-            return Err(e.to_string());
-        }
+        let nj = gdm_core::NewJob { url: url.into(), dir, name, referrer, creds, sha256: None, typed };
+        let id = self.engine.add_with_flags(nj, POST_ONCE).map_err(|e| e.code())?;
         lock(forms()).insert(id.clone(), form);
         lock(gates()).insert(hid.to_string(), Open { job: id.clone(), gate: Gate::Waiting, at: Instant::now(), told: false });
         self.start(&id, gdm_core::Unverified::Ask);
@@ -186,13 +180,15 @@ impl App {
         live.conns.store(0, Relaxed);
         match r {
             Ok(o) => Ok(o),
-            Err(e) if fail_gate(id, &e) => {
-                // before the extension let its copy go: the browser keeps its own and this row goes (after the run)
-                Err(gdm_core::Fail::Io(e))
-            }
+            // the antivirus verdict comes first: the file is bad, so the browser's copy must not go on either (the
+            // gate stays Taken: the extension cancels it)
             Err(e) if e == "blocked" => {
                 set("blocked", Some("Blocked: antivirus"));
                 Err(gdm_core::Fail::Blocked(e))
+            }
+            Err(e) if fail_gate(id, &e) => {
+                // before the extension let its copy go: the browser keeps its own and this row goes (after the run)
+                Err(gdm_core::Fail::Io(e))
             }
             Err(e) => {
                 set("failed", Some(&format!("post-broken: {e}")));

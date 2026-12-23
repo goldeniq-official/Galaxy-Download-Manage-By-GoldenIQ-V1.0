@@ -1607,33 +1607,29 @@ impl App {
             let s = lock(&self.engine.store);
             (s.queue_of(id), s.rows(&[id.to_string()])?.pop().and_then(|r| r.description))
         };
-        let post = crate::post::is_post(&self.engine, id); // a form's row stays one: never fetched with a GET
-                                                           // only the letter case changes: the old row holds that very name, so it goes first (the folder is known good)
+        // a form's row stays one (its flag set as the row is made): never fetched with a GET
+        let post = crate::post::is_post(&self.engine, id);
+        // only the letter case changes: the old row holds that very name, so it goes first (the folder is known good)
         let in_place = same_dir(&dir, &j.dir) && name.to_lowercase() == j.name.to_lowercase();
         if in_place {
             self.remove(id, false).await?;
         }
+        let flags = if post { gdm_core::store::POST_ONCE } else { 0 };
         let nid = self
             .engine
-            .add(NewJob {
-                url: j.url,
-                dir,
-                name: Some(name),
-                referrer: j.referrer,
-                creds,
-                sha256: j.sha256_expected,
-                typed: j.allow_private.is_some(),
-            })
+            .add_with_flags(
+                NewJob {
+                    url: j.url,
+                    dir,
+                    name: Some(name),
+                    referrer: j.referrer,
+                    creds,
+                    sha256: j.sha256_expected,
+                    typed: j.allow_private.is_some(),
+                },
+                flags,
+            )
             .map_err(|e| e.code())?;
-        if post {
-            // never a GET row for a form's file: without its flag the new row is removed again
-            let flagged =
-                lock(&self.engine.store).conn.execute("UPDATE jobs SET flags = flags | ?2 WHERE id = ?1", (&nid, gdm_core::store::POST_ONCE));
-            if let Err(e) = flagged {
-                let _ = self.engine.remove(&nid, false);
-                return Err(e.to_string());
-            }
-        }
         {
             let mut s = lock(&self.engine.store);
             if queue.is_some() {
