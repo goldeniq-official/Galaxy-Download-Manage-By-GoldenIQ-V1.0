@@ -220,7 +220,7 @@ fn net_fail(e: &reqwest::Error) -> Fail {
 /// one request: as built, or, with the job's Windows login for this URL's origin, on a connection of its own with
 /// the NTLM / Negotiate legs (they are bound to the connection)
 async fn send(rb: reqwest::RequestBuilder, url: &Url, creds: &Creds, single: &Option<Single>) -> Result<Response, Fail> {
-    match (creds.windows.as_ref().filter(|_| creds.origin.as_ref() == Some(&net::origin(url))), single) {
+    match (creds.windows.as_ref().filter(|w| w.live() && creds.origin.as_ref() == Some(&net::origin(url))), single) {
         (Some(w), Some(make)) => {
             let c = make().map_err(Fail::Io)?;
             let req = rb.build().map_err(|e| net_fail(&e))?;

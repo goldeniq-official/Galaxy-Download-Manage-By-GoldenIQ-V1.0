@@ -322,6 +322,25 @@ pub struct Creds {
 /// site login's name and password (memory only, never logged)
 pub struct WinLogin {
     pub user: Option<(String, String)>,
+    /// set when the grant is taken back or replaced: a run that started with it (its own copy of the job's
+    /// credentials) sends no further Windows login from then on
+    pub revoked: std::sync::atomic::AtomicBool,
+}
+
+impl WinLogin {
+    pub fn new(user: Option<(String, String)>) -> Self {
+        WinLogin { user, revoked: Default::default() }
+    }
+    pub fn live(&self) -> bool {
+        !self.revoked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// take a job's Windows login away, also from runs already holding it
+pub fn revoke_windows(w: &mut Option<Arc<WinLogin>>) {
+    if let Some(w) = w.take() {
+        w.revoked.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl std::fmt::Debug for WinLogin {

@@ -15,14 +15,14 @@ owner publishes a beta build (push + release, owner-only) and recruits the teste
 | 3 | POST downloads replayed by GDM: **not built, by decision 2026-12-23** (the browser has already sent the form before it is known to be a file: a replay sends it twice) | form-POST downloads stay in the browser, with the reason shown; a POST is now also recognised after a slow answer or a worker restart | none needed: the browser keeps them (never lost) | decisions 2026-12-23 |
 | 4 | ~~Subtitles for video~~ **closed 2026-12-23**: one subtitle track (the site's own, or its machine captions in the video's language) is chosen in the quality list and put into the MP4/MKV/WebM file | — | — | decisions 2026-12-23 |
 | 5 | ~~NTLM/Negotiate login to an intranet web server~~ **closed 2026-12-24**: a row whose own server asks for a Windows login says so, with [Use my Windows login] (per server, never automatic; taken back in Settings › Site logins). A saved site login is sent with NTLM/Negotiate when the server offers only that (a NAS with its own accounts). Same-origin only: a redirect elsewhere never gets it. Tested against the Windows SSPI server side (Negotiate, NTLM, a redirect, no grant) | — | — | decisions 2026-12-24 |
-| 6 | Live streams and AES-128 encrypted HLS | refused with a message | none in v1.0 | decisions 2026-11-13 |
+| 6 | Live streams (AES-128 encrypted HLS is no longer a gap: its segments are decrypted, `media.rs` `fetch_unit` + `gdm_media::decrypt_segment`) | a live stream is refused with a message | none in v1.0 | decisions 2026-11-13 |
 | 7 | Drag a finished file out of a toast | no drag-out | [Open] / [Open folder] | decisions 2026-11-13 (P3) |
 | 8 | ~~Choosing which toolbar buttons show~~ **closed 2026-12-23**: right-click the toolbar (or Tasks › Toolbar buttons…) | — | — | decisions 2026-12-23 |
 | 9 | PAC scripts that name SOCKS (WinHTTP limit) | such routes are refused, not silently direct | set SOCKS manually | decisions 2026-11-13 |
 | 10 | Speed parity with IDM not measured on a protocol-valid machine (G5 runs: 0.53–0.66 of IDM on this full disk) | no speed-parity claim allowed | owner NVMe run before v1.0 | decisions 2026-11-10/13 |
 | 11 | Microsoft Store (MSIX) | no Store listing | NSIS installer + GitHub Releases | decisions 2026-11-13 |
 | 12 | Video component install needs the owner-signed `components.json` | until published, the video install button fails | — | G7.md §8 |
-| 13 | Site grabber (§04 Grabber rows) | not in v1.0 | — | §04: P3 |
+| 13 | ~~Site grabber (§04 Grabber rows)~~ **closed in G9**: Tasks › Site grabber (depth, other sites, file types, a login for the start page; never opens logout/delete links, reads pages only); `crates/gdm-core/src/grab.rs`, tests `g9_grabber` (24) | — | — | decisions 2026-11-13 (G9) |
 
 ## What the owner must do for the beta measurement
 Push `main`, publish a beta build and `components.json` (+ `.sig`), give the kit to 10 testers (≥ 5 Khmer) for

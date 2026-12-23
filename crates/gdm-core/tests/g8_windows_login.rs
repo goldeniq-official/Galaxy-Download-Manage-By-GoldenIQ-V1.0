@@ -194,6 +194,16 @@ async fn windows_login_per_connection_segments_and_no_leak() {
     t.engine.set_authorization(&id, &url, "Basic dTpw").unwrap();
     assert_eq!(t.engine.run(&id, Unverified::Ask, None).await.unwrap_err(), Fail::Auth);
     assert!(seen.schemes.lock().unwrap().is_empty(), "no Windows token after the grant went: {:?}", seen.schemes.lock().unwrap());
+    // a run already holding the login (its own copy) sends no further token once it is taken back
+    let mut held = Some(Arc::new(gdm_core::net::WinLogin::new(None)));
+    let copy = held.clone().unwrap();
+    gdm_core::net::revoke_windows(&mut held);
+    let policy = Arc::new(gdm_core::net::Policy { allow_private: vec!["127.0.0.1".into()] });
+    let c = gdm_core::net::client_single(policy, std::time::Duration::from_secs(10), None).unwrap();
+    let req = c.get(&url).build().unwrap();
+    let r = gdm_core::winauth::send(&c, req, &copy, |e| Fail::Io(e.to_string())).await.unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+    assert!(seen.schemes.lock().unwrap().is_empty(), "a revoked login sends nothing");
 
     // 4. the granted server redirects to another origin that also asks: that one never gets a token
     let other = Arc::new(Seen::default());

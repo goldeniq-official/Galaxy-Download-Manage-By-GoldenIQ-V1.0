@@ -43,7 +43,7 @@ pub async fn send(c: &Client, req: Request, w: &WinLogin, map: impl Fn(&reqwest:
     if r.status().as_u16() != 401 {
         return Ok(r); // no login asked here (a public file on the same server)
     }
-    let Some(pkg) = offered(&challenge(&r)) else { return Ok(r) };
+    let Some(pkg) = offered(&challenge(&r)).filter(|_| w.live()) else { return Ok(r) };
     handshake(c, req, w, pkg, r, map).await
 }
 
@@ -71,6 +71,9 @@ async fn handshake(
     let mut r = first;
     // Negotiate/NTLM: at most 3 legs (NTLM: negotiate, authenticate; Kerberos: one)
     for _ in 0..3 {
+        if !w.live() {
+            return Ok(r); // taken back meanwhile: the 401 stands
+        }
         drain(r).await;
         let mut q = req.try_clone().ok_or_else(|| Fail::Io("request with a body".into()))?;
         let v = reqwest::header::HeaderValue::from_str(&format!("{pkg} {}", gdm_auth::b64(&token))).map_err(|_| Fail::Auth)?;

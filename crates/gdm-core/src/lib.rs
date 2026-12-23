@@ -956,7 +956,7 @@ impl Engine {
         e.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
         e.headers.push(("Authorization".into(), value.to_string()));
         e.digest = None; // Basic again: an older Digest or Windows login (an old grant) must not win over it
-        e.windows = None;
+        net::revoke_windows(&mut e.windows);
         Ok(())
     }
 
@@ -983,7 +983,7 @@ impl Engine {
         }
         e.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
         e.digest = Some(Arc::new(net::Digest { challenge, user: user.into(), pass: pass.into(), nc: Default::default(), cnonce }));
-        e.windows = None;
+        net::revoke_windows(&mut e.windows);
         Ok(())
     }
 
@@ -997,7 +997,8 @@ impl Engine {
             return Err(Fail::Forbidden("login for another origin".into()));
         }
         e.digest = None;
-        e.windows = Some(Arc::new(net::WinLogin { user }));
+        net::revoke_windows(&mut e.windows);
+        e.windows = Some(Arc::new(net::WinLogin::new(user)));
         Ok(())
     }
 
@@ -1008,7 +1009,7 @@ impl Engine {
         let o = Some(net::origin(&u));
         for (k, e) in self.creds.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
             if e.origin == o && id.is_none_or(|i| i == k) {
-                e.windows = None;
+                net::revoke_windows(&mut e.windows);
             }
         }
     }
