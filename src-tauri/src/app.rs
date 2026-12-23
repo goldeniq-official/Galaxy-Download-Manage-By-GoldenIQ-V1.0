@@ -1049,12 +1049,19 @@ impl App {
         let (me, id2, l2) = (self.clone(), id.to_string(), live.clone());
         let handle = tauri::async_runtime::spawn(async move {
             let ftp = me.engine.job(&id2).is_ok_and(|j| crate::ftp::is_ftp(&j.url));
+            let post = crate::post::is_post(&me.engine, &id2);
             let r = match crate::media::parts_of(&me.engine, &id2) {
                 Some(parts) => me.media_run(&id2, &parts, Some(limit), l2).await,
                 None if ftp => me.ftp_run(&id2, Some(limit), l2).await,
+                None if post => me.post_run(&id2, Some(limit), l2).await,
                 None => me.engine.run_live(&id2, decision, Some(limit), Some(l2)).await,
             };
             lock(&me.runs).remove(&id2);
+            if post && crate::post::refused(&id2) {
+                // the browser kept the form's file: GDM never had it, so the row goes without a word
+                let _ = me.remove(&id2, false).await;
+                return;
+            }
             me.finished(&id2, r);
         });
         runs.insert(id.to_string(), RunCtl { handle, live, job_limit, speed: 0.0, last: (Instant::now(), 0) });
@@ -1351,6 +1358,7 @@ impl App {
         lock(&self.pending).retain(|p| p != id);
         crate::media::forget(&self.engine, id);
         crate::ftp::forget(&self.engine, id);
+        crate::post::forget(&self.engine, id);
         let r = self.engine.remove(id, delete_file).map_err(|e| e.code());
         self.bump();
         r
@@ -1363,8 +1371,11 @@ impl App {
         lock(&self.engine.store)
             .conn
             .query_row(
-                "SELECT id FROM jobs WHERE url = ?1 AND state NOT IN ('complete', 'unprotected', 'blocked') ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                [&u],
+                // a form's download (POST) is never the same as a link to that address: two forms to one address
+                // are two files, and a link must never be answered with a form that cannot be sent again
+                "SELECT id FROM jobs WHERE url = ?1 AND state NOT IN ('complete', 'unprotected', 'blocked') AND flags & ?2 = 0
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (&u, gdm_core::store::POST_ONCE),
                 |r| r.get(0),
             )
             .ok()

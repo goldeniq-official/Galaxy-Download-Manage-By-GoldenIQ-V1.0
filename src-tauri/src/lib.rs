@@ -15,6 +15,7 @@ pub mod media;
 pub mod os;
 pub mod pipe;
 pub mod popup;
+pub mod post;
 pub mod proxy;
 pub mod queue;
 pub mod quota;

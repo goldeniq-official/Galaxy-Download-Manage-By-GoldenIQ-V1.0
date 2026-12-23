@@ -5,8 +5,15 @@
 use serde::{Deserialize, Serialize};
 
 pub const HOST: &str = "com.goldeniq.gdm";
-/// B-03: rejected before allocating
-pub const MAX_MSG: u32 = 256 * 1024;
+/// B-03: rejected before allocating. 1 MiB: a form's body (MAX_FORM) with its cookie and addresses fits
+pub const MAX_MSG: u32 = 1024 * 1024;
+/// a form sent again by GDM (POST download): at most 512 KiB (ASP.NET __VIEWSTATE forms pass 64 KiB)
+pub const MAX_FORM: usize = 512 * 1024;
+/// the form types GDM sends again, exactly as the browser did; multipart (it may hold a file) never
+pub fn form_type(ctype: &str) -> bool {
+    let base = ctype.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    ctype.len() <= 128 && !ctype.chars().any(|c| c.is_control()) && matches!(base.as_str(), "application/x-www-form-urlencoded" | "text/plain")
+}
 pub const MAX_URL: usize = 8 * 1024;
 pub const MAX_NAME: usize = 1024;
 pub const MAX_COOKIE: usize = 32 * 1024;
@@ -52,6 +59,25 @@ pub enum Msg {
         /// the browser's User-Agent (IDM parity: a cookie such as Cloudflare's cf_clearance only works with it)
         ua: Option<String>,
     },
+    /// a download that came from a form on a site the user let GDM take them from (IDM parity): GDM sends the form
+    /// ONCE itself and says through PostState whether its copy started, before the browser's copy is cancelled.
+    /// Never sent twice for one download (no retry on a lost answer: a second POST could repeat an action)
+    HandoffPost {
+        hid: String,
+        url: String,
+        referrer: Option<String>,
+        name: Option<String>,
+        size: Option<u64>,
+        mime: Option<String>,
+        cookie: Option<String>,
+        ua: Option<String>,
+        /// the form's Content-Type as the browser sent it (form_type)
+        ctype: String,
+        /// the form's bytes, base64 (at most MAX_FORM decoded)
+        body: String,
+    },
+    /// how a HandoffPost went: "waiting", "taken" (GDM's copy is on disk: the browser's may go) or "refused"
+    PostState { hid: String },
     /// the browser had already finished this download when we tried to cancel it: drop GDM's copy
     Dup { hid: String },
     /// context menu "download all links" (P1 #15): shown for selection, nothing starts by itself
@@ -129,7 +155,19 @@ impl Msg {
                     && cookie.as_deref().is_none_or(|s| short(s, MAX_COOKIE))
                     && ua.as_deref().is_none_or(|s| short(s, MAX_UA))
             }
-            Msg::Dup { hid } => short(hid, 64),
+            Msg::HandoffPost { hid, url, referrer, name, mime, cookie, ua, ctype, body, .. } => {
+                short(hid, 64)
+                    && http_url(url)
+                    && referrer.as_deref().is_none_or(http_url)
+                    && name.as_deref().is_none_or(|s| short(s, MAX_NAME))
+                    && mime.as_deref().is_none_or(|s| short(s, 256))
+                    && cookie.as_deref().is_none_or(|s| short(s, MAX_COOKIE))
+                    && ua.as_deref().is_none_or(|s| short(s, MAX_UA))
+                    && form_type(ctype)
+                    && body.len() <= MAX_FORM.div_ceil(3) * 4
+                    && body.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+            }
+            Msg::PostState { hid } | Msg::Dup { hid } => short(hid, 64),
             Msg::Links { urls, referrer, cookie, ua } => {
                 !urls.is_empty()
                     && urls.len() <= MAX_LINKS
@@ -270,6 +308,24 @@ mod tests {
         assert!(parse(&vec![b' '; MAX_MSG as usize + 1]).is_err());
         let many = format!(r#"{{"t":"links","urls":[{}]}}"#, vec![r#""https://e.com/a""#; MAX_LINKS + 1].join(","));
         assert!(parse(many.as_bytes()).is_err());
+    }
+    #[test]
+    fn post_handoff_is_bounded_and_never_multipart() {
+        let m = |ct: &str, body: &str| {
+            format!(
+                r#"{{"t":"handoffpost","hid":"h","url":"https://e.com/dl","ctype":"{ct}","body":"{body}","cookie":"{}"}}"#,
+                "c".repeat(MAX_COOKIE)
+            )
+        };
+        let full = "A".repeat(MAX_FORM.div_ceil(3) * 4);
+        assert!(parse(m("application/x-www-form-urlencoded", &full).as_bytes()).is_ok(), "the largest form with the largest cookie fits MAX_MSG");
+        assert!(parse(m("text/plain; charset=UTF-8", "dD15DQo=").as_bytes()).is_ok());
+        assert!(parse(m("application/x-www-form-urlencoded", &format!("{full}AAAA")).as_bytes()).is_err(), "over MAX_FORM");
+        assert!(parse(m("multipart/form-data; boundary=x", "eA==").as_bytes()).is_err(), "multipart may carry a file: never");
+        assert!(parse(m("application/json", "e30=").as_bytes()).is_err());
+        assert!(parse(m("application/x-www-form-urlencoded", "a b").as_bytes()).is_err(), "base64 only");
+        assert!(parse(br#"{"t":"handoffpost","hid":"h","url":"ftp://e.com/dl","ctype":"text/plain","body":""}"#).is_err());
+        assert!(parse(br#"{"t":"poststate","hid":"h"}"#).is_ok());
     }
     /// B-03 randomized decoder campaign (not coverage-guided; cargo-fuzz runs in CI): random bytes and
     /// mutations of valid messages never panic, and every accepted message respects the limits.

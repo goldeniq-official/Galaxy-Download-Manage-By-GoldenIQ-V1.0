@@ -214,6 +214,15 @@ fn proxy_label(mode: &str, http: &str, socks: &str) -> String {
 }
 
 /// the browser's session for one job: its Cookie, plus its User-Agent (becomes the job's UA, never a header)
+/// how a form's send went, for the extension (it cancels the browser's copy only on "taken")
+fn post_reply(g: &crate::post::Gate) -> Value {
+    match g {
+        crate::post::Gate::Waiting => json!({"ok": true, "state": "waiting"}),
+        crate::post::Gate::Taken => json!({"ok": true, "state": "taken"}),
+        crate::post::Gate::Refused(why) => json!({"ok": true, "state": "refused", "why": why.chars().take(200).collect::<String>()}),
+    }
+}
+
 fn browser_creds(cookie: Option<String>, ua: Option<String>) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = cookie.filter(|c| !c.is_empty()).map(|c| ("Cookie".to_string(), c)).into_iter().collect();
     v.extend(ua.filter(|u| !u.trim().is_empty()).map(|u| ("User-Agent".to_string(), u)));
@@ -312,6 +321,38 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
                 Err(e) => json!({"ok": false, "error": e}),
             }
         }
+        Msg::HandoffPost { hid, url, referrer, name, size, mime, cookie, ua, ctype, body } => {
+            // the same id again (the extension never resends one, but a duplicate on the wire must not send twice)
+            if let Some(g) = crate::post::state(&hid) {
+                return post_reply(&g);
+            }
+            let s = lock(&app.settings).clone();
+            if !s.catch_enabled || s.catch_skip.iter().any(|p| glob(p, url.split("://").nth(1).unwrap_or(""))) {
+                return json!({"ok": false, "error": "not-caught"});
+            }
+            if lock(&app.handoff_jobs).len() >= 1000 || lock(&app.pending).len() >= 200 || !app.handoff_allowed() {
+                return json!({"ok": false, "error": "busy"});
+            }
+            let Ok(body) = gdm_auth::unb64(&body) else { return json!({"ok": false, "error": "rejected"}) };
+            if body.len() > gdm_bridge::MAX_FORM {
+                return json!({"ok": false, "error": "rejected"});
+            }
+            let name = name.map(|n| gdm_core::name::with_mime_ext(n, mime.as_deref().unwrap_or("")));
+            let lan_url = |s: &str| url::Url::parse(s).is_ok_and(|u| gdm_core::net::lan_host(&u));
+            let lan = lan_url(&url) && referrer.as_deref().is_some_and(lan_url);
+            let form = crate::post::Form { ctype, body, size, mime };
+            match app.post_add(&hid, &url, name, referrer, browser_creds(cookie, ua), lan, form) {
+                Ok(id) => {
+                    lock(&app.handoff_jobs).insert(hid, (id.clone(), std::time::Instant::now()));
+                    json!({"ok": true, "id": id, "state": "waiting"})
+                }
+                Err(e) => json!({"ok": false, "error": e}),
+            }
+        }
+        Msg::PostState { hid } => match crate::post::state(&hid) {
+            Some(g) => post_reply(&g),
+            None => json!({"ok": false, "error": "unknown"}),
+        },
         Msg::Dup { hid } => {
             let id = lock(&app.handoff_jobs).remove(&hid);
             if let Some((id, _)) = id {

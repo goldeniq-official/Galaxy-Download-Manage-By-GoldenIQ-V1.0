@@ -238,7 +238,14 @@ pub fn client_ua(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration, ua:
 /// one connection at most (HTTP/1.1, one idle connection kept): NTLM / Negotiate bind the login to the connection,
 /// so every leg of a handshake must reuse it (crate::winauth); a fresh client per request
 pub fn client_single(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, String> {
-    build_with(policy, true, read_timeout, ua, true, 1)
+    build_with(policy, true, read_timeout, ua, true, 1, true)
+}
+
+/// a form sent once (a POST download, IDM parity): HTTP/1.1, no connection kept or reused, redirects returned to
+/// the caller, and no retry by reqwest at all (its default sends a request again on some protocol refusals; a
+/// form must go out once). A fresh client per form.
+pub fn client_once(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, String> {
+    build_with(policy, true, read_timeout, ua, false, 0, false)
 }
 
 /// the same client, but redirects are returned to the caller (site grabber F09: every hop is checked against
@@ -248,7 +255,7 @@ pub fn client_manual(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&st
 }
 
 fn build(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration, ua: Option<&str>, follow: bool) -> Result<reqwest::Client, String> {
-    build_with(policy, h1_only, read_timeout, ua, follow, crate::seg::MAX_CONNS)
+    build_with(policy, h1_only, read_timeout, ua, follow, crate::seg::MAX_CONNS, true)
 }
 
 fn build_with(
@@ -258,6 +265,7 @@ fn build_with(
     ua: Option<&str>,
     follow: bool,
     idle: usize,
+    retry: bool,
 ) -> Result<reqwest::Client, String> {
     let tls = tls_config(if h1_only { &[b"http/1.1"] } else { &[b"h2", b"http/1.1"] }).map_err(|e| e.to_string())?;
     let p2 = policy.clone();
@@ -288,6 +296,9 @@ fn build_with(
         });
     if h1_only {
         b = b.http1_only();
+    }
+    if !retry {
+        b = b.retry(reqwest::retry::never());
     }
     b.build().map_err(|e| e.to_string())
 }

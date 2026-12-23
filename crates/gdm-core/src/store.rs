@@ -187,6 +187,9 @@ pub const SCHEMA: i64 = MIGRATIONS.len() as i64;
 /// `jobs.flags` bit: the `<url>.sha256` lookup finished (found or not). Unset = it still has to run before the file
 /// may be published (a pause or crash before its reply leaves it unset)
 pub const SIDECAR_CHECKED: i64 = 1;
+/// jobs.flags: the file came from a form (POST) that GDM sent once; it is never sent again by itself and never
+/// turned into a GET (a new address from Refresh clears it: that one is a plain link)
+pub const POST_ONCE: i64 = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
@@ -938,7 +941,9 @@ impl Store {
 
     /// the job downloads from a new address from now on (refresh confirmed)
     pub fn set_url(&self, id: &str, url: &str) -> Result<(), String> {
-        self.conn.execute("UPDATE jobs SET url = ?2, final_url = ?2, error_code = NULL WHERE id = ?1", params![id, url]).map_err(err)?;
+        self.conn
+            .execute("UPDATE jobs SET url = ?2, final_url = ?2, error_code = NULL, flags = flags & ~?3 WHERE id = ?1", params![id, url, POST_ONCE])
+            .map_err(err)?;
         self.conn.execute("INSERT INTO history(job_id, at, event, detail) VALUES (?1, ?2, 'refreshed', NULL)", params![id, now()]).map_err(err)?;
         Ok(())
     }

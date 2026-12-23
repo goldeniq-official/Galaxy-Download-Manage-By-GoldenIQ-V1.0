@@ -172,7 +172,7 @@ impl App {
         Ok(o)
     }
 
-    fn save_size(&self, id: &str, size: Option<u64>, done: u64) {
+    pub(crate) fn save_size(&self, id: &str, size: Option<u64>, done: u64) {
         let st = lock(&self.engine.store);
         let _ = st.conn.execute("UPDATE jobs SET size = ?2, done = ?3 WHERE id = ?1", (id, size.map(|s| s as i64), done as i64));
     }
