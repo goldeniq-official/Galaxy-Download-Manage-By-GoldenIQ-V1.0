@@ -22,6 +22,7 @@ pub mod seg;
 pub mod sidecar;
 pub mod store;
 pub mod sysproxy;
+pub mod winauth;
 pub mod zipls;
 
 use std::path::{Path, PathBuf};
@@ -981,6 +982,20 @@ impl Engine {
         }
         e.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
         e.digest = Some(Arc::new(net::Digest { challenge, user: user.into(), pass: pass.into(), nc: Default::default(), cnonce }));
+        Ok(())
+    }
+
+    /// a job's own web server asks for a Windows login (NTLM / Negotiate): `user` None = the logged-on user (the
+    /// user allowed this server), Some = a site login's name and password (memory only). Its origin only.
+    pub fn set_windows(&self, id: &str, url: &str, user: Option<(String, String)>) -> Result<(), Fail> {
+        let u = url::Url::parse(url).map_err(|e| Fail::Forbidden(format!("bad URL: {e}")))?;
+        let mut c = self.creds.lock().unwrap_or_else(|p| p.into_inner());
+        let e = c.entry(id.to_string()).or_insert_with(|| net::Creds { origin: Some(net::origin(&u)), ..Default::default() });
+        if e.origin != Some(net::origin(&u)) {
+            return Err(Fail::Forbidden("login for another origin".into()));
+        }
+        e.digest = None;
+        e.windows = Some(Arc::new(net::WinLogin { user }));
         Ok(())
     }
 

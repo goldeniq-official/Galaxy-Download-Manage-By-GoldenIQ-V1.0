@@ -65,6 +65,7 @@ let settings: Settings = {
   user_agent: "",
   site_agents: [{ host: "*.mirror.example.net", ua: "Wget/1.25" }],
   hash_sidecar: true,
+  windows_logins: [],
 };
 const queueDef = (id: string, name: string, sync: boolean, extra: Partial<Queue> = {}): Queue => ({
   id, name, sync, max_active: 1, retries: 10, schedule: { enabled: false, start: null, stop: null, days: 0, date: null, every_min: null },
@@ -170,6 +171,7 @@ function scene(): Row[] {
         row("debian-13.iso", "paused", 700 * MB, 0, { url: "ftp://ftp.example.org/pub/debian-13.iso", error_code: "ftp-insecure-login" }),
         row("course-pack.zip", "paused", 40 * MB, 10 * MB, { url: "ftps://files.example.edu/course-pack.zip", error_code: "ftp-login: 530" }),
         row("old-driver.exe", "failed", null, 0, { url: "ftp://ftp.example.org/old-driver.exe", error_code: "ftp-missing" }),
+        row("quarterly-figures.xlsx", "paused", null, 0, { url: "http://share.corp.example/finance/quarterly-figures.xlsx", error_code: "Auth: windows-login" }),
       ];
     case "big":
       return Array.from({ length: 10_000 }, (_, i) => row(i % 97 === 0 ? `មេរៀនគណិតវិទ្យា-${i}.pdf` : `setup-tool-${i}.zip`, "complete", 1_000_000 + i, 1_000_000 + i));
@@ -526,10 +528,22 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return ["zip", "rar", "7z", "exe", "msi", "iso", "mp4", "mkv", "mp3", "pdf"];
     case "login_set": {
       const l = { id: "l-" + (logins.length + 1), prefix: String(args.prefix), user: String(args.user) };
-      if (!/^https?:\/\/\S+$/i.test(l.prefix) || !l.user) return fail("bad-login");
+      if (!/^(https?|ftps?):\/\/\S+$/i.test(l.prefix) || !l.user) return fail("bad-login");
       logins.push(l);
       return l;
     }
+    case "windows_login_allow": {
+      const j = jobs.find((x) => x.id === args.id);
+      if (j) {
+        settings.windows_logins = [...settings.windows_logins, new URL(j.url).hostname];
+        Object.assign(j, { state: "downloading", error_code: null });
+        rev++;
+      }
+      return null;
+    }
+    case "windows_login_forget":
+      settings = { ...settings, windows_logins: settings.windows_logins.filter((h) => h !== args.host) };
+      return null;
     case "login_delete":
       logins.splice(logins.findIndex((l) => l.id === args.id), 1);
       return null;

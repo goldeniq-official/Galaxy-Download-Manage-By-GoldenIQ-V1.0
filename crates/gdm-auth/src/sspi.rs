@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: RPL-1.5
-//! SSPI client tokens (NTLM / Negotiate) with the logged-on user's default
-//! credentials. Only for GDM's own proxy relay, which keeps every leg of the
-//! handshake on one TCP connection. No password ever passes through here.
+//! SSPI client tokens (NTLM / Negotiate): GDM's proxy relay and a job's Windows login to its own web server
+//! (IDM parity), each keeping every leg of the handshake on one TCP connection. The logged-on user's default
+//! credentials, or a site login's user and password handed to Windows once (`new_as`) and wiped after.
 
 use windows::core::{HRESULT, PCWSTR};
 use windows::Win32::Foundation::{SEC_E_OK, SEC_I_COMPLETE_AND_CONTINUE, SEC_I_COMPLETE_NEEDED, SEC_I_CONTINUE_NEEDED};
@@ -25,9 +25,13 @@ pub(crate) struct Handles {
 
 impl Handles {
     pub(crate) fn acquire(package: &str, usage: SECPKG_CRED) -> Result<Self, String> {
+        Self::acquire_with(package, usage, None)
+    }
+
+    fn acquire_with(package: &str, usage: SECPKG_CRED, auth: Option<*const core::ffi::c_void>) -> Result<Self, String> {
         let pkg = wide(package);
         let mut cred = SecHandle::default();
-        unsafe { AcquireCredentialsHandleW(PCWSTR::null(), PCWSTR(pkg.as_ptr()), usage, None, None, None, None, &mut cred, None) }
+        unsafe { AcquireCredentialsHandleW(PCWSTR::null(), PCWSTR(pkg.as_ptr()), usage, None, auth, None, None, &mut cred, None) }
             .map_err(|e| format!("sspi-acquire-{:#x}", e.code().0))?;
         Ok(Self { cred, ctx: SecHandle::default(), has_ctx: false })
     }
@@ -127,10 +131,50 @@ pub struct SspiClient {
     done: bool,
 }
 
+/// SEC_WINNT_AUTH_IDENTITY_W (sspi.h; its layout is fixed): lengths in UTF-16 units without the terminator
+#[repr(C)]
+struct AuthIdentityW {
+    user: *mut u16,
+    user_len: u32,
+    domain: *mut u16,
+    domain_len: u32,
+    password: *mut u16,
+    password_len: u32,
+    flags: u32,
+}
+const SEC_WINNT_AUTH_IDENTITY_UNICODE: u32 = 2;
+
+/// "DOMAIN\user" -> (DOMAIN, user); "user@corp.example" (UPN) or a plain local name -> ("", as given)
+pub fn split_user(login: &str) -> (&str, &str) {
+    login.split_once('\\').unwrap_or(("", login))
+}
+
 impl SspiClient {
     /// `package` is "Negotiate" or "NTLM"; `target_spn` e.g. "HTTP/proxy.corp.local".
     pub fn new(package: &str, target_spn: &str) -> Result<Self, String> {
         Ok(Self { h: Handles::acquire(package, SECPKG_CRED_OUTBOUND)?, target: wide(target_spn), done: false })
+    }
+
+    /// the same with a site login's user and password instead of the logged-on user (a NAS with its own accounts).
+    /// Windows copies them into the credential handle; GDM's UTF-16 copies are wiped before this returns.
+    pub fn new_as(package: &str, target_spn: &str, login: &str, password: &str) -> Result<Self, String> {
+        let (domain, user) = split_user(login);
+        let len = |s: &str| s.encode_utf16().count() as u32;
+        let (mut u, mut d, mut p) = (wide(user), wide(domain), wide(password));
+        let id = AuthIdentityW {
+            user: u.as_mut_ptr(),
+            user_len: len(user),
+            domain: if domain.is_empty() { std::ptr::null_mut() } else { d.as_mut_ptr() },
+            domain_len: len(domain),
+            password: p.as_mut_ptr(),
+            password_len: len(password),
+            flags: SEC_WINNT_AUTH_IDENTITY_UNICODE,
+        };
+        let h = Handles::acquire_with(package, SECPKG_CRED_OUTBOUND, Some(&id as *const AuthIdentityW as *const core::ffi::c_void));
+        for b in [&mut u, &mut d, &mut p] {
+            b.iter_mut().for_each(|c| unsafe { std::ptr::write_volatile(c, 0) });
+        }
+        Ok(Self { h: h?, target: wide(target_spn), done: false })
     }
 
     /// First call with `None`; then with each token the proxy sent back.

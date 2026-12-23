@@ -188,8 +188,12 @@ struct Chunk {
     data: Vec<u8>,
 }
 
+/// a fresh one-connection client per request, for a job with a Windows login (crate::winauth)
+type Single = Arc<dyn Fn() -> Result<Client, String> + Send + Sync>;
+
 struct Shared {
     client: Client,
+    single: Option<Single>,
     url: Arc<std::sync::RwLock<Url>>,
     creds: Creds,
     validator: Option<String>,
@@ -211,6 +215,19 @@ fn net_fail(e: &reqwest::Error) -> Fail {
         return Fail::Timeout;
     }
     Fail::Io(format!("{e} ({:?})", std::error::Error::source(e).map(|s| s.to_string())))
+}
+
+/// one request: as built, or, with the job's Windows login for this URL's origin, on a connection of its own with
+/// the NTLM / Negotiate legs (they are bound to the connection)
+async fn send(rb: reqwest::RequestBuilder, url: &Url, creds: &Creds, single: &Option<Single>) -> Result<Response, Fail> {
+    match (creds.windows.as_ref().filter(|_| creds.origin.as_ref() == Some(&net::origin(url))), single) {
+        (Some(w), Some(make)) => {
+            let c = make().map_err(Fail::Io)?;
+            let req = rb.build().map_err(|e| net_fail(&e))?;
+            crate::winauth::send(&c, req, w, net_fail).await
+        }
+        _ => rb.send().await.map_err(|e| net_fail(&e)),
+    }
 }
 
 impl Shared {
@@ -276,6 +293,10 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
     }
     let t0 = Instant::now();
     let client = net::client_ua(rq.policy.clone(), true, cfg.read_timeout, cfg.user_agent.as_deref()).map_err(Fail::Io)?;
+    let single: Option<Single> = rq.creds.windows.is_some().then(|| {
+        let (p, t, ua) = (rq.policy.clone(), cfg.read_timeout, cfg.user_agent.clone());
+        Arc::new(move || net::client_single(p.clone(), t, ua.as_deref())) as Single
+    });
     rq.policy.check_url(&rq.url).map_err(|e| Fail::Forbidden(e.0))?;
     let resume = rq.resume.clone();
     let mut epoch = resume.as_ref().map_or(0, |r| r.epoch);
@@ -299,7 +320,7 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
             b = b.header(k, v);
         }
         // the whole response head must arrive within read_timeout (slowloris headers, E-07)
-        let sent = tokio::time::timeout(cfg.read_timeout, async { b.send().await.map_err(|e| net_fail(&e)) }).await.unwrap_or(Err(Fail::Timeout));
+        let sent = tokio::time::timeout(cfg.read_timeout, send(b, &probe_url, &rq.creds, &single)).await.unwrap_or(Err(Fail::Timeout));
         let r = match sent {
             Ok(r) => r,
             Err(f) => {
@@ -435,6 +456,7 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
     };
     let sh = Arc::new(Shared {
         client,
+        single,
         url: cur.clone(),
         creds: rq.creds.clone(),
         validator: validator.clone(),
@@ -749,7 +771,10 @@ enum Seam {
 
 /// bytes [a, b) on the server (same validator) vs bytes [a, b) on disk
 async fn seam(sh: &Shared, f: &File, a: u64, b: u64) -> Seam {
-    let r = match tokio::time::timeout(sh.cfg.read_timeout, get(sh, &sh.url(), format!("bytes={a}-{}", b - 1), true).send()).await {
+    let url = sh.url();
+    let r = match tokio::time::timeout(sh.cfg.read_timeout, send(get(sh, &url, format!("bytes={a}-{}", b - 1), true), &url, &sh.creds, &sh.single))
+        .await
+    {
         Err(_) => return Seam::Unknown("timeout".into()),
         Ok(Err(e)) => return Seam::Unknown(e.to_string()),
         Ok(Ok(r)) => r,
@@ -787,9 +812,9 @@ async fn seam(sh: &Shared, f: &File, a: u64, b: u64) -> Seam {
 /// accepted only as the SAME representation: 206 with the job's total, and the job's validator when it has one
 /// (If-Range: another version answers 200). 401/403 there = a real login problem.
 async fn refresh(sh: &Shared, origin: &Url) -> Result<Url, Fail> {
-    let r = match tokio::time::timeout(sh.cfg.read_timeout, get(sh, origin, "bytes=0-0".into(), true).send()).await {
+    let r = match tokio::time::timeout(sh.cfg.read_timeout, send(get(sh, origin, "bytes=0-0".into(), true), origin, &sh.creds, &sh.single)).await {
         Err(_) => return Err(Fail::Timeout),
-        Ok(Err(e)) => return Err(net_fail(&e)),
+        Ok(Err(f)) => return Err(f),
         Ok(Ok(r)) => r,
     };
     match http::status(r.status().as_u16(), r.headers()) {
@@ -860,13 +885,14 @@ async fn run_worker(
         Some(r) => r,
         None => {
             let range = if ranged { format!("bytes={start}-{}", end - 1) } else { "bytes=0-".into() };
-            let sent = tokio::time::timeout(sh.cfg.read_timeout, get(sh, &sh.url(), range, ranged).send()).await;
+            let url = sh.url();
+            let sent = tokio::time::timeout(sh.cfg.read_timeout, send(get(sh, &url, range, ranged), &url, &sh.creds, &sh.single)).await;
             let r = match sent {
                 Err(_) => return Err(WErr::Retry("timed out waiting for response headers".into())),
-                Ok(Err(e)) => {
-                    return Err(match net_fail(&e) {
+                Ok(Err(f)) => {
+                    return Err(match f {
                         f @ (Fail::Forbidden(_) | Fail::Tls(_)) => WErr::Fatal(f),
-                        _ => WErr::Retry(e.to_string()),
+                        f => WErr::Retry(f.to_string()),
                     })
                 }
                 Ok(Ok(r)) => r,

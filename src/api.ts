@@ -38,7 +38,7 @@ export interface Settings {
   show_info: boolean; video_hover: boolean; clipboard: boolean; update_mode: string; update_channel: string; silent: boolean;
   autostart: boolean; columns: string[]; categories: Category[]; show_progress: boolean; progress_min: boolean; show_done: boolean; drop_target: boolean; drop_pos: [number, number] | null;
   queues: Queue[]; total_conns: number; host_limits: HostLimit[]; quota_mb: number; quota_hours: number;
-  proxy: Proxy; sounds: Partial<Record<SoundEvent, string>>;
+  proxy: Proxy; sounds: Partial<Record<SoundEvent, string>>; windows_logins: string[];
   user_agent: string; site_agents: { host: string; ua: string }[]; hash_sidecar: boolean;
   /** read-only here: written only by hook_set (queue ids and "scan") */
   hooks?: Record<string, Hook>;
@@ -164,6 +164,8 @@ export const api = {
   loginSet: (prefix: string, user: string, password: string) => call<SiteLogin>("login_set", { prefix, user, password }),
   catchDefault: () => call<string[]>("catch_default"),
   loginDelete: (id: string) => call<void>("login_delete", { id }),
+  windowsLoginAllow: (id: string) => call<void>("windows_login_allow", { id }),
+  windowsLoginForget: (host: string) => call<void>("windows_login_forget", { host }),
   proxyLoginSet: (host: string, user: string, password: string, windows: boolean) => call<void>("proxy_login_set", { host, user, password, windows }),
   componentsState: () => call<{ ytdlp: boolean; ffmpeg: boolean }>("components_state"),
   /** the helpers updated or installed now; empty = already up to date */

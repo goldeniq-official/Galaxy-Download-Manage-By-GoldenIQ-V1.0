@@ -903,6 +903,18 @@ fn login_delete(app: A, id: String) -> R<()> {
     app.login_delete(&id)
 }
 
+/// [Use my Windows login] on a row whose own server asked for it (NTLM / Negotiate): that server gets it
+#[tauri::command]
+fn windows_login_allow(app: A, id: String) -> R<()> {
+    app.inner().windows_allow(&id)
+}
+
+/// Settings › Site logins: a server no longer gets the Windows login
+#[tauri::command]
+fn windows_login_forget(app: A, host: String) -> R<()> {
+    app.windows_forget(&host)
+}
+
 #[tauri::command]
 async fn pick_download_dir(app: A<'_>) -> R<Option<String>> {
     let cur = std::path::PathBuf::from(&lock(&app.settings).download_dir);
@@ -1748,6 +1760,8 @@ GDM cannot open its data and will close.
             login_set,
             catch_default,
             login_delete,
+            windows_login_allow,
+            windows_login_forget,
             proxy_login_set,
             media_probe,
             media_start,

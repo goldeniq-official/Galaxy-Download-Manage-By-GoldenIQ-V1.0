@@ -14,6 +14,12 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// the host a Windows login grant names (lower case); http(s) only
+pub fn windows_host(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    u.host_str().map(str::to_ascii_lowercase)
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Category {
     pub id: String,
@@ -354,6 +360,9 @@ pub struct Settings {
     pub hash_sidecar: bool,
     /// site logins (P-01): address prefix + user; the password is in Credential Manager only
     pub site_logins: Vec<crate::creds::SiteLogin>,
+    /// web servers the user allowed to get their Windows login (NTLM / Negotiate, IDM parity), host names in lower
+    /// case; set only by [Use my Windows login] on a row, removed in Settings › Site logins
+    pub windows_logins: Vec<String>,
     /// sound per event (complete | failed | queue): "" = off, "system:<alias>" = built-in, else a WAV path
     pub sounds: HashMap<String, String>,
     /// v2 small windows: after [Download] the capture window becomes the progress view (off: it closes)
@@ -406,6 +415,7 @@ impl Default for Settings {
             total_conns: gdm_core::TOTAL_CONNS,
             host_limits: vec![],
             site_logins: vec![],
+            windows_logins: vec![],
             proxy: ProxySettings::default(),
             user_agent: String::new(),
             site_agents: vec![],
@@ -714,7 +724,7 @@ impl App {
         let mut cur = serde_json::to_value(&*lock(&self.settings)).map_err(|e| e.to_string())?;
         for (k, v) in p {
             // paths, hooks (Q-01) and updater state are never set through this command
-            if matches!(k.as_str(), "download_dir" | "highest_seen" | "last_check" | "update_failures" | "hooks" | "site_logins") {
+            if matches!(k.as_str(), "download_dir" | "highest_seen" | "last_check" | "update_failures" | "hooks" | "site_logins" | "windows_logins") {
                 continue;
             }
             cur[k] = v;
@@ -740,6 +750,7 @@ impl App {
             s.user_agent = s.user_agent.chars().filter(|c| !c.is_control()).take(512).collect();
             s.site_agents.retain(|a| !a.host.trim().is_empty() && !a.ua.chars().any(|c| c.is_control()) && a.ua.len() <= 512);
             s.site_logins = old.site_logins.clone();
+            s.windows_logins = old.windows_logins.clone();
             // a sound is off, a built-in one, or the WAV already picked in the file dialog (never a path from the UI)
             for (ev, v) in s.sounds.iter_mut() {
                 let keep = v.is_empty() || v.strip_prefix("system:").is_some_and(|a| crate::os::SYSTEM_SOUNDS.contains(&a));
@@ -1052,25 +1063,50 @@ impl App {
 
     fn finished(self: &Arc<Self>, id: &str, r: Result<gdm_core::Outcome, Fail>) {
         self.bump();
-        // a site login got 401 with Basic: if the server asks for Digest, switch and try once more
+        // a site login got 401 with Basic: if the server asks for Digest, or for a Windows login (NTLM / Negotiate,
+        // a NAS with its own accounts), switch and try once more
         let j = self.engine.job(id).ok().filter(|_| matches!(r, Err(Fail::Auth)));
         if j.as_ref().is_some_and(|j| lock(&self.digest_tried).get(id).is_none_or(|had| j.done > *had)) {
             let login = j.as_ref().and_then(|j| crate::creds::matching(&lock(&self.settings).site_logins, &j.url).cloned());
-            if let (Some(j), Some(l)) = (j, login) {
+            if let (Some(j), Some(l)) = (j.clone(), login) {
                 lock(&self.digest_tried).insert(id.to_string(), j.done);
                 let (me, id2) = (self.clone(), id.to_string());
                 tauri::async_runtime::spawn(async move {
-                    let ch = me.engine.auth_challenge(&id2).await.and_then(|h| gdm_auth::parse_challenge(&h).ok());
-                    if let (Some(ch), Some((user, pass))) = (ch, crate::creds::load(&l.id)) {
-                        if me.engine.set_digest(&id2, &j.url, ch, &user, &pass).is_ok() {
+                    if let (Some(raw), Some((user, pass))) = (me.engine.auth_challenge(&id2).await, crate::creds::load(&l.id)) {
+                        let switched = if gdm_core::winauth::offered(&raw).is_some() {
+                            me.engine.set_windows(&id2, &j.url, Some((user, pass))).is_ok()
+                        } else {
+                            gdm_auth::parse_challenge(&raw).is_ok_and(|ch| me.engine.set_digest(&id2, &j.url, ch, &user, &pass).is_ok())
+                        };
+                        if switched {
                             me.start_keep_auth(&id2, Unverified::Ask);
                             return;
                         }
                     }
-                    me.finished(&id2, Err(Fail::Auth)); // no Digest here: the login is wrong, and the user is told
+                    me.finished(&id2, Err(Fail::Auth)); // neither here: the login is wrong, and the user is told
                 });
                 return;
             }
+        }
+        // no site login, and the server asks for a Windows login it was not given: the row says so, with [Use my
+        // Windows login] (a grant per server, never automatic: an NTLM answer can be relayed or cracked)
+        if let Some(j) = j.filter(|j| {
+            let s = lock(&self.settings);
+            crate::creds::matching(&s.site_logins, &j.url).is_none() && !windows_host(&j.url).is_some_and(|h| s.windows_logins.contains(&h))
+        }) {
+            let (me, id2) = (self.clone(), id.to_string());
+            tauri::async_runtime::spawn(async move {
+                if me.engine.auth_challenge(&id2).await.is_some_and(|raw| gdm_core::winauth::offered(&raw).is_some()) {
+                    let still = me
+                        .engine
+                        .job(&id2)
+                        .is_ok_and(|n| n.state == "paused" && n.error_code.as_deref().is_some_and(|c| c.starts_with("Auth")) && n.url == j.url);
+                    if still {
+                        let _ = lock(&me.engine.store).set_state(&id2, "paused", Some("Auth: windows-login"));
+                        me.bump();
+                    }
+                }
+            });
         }
         let queue = lock(&self.engine.store).queue_of(id);
         if let Some(q) = queue {
@@ -1169,12 +1205,40 @@ impl App {
         if j.final_url.as_deref().is_some_and(|f| !same(f, &url)) {
             return;
         }
-        let l = crate::creds::matching(&lock(&self.settings).site_logins, &url).cloned();
-        if let Some(l) = l {
-            if let Some((user, pass)) = crate::creds::load(&l.id) {
-                let _ = self.engine.set_authorization(id, &url, &crate::creds::basic(&user, &pass));
+        let (l, windows) = {
+            let s = lock(&self.settings);
+            (crate::creds::matching(&s.site_logins, &url).cloned(), windows_host(&url).is_some_and(|h| s.windows_logins.contains(&h)))
+        };
+        let login = l.and_then(|l| crate::creds::load(&l.id));
+        if let Some((user, pass)) = &login {
+            let _ = self.engine.set_authorization(id, &url, &crate::creds::basic(user, pass));
+        }
+        if windows {
+            // a server the user gave the Windows login: the site login's account when there is one, else theirs
+            let _ = self.engine.set_windows(id, &url, login);
+        }
+    }
+
+    /// [Use my Windows login] on a row whose server asked for it: this server (host) gets it from now on
+    pub fn windows_allow(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let j = self.engine.job(id).map_err(|e| e.code())?;
+        let host = windows_host(&j.url).ok_or("bad-url")?;
+        {
+            let mut s = lock(&self.settings);
+            if !s.windows_logins.contains(&host) {
+                s.windows_logins.push(host);
             }
         }
+        self.save_settings()?;
+        self.engine.set_windows(id, &j.url, None).map_err(|e| e.code())?;
+        self.start_keep_auth(id, Unverified::Ask);
+        Ok(())
+    }
+
+    /// Settings › Site logins: a server no longer gets the Windows login (from the next start of its downloads)
+    pub fn windows_forget(&self, host: &str) -> Result<(), String> {
+        lock(&self.settings).windows_logins.retain(|h| h != host);
+        self.save_settings()
     }
 
     /// add or replace the login for a prefix (the password goes to Credential Manager, never to settings)
@@ -1411,7 +1475,7 @@ impl App {
             .collect();
         let mut set = serde_json::to_value(&*lock(&self.settings)).map_err(|e| e.to_string())?;
         if let Some(o) = set.as_object_mut() {
-            for k in ["hooks", "highest_seen", "last_check", "update_failures", "download_dir", "sounds", "site_logins"] {
+            for k in ["hooks", "highest_seen", "last_check", "update_failures", "download_dir", "sounds", "site_logins", "windows_logins"] {
                 o.remove(k);
             }
             // no folder paths in an export (PRIVACY.md): remembered category folders are dropped
@@ -1789,6 +1853,11 @@ mod tests {
             "queues": [{"id": "../x", "on_done": "format c:"}, {"id": "main", "on_done": "rm"}]});
         let m = again.merge_settings(p).unwrap();
         assert!(m.hooks.is_empty());
+        // the Windows login goes only to servers the user chose on a row: settings_set cannot add one
+        let w = again.merge_settings(serde_json::json!({"windows_logins": ["evil.example"]})).unwrap();
+        assert!(w.windows_logins.is_empty());
+        assert_eq!(windows_host("https://Share.Corp.Example:8443/a"), Some("share.corp.example".into()));
+        assert_eq!(windows_host("ftp://share.corp.example/a"), None);
         assert!(!again.merge_settings(serde_json::json!({"show_progress": false})).unwrap().show_progress);
         assert!(again.merge_settings(serde_json::json!({"progress_min": true})).unwrap().progress_min);
         assert_ne!(m.download_dir, r"C:\Windows");

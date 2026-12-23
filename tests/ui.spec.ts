@@ -591,6 +591,21 @@ test("site login: Edit fills the address and user; saving the same address repla
   await expect(page.locator(".sbody .hl-row")).toHaveCount(1);
 });
 
+test("Windows login (IDM parity, NTLM / Negotiate): given per server only by the row's button, and taken back in Settings", async ({ page }) => {
+  await open(page, "scene=ftp&lang=en", 1100, 700);
+  const row = page.locator(".row", { hasText: "quarterly-figures.xlsx" });
+  await expect(row).toContainText("This server asks for your Windows login");
+  await row.getByRole("button", { name: "Use my Windows login" }).click();
+  expect(await calls(page, "windows_login_allow")).toEqual([{ id: expect.any(String) }]);
+  await expect(row).not.toContainText("asks for your Windows login");
+  await setSec(3)(page);
+  const host = page.locator(".sbody .hl-row", { hasText: "share.corp.example" });
+  await expect(page.locator(".sbody .t b", { hasText: "Servers that get your Windows login" })).toBeVisible();
+  await host.getByRole("button", { name: "Stop giving share.corp.example your Windows login" }).click();
+  await expect(host).toHaveCount(0);
+  expect(await calls(page, "windows_login_forget")).toEqual([{ host: "share.corp.example" }]);
+});
+
 test("G7 P1 #21: several links dropped on the main window each go to add_url", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1100, 700);
   await page.evaluate(() => {

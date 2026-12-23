@@ -235,6 +235,12 @@ pub fn client_ua(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration, ua:
     build(policy, h1_only, read_timeout, ua, true)
 }
 
+/// one connection at most (HTTP/1.1, one idle connection kept): NTLM / Negotiate bind the login to the connection,
+/// so every leg of a handshake must reuse it (crate::winauth); a fresh client per request
+pub fn client_single(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, String> {
+    build_with(policy, true, read_timeout, ua, true, 1)
+}
+
 /// the same client, but redirects are returned to the caller (site grabber F09: every hop is checked against
 /// the project's scope, avoid list and robots.txt before it is requested; the caller applies `redirect_ok`)
 pub fn client_manual(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, String> {
@@ -242,6 +248,17 @@ pub fn client_manual(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&st
 }
 
 fn build(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration, ua: Option<&str>, follow: bool) -> Result<reqwest::Client, String> {
+    build_with(policy, h1_only, read_timeout, ua, follow, crate::seg::MAX_CONNS)
+}
+
+fn build_with(
+    policy: Arc<Policy>,
+    h1_only: bool,
+    read_timeout: Duration,
+    ua: Option<&str>,
+    follow: bool,
+    idle: usize,
+) -> Result<reqwest::Client, String> {
     let tls = tls_config(if h1_only { &[b"http/1.1"] } else { &[b"h2", b"http/1.1"] }).map_err(|e| e.to_string())?;
     let p2 = policy.clone();
     let relay = crate::relay::global();
@@ -260,7 +277,7 @@ fn build(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration, ua: Option<
         .dns_resolver(Arc::new(Resolver(policy)))
         .read_timeout(read_timeout)
         .connect_timeout(Duration::from_secs(15))
-        .pool_max_idle_per_host(crate::seg::MAX_CONNS)
+        .pool_max_idle_per_host(idle)
         .redirect(if follow {
             reqwest::redirect::Policy::custom(move |att| match redirect_ok(att.previous(), att.url(), &p2) {
                 Ok(()) => att.follow(),
@@ -297,6 +314,20 @@ pub struct Creds {
     pub ua: Option<String>,
     /// a site login answered with Digest (RFC 7616): a fresh Authorization per request (nonce count + 1)
     pub digest: Option<Arc<Digest>>,
+    /// Windows login (NTLM / Negotiate) to the job's own server: every request on its own connection (crate::winauth)
+    pub windows: Option<Arc<WinLogin>>,
+}
+
+/// the Windows login a job uses for its own origin: the logged-on user (None, the user allowed this server), or a
+/// site login's name and password (memory only, never logged)
+pub struct WinLogin {
+    pub user: Option<(String, String)>,
+}
+
+impl std::fmt::Debug for WinLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WinLogin({})", self.user.as_ref().map_or("this Windows user", |(u, _)| u.as_str()))
+    }
 }
 
 #[derive(Debug)]
@@ -312,12 +343,17 @@ impl Creds {
     /// split a "User-Agent" pair out of credential headers (the browser handoff carries it with the cookie)
     pub fn new(origin: Origin, headers: Vec<(String, String)>) -> Creds {
         let (ua, headers): (Vec<_>, Vec<_>) = headers.into_iter().partition(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
-        Creds { origin: Some(origin), headers, ua: ua.into_iter().next().map(|(_, v)| v), digest: None }
+        Creds { origin: Some(origin), headers, ua: ua.into_iter().next().map(|(_, v)| v), digest: None, windows: None }
     }
 
     /// every header for a GET of `u` (nothing for another origin)
     pub fn headers_for(&self, u: &Url) -> Vec<(String, String)> {
         let mut v = self.for_url(u).to_vec();
+        if self.windows.is_some() && self.origin.as_ref() == Some(&origin(u)) {
+            // the Windows handshake writes its own Authorization: a site login's Basic header never goes along
+            v.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+            return v;
+        }
         if let (Some(d), true) = (&self.digest, self.origin.as_ref() == Some(&origin(u))) {
             let n = d.nc.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             let uri = match u.query() {

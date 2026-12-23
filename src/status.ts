@@ -5,7 +5,7 @@ import type { Live, Row } from "./api";
 
 export type Tone = "" | "info" | "done" | "warn" | "err";
 export type Action =
-  | "open" | "openFolder" | "why" | "restart" | "fresh" | "continueRisk" | "resume" | "allow" | "retry" | "openBrowser" | "newName" | "pause" | "findVideo";
+  | "open" | "openFolder" | "why" | "restart" | "fresh" | "continueRisk" | "resume" | "allow" | "retry" | "openBrowser" | "newName" | "pause" | "findVideo" | "useWindows";
 
 export interface View {
   key: string;
@@ -87,7 +87,8 @@ export function view(r: Row, live?: Live): View {
     case "SizeExceeded":
       return { key: "sizeExceeded", tone: "warn", action: "retry" };
     case "Auth":
-      return { key: "auth", tone: "warn", action: "openBrowser" };
+      // an intranet server asks for a Windows login (NTLM / Negotiate): given only when the user says so, per server
+      return detail(r).includes("windows-login") ? { key: "windowsLogin", tone: "warn", action: "useWindows", bar, barTone: "warn" } : { key: "auth", tone: "warn", action: "openBrowser" };
     case "Gone":
       return { key: "gone", tone: "err", action: "openBrowser" };
     case "Html":

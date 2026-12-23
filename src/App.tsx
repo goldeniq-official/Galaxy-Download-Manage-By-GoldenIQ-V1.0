@@ -306,6 +306,8 @@ async function run(r: Row, a: Action | undefined, onWhy: (k: string) => void, wh
       return api.start(r.id);
     case "allow":
       return api.allowPrivate(r.id);
+    case "useWindows":
+      return api.windowsLoginAllow(r.id);
     case "openBrowser":
       return api.page(r.id);
     case "pause":

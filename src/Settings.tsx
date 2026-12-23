@@ -705,6 +705,7 @@ function LoginsSection() {
   const [user, setUser] = useState("");
   const [pass, setPass] = useState("");
   const [err, setErr] = useState("");
+  const win = useStore((x) => x.settings?.windows_logins) ?? [];
   useEffect(() => void api.loginList().then(setList), []);
   const add = async () => {
     try {
@@ -748,6 +749,30 @@ function LoginsSection() {
           </div>
         ))}
       </div>
+      {win.length > 0 && (
+        <div className="opt col-opt">
+          <div className="t">
+            <b>{t("lg.win")}</b>
+            <small>{t("lg.winS")}</small>
+          </div>
+          {win.map((h) => (
+            <div className="hl-row" key={h}>
+              <span className="mono clip1" data-tip-overflow data-tip={h}>
+                {h}
+              </span>
+              <button
+                type="button"
+                className="fx mini"
+                aria-label={t("lg.winDel", { h })}
+                data-tip={t("lg.winDel", { h })}
+                onClick={() => void api.windowsLoginForget(h).then(async () => useStore.setState({ settings: await api.settingsGet() }))}
+              >
+                <Icon n="trash" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="opt col-opt">
         <div className="t">
           <b>{list.some((l) => l.prefix === prefix.trim()) ? t("lg.editing") : t("lg.new")}</b>
