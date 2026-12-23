@@ -124,7 +124,7 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
 // 30 s (a form may hold a token or a password): a worker restart forgets them and the browser keeps the download.
 // Only urlencoded and text/plain forms, exactly as the browser sent them or rebuilt from their fields; a form with a
 // file (multipart) never leaves the browser.
-type Form = { at: number; rid: string; ctype?: string; body?: Uint8Array };
+type Form = { at: number; rid: string; ctype?: string; body?: Uint8Array; from?: string };
 const forms = new Map<string, Form[]>();
 const MAX_FORM = 512 * 1024;
 const FORM_TTL = 30_000;
@@ -156,7 +156,9 @@ function keepForm(d: chrome.webRequest.OnBeforeRequestDetails) {
   // too big, or this worker already holds 8 MiB of forms: kept as a form without bytes (the browser keeps it)
   if (body && (body.length > MAX_FORM || total + body.length > 8 << 20)) body = undefined;
   const l = forms.get(d.url) ?? [];
-  l.push({ at: now, rid: d.requestId, body });
+  // the page that sent it (Chromium: initiator, Firefox: originUrl)
+  const from = (d as { initiator?: string }).initiator ?? (d as { originUrl?: string }).originUrl;
+  l.push({ at: now, rid: d.requestId, body, from });
   forms.set(d.url, l.slice(-5));
 }
 const formType = (ct?: string) => /^(application\/x-www-form-urlencoded|text\/plain)\s*(;|$)/i.test(ct ?? "");
@@ -168,6 +170,9 @@ async function formFor(item: chrome.downloads.DownloadItem): Promise<Form | null
   const l = (forms.get(item.url) ?? []).filter((x) => now - x.at <= FORM_TTL);
   const ev = seen.get(item.url);
   if (l.length !== 1 || (ev?.get && ev.get >= l[0].at) || !l[0].body || !formType(l[0].ctype)) return null;
+  // only a form the site's own page sent: GDM sends the site's cookies, which the browser may have kept from a form
+  // another site posted here (SameSite); unknown sender = the browser keeps it
+  if (!l[0].from || hostOf(l[0].from) !== hostOf(item.url)) return null;
   const sites = ((await chrome.storage.local.get("formSites")).formSites as string[] | undefined) ?? [];
   if (!sites.includes(hostOf(item.url))) return null;
   forms.delete(item.url); // one download per form
@@ -377,11 +382,14 @@ async function unpause(item: chrome.downloads.DownloadItem): Promise<string> {
   return startAgain(item);
 }
 /** the worker that held this download's name (see `naming`) died: nobody will answer for it, so it would wait for
- * ever. Only a GET is ever held. */
+ * ever. A GET starts again; a form's answer cannot be asked for again (a GET there is another page), so the user
+ * is told to send the form again */
 async function orphan(id: number) {
   await new Promise((r) => setTimeout(r, 1000)); // a download that is not waiting has its name by then
   const [now] = await chrome.downloads.search({ id }).catch(() => [] as chrome.downloads.DownloadItem[]);
-  if (now?.state === "in_progress" && !now.filename) await startAgain(now);
+  if (now?.state !== "in_progress" || now.filename) return;
+  if ((await methodOf(now)) === "GET") await startAgain(now);
+  else await leave(now, "lost-resume", false);
 }
 async function startAgain(item: chrome.downloads.DownloadItem): Promise<string> {
   await chrome.downloads.cancel(item.id).catch(() => {});

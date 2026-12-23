@@ -1213,15 +1213,14 @@ impl App {
         if j.final_url.as_deref().is_some_and(|f| !same(f, &url)) {
             return;
         }
-        let (l, windows) = {
-            let s = lock(&self.settings);
-            (crate::creds::matching(&s.site_logins, &url).cloned(), windows_origin(&url).is_some_and(|h| s.windows_logins.contains(&h)))
-        };
+        let l = crate::creds::matching(&lock(&self.settings).site_logins, &url).cloned();
         let login = l.and_then(|l| crate::creds::load(&l.id));
         if let Some((user, pass)) = &login {
             let _ = self.engine.set_authorization(id, &url, &crate::creds::basic(user, pass));
         }
-        if windows {
+        // the grant is read and used under one lock, as `windows_forget` takes it back: a start cannot undo a forget
+        let s = lock(&self.settings);
+        if windows_origin(&url).is_some_and(|h| s.windows_logins.contains(&h)) {
             // a server the user gave the Windows login: the site login's account when there is one, else theirs
             let _ = self.engine.set_windows(id, &url, login);
         } else {
@@ -1247,8 +1246,11 @@ impl App {
 
     /// Settings › Site logins: a server no longer gets the Windows login, from the next request of its downloads
     pub fn windows_forget(&self, origin: &str) -> Result<(), String> {
-        lock(&self.settings).windows_logins.retain(|h| h != origin);
-        self.engine.clear_windows(None, origin);
+        {
+            let mut s = lock(&self.settings);
+            s.windows_logins.retain(|h| h != origin);
+            self.engine.clear_windows(None, origin);
+        }
         self.save_settings()
     }
 
@@ -1606,7 +1608,7 @@ impl App {
             (s.queue_of(id), s.rows(&[id.to_string()])?.pop().and_then(|r| r.description))
         };
         let post = crate::post::is_post(&self.engine, id); // a form's row stays one: never fetched with a GET
-        // only the letter case changes: the old row holds that very name, so it goes first (the folder is known good)
+                                                           // only the letter case changes: the old row holds that very name, so it goes first (the folder is known good)
         let in_place = same_dir(&dir, &j.dir) && name.to_lowercase() == j.name.to_lowercase();
         if in_place {
             self.remove(id, false).await?;
@@ -1623,6 +1625,15 @@ impl App {
                 typed: j.allow_private.is_some(),
             })
             .map_err(|e| e.code())?;
+        if post {
+            // never a GET row for a form's file: without its flag the new row is removed again
+            let flagged =
+                lock(&self.engine.store).conn.execute("UPDATE jobs SET flags = flags | ?2 WHERE id = ?1", (&nid, gdm_core::store::POST_ONCE));
+            if let Err(e) = flagged {
+                let _ = self.engine.remove(&nid, false);
+                return Err(e.to_string());
+            }
+        }
         {
             let mut s = lock(&self.engine.store);
             if queue.is_some() {
@@ -1630,9 +1641,6 @@ impl App {
             }
             if about.is_some() {
                 s.set_description(&nid, about.as_deref())?;
-            }
-            if post {
-                s.conn.execute("UPDATE jobs SET flags = flags | ?2 WHERE id = ?1", (&nid, gdm_core::store::POST_ONCE)).map_err(|e| e.to_string())?;
             }
         }
         if !in_place {

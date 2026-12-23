@@ -54,6 +54,8 @@ struct Open {
     job: String,
     gate: Gate,
     at: Instant,
+    /// the extension has read `Taken` (and cancels its copy): before that, a failure still gives the browser its copy
+    told: bool,
 }
 
 fn forms() -> &'static Mutex<HashMap<String, Form>> {
@@ -68,7 +70,10 @@ fn gates() -> &'static Mutex<HashMap<String, Open>> {
 
 /// the answer for a handoff id (a repeated HandoffPost or a PostState): never a second send
 pub fn state(hid: &str) -> Option<Gate> {
-    lock(gates()).get(hid).map(|o| o.gate.clone())
+    lock(gates()).get_mut(hid).map(|o| {
+        o.told |= o.gate == Gate::Taken;
+        o.gate.clone()
+    })
 }
 
 fn set_gate(job: &str, g: Gate) {
@@ -77,6 +82,16 @@ fn set_gate(job: &str, g: Gate) {
             o.gate = g.clone();
         }
     }
+}
+
+/// the send failed or the row went before the extension read `Taken`: the browser keeps its copy (true = so)
+fn fail_gate(job: &str, why: &str) -> bool {
+    let mut hit = false;
+    for o in lock(gates()).values_mut().filter(|o| o.job == job && (o.gate == Gate::Waiting || (o.gate == Gate::Taken && !o.told))) {
+        o.gate = Gate::Refused(why.into());
+        hit = true;
+    }
+    hit
 }
 
 fn gate_of(job: &str) -> Option<Gate> {
@@ -99,6 +114,7 @@ pub fn work_dir(job_dir: &Path, id: &str) -> PathBuf {
 /// removing a form's row deletes what it fetched and its form
 pub fn forget(engine: &gdm_core::Engine, id: &str) {
     lock(forms()).remove(id);
+    fail_gate(id, "removed"); // a Dup or the user ended it first: the browser keeps its copy, the slot is free
     if let Ok(j) = engine.job(id) {
         let _ = std::fs::remove_dir_all(work_dir(&j.dir, id));
     }
@@ -133,9 +149,15 @@ impl App {
         let dir = self.category_dir(&self.category_for_url(&guess, url));
         std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
         let id = self.engine.add(gdm_core::NewJob { url: url.into(), dir, name, referrer, creds, sha256: None, typed }).map_err(|e| e.code())?;
-        lock(&self.engine.store).conn.execute("UPDATE jobs SET flags = flags | ?2 WHERE id = ?1", (&id, POST_ONCE)).map_err(|e| e.to_string())?;
+        // ponytail: two statements (add, then the flag); a crash between them leaves a queued row without it, which
+        // nothing starts by itself. A failed flag write never leaves a row that a start would fetch with GET
+        let flagged = lock(&self.engine.store).conn.execute("UPDATE jobs SET flags = flags | ?2 WHERE id = ?1", (&id, POST_ONCE));
+        if let Err(e) = flagged {
+            let _ = self.engine.remove(&id, false);
+            return Err(e.to_string());
+        }
         lock(forms()).insert(id.clone(), form);
-        lock(gates()).insert(hid.to_string(), Open { job: id.clone(), gate: Gate::Waiting, at: Instant::now() });
+        lock(gates()).insert(hid.to_string(), Open { job: id.clone(), gate: Gate::Waiting, at: Instant::now(), told: false });
         self.start(&id, gdm_core::Unverified::Ask);
         self.bump();
         Ok(id)
@@ -164,9 +186,8 @@ impl App {
         live.conns.store(0, Relaxed);
         match r {
             Ok(o) => Ok(o),
-            Err(e) if gate_of(id) == Some(Gate::Waiting) => {
-                // before GDM's copy started: the browser keeps its own and this row goes (after the run: `refused`)
-                set_gate(id, Gate::Refused(e.clone()));
+            Err(e) if fail_gate(id, &e) => {
+                // before the extension let its copy go: the browser keeps its own and this row goes (after the run)
                 Err(gdm_core::Fail::Io(e))
             }
             Err(e) if e == "blocked" => {
@@ -207,6 +228,7 @@ impl App {
         }
         let mut r = tokio::time::timeout(TIMEOUT, rq.send()).await.map_err(|_| "Timeout: no answer".to_string())?.map_err(|e| format!("net: {e}"))?;
         let len = check(&r, &form)?;
+        let want = len.or(form.size); // equal when both are known (`check`)
         live.total.store(len.unwrap_or(0), Relaxed);
         live.conns.store(1, Relaxed);
         self.save_size(id, len, 0);
@@ -230,8 +252,8 @@ impl App {
             f.write_all(&ch).await.map_err(|e| format!("Io: {e}"))?;
             at += ch.len() as u64;
             live.written.store(at, Relaxed);
-            if len.is_some_and(|n| at > n) {
-                return Err("net: more bytes than the server announced".into());
+            if want.is_some_and(|n| at > n) {
+                return Err("net: more bytes than the browser's copy has".into());
             }
             if gate_of(id) == Some(Gate::Waiting) {
                 // the first bytes are on disk: the browser's copy may go now
@@ -245,12 +267,11 @@ impl App {
         }
         f.flush().await.map_err(|e| format!("Io: {e}"))?;
         f.into_inner().sync_all().await.map_err(|e| format!("Io: {e}"))?;
-        if at == 0 && form.size.is_some_and(|s| s > 0) {
-            return Err("post-refused: an empty answer".into());
+        if at == 0 {
+            return Err("post-refused: an empty answer".into()); // the browser never reports a size of 0: it keeps it
         }
-        set_gate(id, Gate::Taken); // an empty file the browser also had
-        if len.is_some_and(|n| at != n) {
-            return Err(format!("net: the answer ended at {at} of {}", len.unwrap_or(0)));
+        if let Some(n) = want.filter(|n| at != *n) {
+            return Err(format!("net: the answer ended at {at} of {n}"));
         }
         self.save_size(id, Some(at), at);
         if let Some(want) = &job.sha256_expected {
@@ -297,7 +318,10 @@ fn check(r: &gdm_core::reqwest::Response, form: &Form) -> Result<Option<u64>, St
         return Err(format!("post-refused: the site answered with {ct}"));
     }
     let enc = h.get(gdm_core::reqwest::header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or("identity").trim().to_ascii_lowercase();
-    let len = if enc == "identity" { r.content_length() } else { None }; // a compressed length is not the file's
+    if enc != "identity" {
+        return Err(format!("post-refused: a {enc} answer")); // GDM would save the packed bytes; the browser unpacks
+    }
+    let len = r.content_length();
     if let (Some(a), Some(b)) = (len, form.size) {
         if a != b {
             return Err(format!("post-refused: {a} bytes, the browser's copy has {b}"));

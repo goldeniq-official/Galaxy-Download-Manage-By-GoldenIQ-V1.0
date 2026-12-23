@@ -330,7 +330,12 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             if !s.catch_enabled || s.catch_skip.iter().any(|p| glob(p, url.split("://").nth(1).unwrap_or(""))) {
                 return json!({"ok": false, "error": "not-caught"});
             }
-            if lock(&app.handoff_jobs).len() >= 1000 || lock(&app.pending).len() >= 200 || !app.handoff_allowed() {
+            let full = {
+                let mut m = lock(&app.handoff_jobs);
+                m.retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(600));
+                m.len() >= 1000
+            };
+            if full || lock(&app.pending).len() >= 200 || !app.handoff_allowed() {
                 return json!({"ok": false, "error": "busy"});
             }
             let Ok(body) = gdm_auth::unb64(&body) else { return json!({"ok": false, "error": "rejected"}) };

@@ -68,9 +68,9 @@ function world({ answer = () => ({ ok: true }), session = {}, local = {}, pauseF
   const click = (url, key = null) => chrome.runtime.onMessage.fns[0]({ t: "click", url, key }, { id: "me" });
   const net = (url, method) => chrome.webRequest.onBeforeRequest.fns[0]({ tabId: 1, url, method, type: "main_frame", requestId: "r" + Math.random() });
   // a form sent by the page: its body as Chromium gives it (formData or raw), then its Content-Type
-  const form = (url, requestBody, ctype) => {
+  const form = (url, requestBody, ctype, initiator = "https://h.test") => {
     const requestId = "f" + Math.random();
-    chrome.webRequest.onBeforeRequest.fns[0]({ tabId: 1, url, method: "POST", type: "main_frame", requestId, requestBody });
+    chrome.webRequest.onBeforeRequest.fns[0]({ tabId: 1, url, method: "POST", type: "main_frame", requestId, requestBody, initiator });
     chrome.webRequest.onBeforeSendHeaders.fns[0]({ tabId: 1, url, method: "POST", requestId, requestHeaders: [{ name: "Content-Type", value: ctype }] });
   };
   const create = (it) => chrome.downloads.onCreated.fns[0]((items[it.id] = it));
@@ -271,6 +271,12 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   await tick(60);
   check(w.log.filter((x) => x.startsWith("download:")).join() === "download:https://h.test/f/a.zip" && w.log.includes("cancel:7") && !w.log.includes("cancel:8"), `a worker that died holding a name: that download starts again, a named one just goes on (${w.log.join(" ")})`);
 }
+{
+  const w = world({ session: { holding: [7], posts: { "https://h.test/f/a.zip": Date.now() } } });
+  w.items[7] = dl({ id: 7, filename: "" });
+  await tick(60);
+  check(!w.log.some((x) => x.startsWith("download:") || x === "cancel:7") && w.session.went?.[0]?.why === "lost-resume", `a worker that died holding a form's answer: never asked again with GET, the user is told (${w.log.join(" ")})`);
+}
 
 // E3: a page loading (video/selection button) or the browser starting asks quietly: the bridge does not start a
 // GDM the user quit. A download still asks plainly (and so starts it), even right after a quiet "offline".
@@ -408,6 +414,13 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   await w.create(postDl({ id: 2 }));
   await w.create(postDl({ id: 3 }));
   check(w.log.filter((x) => x === "handoffpost").length === 1, "one form, one send: a second download of that address finds no form");
+
+  for (const [from, what] of [["https://evil.test", "another site"], ["", "an unknown page"], ["null", "an opaque page"]]) {
+    w = world({ answer: taken, local: { formSites: ["h.test"] } });
+    w.form(U, { formData: fd }, urlenc, from);
+    await w.create(postDl({}));
+    check(!w.log.includes("handoffpost") && w.session.went?.[0]?.why === "post", `a form ${what} posted to an allowed site: the browser keeps it (GDM would send cookies the browser may have kept back)`);
+  }
 }
 
 console.log(fails ? `${fails} FAILED` : "ALL PASS");

@@ -42,6 +42,7 @@ async fn server(reply: fn(usize) -> Vec<u8>) -> (u16, Arc<Mutex<Vec<String>>>) {
                     g.len()
                 };
                 let _ = w.write_all(&reply(k)).await;
+                tokio::time::sleep(Duration::from_millis(300)).await; // a cut comes after the extension read "taken"
             });
         }
     });
@@ -62,6 +63,15 @@ fn cut(_: usize) -> Vec<u8> {
     let mut v = b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 200000\r\nConnection: close\r\n\r\n".to_vec();
     v.extend(vec![7u8; 50_000]); // the connection ends at a quarter
     v
+}
+fn unsized_short(_: usize) -> Vec<u8> {
+    let mut v = b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nConnection: close\r\n\r\n".to_vec();
+    v.extend(vec![7u8; 50_000]); // no length: only the browser's size shows it is a quarter
+    v
+}
+fn gzip(_: usize) -> Vec<u8> {
+    b"HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\x1f\x8b\x08\x00"
+        .to_vec()
 }
 fn moved(_: usize) -> Vec<u8> {
     b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
@@ -155,6 +165,44 @@ async fn a_form_is_sent_once_never_again_and_never_kept() {
     assert_eq!(a.engine.job(&id).unwrap().state, "paused");
     assert!(a.engine.job(&id).unwrap().error_code.unwrap().starts_with("post-again"));
     assert_eq!(log.lock().unwrap().len(), 1, "never a second POST");
+
+    // broken before the extension read "taken": the browser still has its copy, so it keeps it and this row goes
+    let (port, _) = server(cut).await;
+    let rid = a.post_add("h6", &url(port), None, None, vec![], true, form(None)).unwrap();
+    for _ in 0..200 {
+        if a.engine.job(&rid).is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(a.engine.job(&rid).is_err(), "the row goes");
+    assert!(matches!(state("h6"), Some(Gate::Refused(_))), "the browser keeps its copy");
+
+    // no length announced, and it ends short of the browser's size: never a complete file
+    let (port, _) = server(unsized_short).await;
+    let sid = a.post_add("h7", &url(port), None, None, vec![], true, form(Some(200_000))).unwrap();
+    assert_eq!(wait("h7").await, Gate::Taken);
+    for _ in 0..200 {
+        if a.engine.job(&sid).is_ok_and(|j| j.state == "failed") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(a.engine.job(&sid).unwrap().error_code.unwrap().contains("50000 of 200000"));
+
+    // a packed answer (gzip) would be saved packed: the browser keeps it
+    let (port, _) = server(gzip).await;
+    a.post_add("h8", &url(port), None, None, vec![], true, form(None)).unwrap();
+    assert!(matches!(wait("h8").await, Gate::Refused(w) if w.contains("gzip")));
+
+    // too slow, the extension gives up (Dup removes the row): the browser keeps it and the slot is free again
+    let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // takes the request, never answers
+    let mid = a.post_add("h9", &url(mute.local_addr().unwrap().port()), None, None, vec![], true, form(None)).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(state("h9"), Some(Gate::Waiting));
+    a.remove(&mid, false).await.unwrap();
+    assert!(matches!(state("h9"), Some(Gate::Refused(w)) if w == "removed"));
+
     // moved to another folder (Change folder): still a form's row, still never fetched with a GET
     std::fs::create_dir_all(d.join("other")).unwrap();
     let moved = a.relocate(&id, d.join("other"), "moved.zip".into()).await.unwrap();
