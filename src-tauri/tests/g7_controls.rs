@@ -21,17 +21,27 @@ async fn c01_a_download_slows_to_its_own_limit() {
     let _ = std::fs::remove_dir_all(&d);
     let a = App::open(&d.join("data")).unwrap();
     lock(&a.settings).download_dir = d.join("dl").display().to_string();
-    let id = a.add_and_start(&fx.url("/file?size=268435456&seed=5&trate=20000000"), Some("big.bin".into()), None, vec![], true, true).unwrap();
-    running(&a, &id).await;
-    a.set_job_limit(&id, 256); // KB/s, as the download window sends it
-    assert_eq!(a.job_limit(&id), 256);
+    // Live bytes written grow in whole 1 MiB write buffers per connection: at 256 KB/s over several connections a
+    // 3 s window read 0, 1 or 2 MiB, i.e. 683 KB/s with a working limiter (CI 2026-12-15/20). One stream (no
+    // ranges) and a window of several buffers keep that error under the margin; a 2x leak still fails.
+    let id = a.add_and_start(&fx.url("/norange?size=268435456&seed=5&rate=20000000"), Some("big.bin".into()), None, vec![], true, true).unwrap();
+    // no checkpoints without ranges: the store's `done` stays 0, so wait on the live count
+    let written = || a.live().into_iter().find(|l| l.id == id).map_or(0, |l| l.done);
+    for _ in 0..100 {
+        if written() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(written() > 0, "never started");
+    a.set_job_limit(&id, 1024); // KB/s, as the download window sends it
+    assert_eq!(a.job_limit(&id), 1024);
     tokio::time::sleep(Duration::from_secs(1)).await; // bytes already in flight
-                                                      // live bytes written: the store's `done` is saved in steps of about 1 MiB, too coarse for a 3 s window
-    let written = || a.live().into_iter().find(|l| l.id == id).unwrap().done;
     let (t0, d0) = (Instant::now(), written());
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let rate = (written() - d0) as f64 / t0.elapsed().as_secs_f64();
-    assert!(rate < 256.0 * 1024.0 * 1.6, "limited to 256 KB/s, measured {:.0} KB/s", rate / 1024.0);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let got = written() - d0;
+    let rate = got as f64 / t0.elapsed().as_secs_f64();
+    assert!(got > 0 && rate < 1024.0 * 1024.0 * 1.6, "limited to 1024 KB/s, measured {:.0} KB/s", rate / 1024.0);
     a.pause(&id).await;
     drop(a);
     let _ = std::fs::remove_dir_all(&d);
@@ -65,7 +75,10 @@ async fn c02_pause_all_pauses_every_running_download_as_the_users_pause() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn c03_resume_all_restarts_paused_downloads_but_not_failed_or_finished_ones() {
-    let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+    // a server that takes the connection and never answers: no reply can end a run while the test looks
+    // (a resumed run had already ended once on macos-15-intel, CI 2026-12-18)
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = silent.local_addr().unwrap();
     let d = std::env::temp_dir().join(format!("gdm-ct3-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     let a = App::open(&d.join("data")).unwrap();
@@ -73,7 +86,7 @@ async fn c03_resume_all_restarts_paused_downloads_but_not_failed_or_finished_one
     let cases = [("paused", Some("User"), true), ("paused", None, true), ("paused", Some("http-404"), false), ("complete", None, false)];
     let ids: Vec<String> = (0..cases.len())
         .map(|i| {
-            let url = fx.url(&format!("/file?size=67108864&seed={i}&trate=100000"));
+            let url = format!("http://{addr}/file?seed={i}");
             a.engine.add(gdm_core::NewJob { url, dir: d.join("dl"), ..Default::default() }).unwrap()
         })
         .collect();
@@ -82,9 +95,12 @@ async fn c03_resume_all_restarts_paused_downloads_but_not_failed_or_finished_one
     }
     a.resume_paused().unwrap();
     for (id, (state, err, resumed)) in ids.iter().zip(cases) {
-        assert_eq!(a.is_running(id), resumed, "{state} {err:?}");
+        let on = a.is_running(id);
+        let j = a.engine.job(id).unwrap(); // a run that ended at once says why here
+        assert_eq!(on, resumed, "{state} {err:?}: now {} {:?}", j.state, j.error_code);
     }
     a.pause_all(false).await;
+    drop(silent);
     drop(a);
     let _ = std::fs::remove_dir_all(&d);
 }

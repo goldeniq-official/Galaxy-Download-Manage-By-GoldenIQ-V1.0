@@ -272,8 +272,22 @@ async fn w03_badssl_online() {
     }
     // positive control: a valid certificate over HTTPS, offered h2 + http/1.1 (the non-segmented client)
     let c = net::client(Arc::new(Policy::default()), false, std::time::Duration::from_secs(20)).unwrap();
-    let r = c.get("https://badssl.com/").send().await.unwrap();
+    // the same timeout rule as above: badssl.com timed out once on the positive control (CI 2026-12-19)
+    let get = |u: &'static str| {
+        let c = c.clone();
+        async move {
+            let mut r = c.get(u).send().await;
+            for _ in 0..2 {
+                if !r.as_ref().is_err_and(|e| e.is_timeout()) {
+                    break;
+                }
+                r = c.get(u).send().await;
+            }
+            r.unwrap_or_else(|e| panic!("{u}: {e:?}"))
+        }
+    };
+    let r = get("https://badssl.com/").await;
     assert!(r.status().is_success(), "valid certificate accepted ({:?})", r.version());
-    let r = c.get("https://www.google.com/").send().await.unwrap();
+    let r = get("https://www.google.com/").await;
     assert_eq!(r.version(), reqwest::Version::HTTP_2, "HTTP/2 negotiated by ALPN on the non-segmented client");
 }
