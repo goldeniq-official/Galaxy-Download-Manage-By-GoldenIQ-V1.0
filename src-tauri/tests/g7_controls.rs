@@ -112,14 +112,15 @@ async fn c04_cli_list_fits_one_pipe_message_on_a_long_history() {
     let a = App::open(&d.join("data")).unwrap();
     std::fs::create_dir_all(d.join("dl")).unwrap();
     let long = "p".repeat(900);
-    let jobs =
-        (0..600).map(|i| gdm_core::NewJob { url: format!("https://example.com/{long}/f{i}.bin"), dir: d.join("dl"), ..Default::default() }).collect();
+    let jobs = (0..1500)
+        .map(|i| gdm_core::NewJob { url: format!("https://example.com/{long}/f{i}.bin"), dir: d.join("dl"), ..Default::default() })
+        .collect();
     a.engine.add_many(jobs, true).unwrap();
     let v = gdm_app::cli::serve(&a, "list", None, None, None, false, true, false).await;
     assert!(v.to_string().len() <= gdm_bridge::MAX_MSG as usize, "reply {} bytes", v.to_string().len());
     assert_eq!((v["ok"].as_bool(), v["more"].as_bool()), (Some(true), Some(true)));
     let n = v["jobs"].as_array().unwrap().len();
-    assert!(n > 100 && n < 600, "{n} rows");
+    assert!(n > 100 && n < 1500, "{n} rows");
     drop(a);
     let _ = std::fs::remove_dir_all(&d);
 }
