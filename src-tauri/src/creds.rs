@@ -35,7 +35,7 @@ pub fn valid_id(id: &str) -> bool {
 /// normalised prefix: http(s), no userinfo/query/fragment, path ending in '/'
 pub fn norm_prefix(p: &str) -> Option<String> {
     let mut u = url::Url::parse(p.trim()).ok()?;
-    if !matches!(u.scheme(), "http" | "https") || !u.username().is_empty() || u.password().is_some() || u.host_str().is_none() {
+    if !matches!(u.scheme(), "http" | "https" | "ftp" | "ftps") || !u.username().is_empty() || u.password().is_some() || u.host_str().is_none() {
         return None;
     }
     u.set_query(None);
@@ -145,7 +145,8 @@ mod tests {
     #[test]
     fn prefix_and_match_are_boundary_aware() {
         assert_eq!(norm_prefix("https://e.com/private/file.zip?x=1#f").as_deref(), Some("https://e.com/private/"));
-        assert!(norm_prefix("ftp://e.com/").is_none() && norm_prefix("https://u:p@e.com/").is_none());
+        assert!(norm_prefix("gopher://e.com/").is_none() && norm_prefix("https://u:p@e.com/").is_none());
+        assert_eq!(norm_prefix("ftps://e.com/pub/a.iso").as_deref(), Some("ftps://e.com/pub/"), "an FTP site login");
         let l = vec![
             SiteLogin { id: "l-1".into(), prefix: "https://e.com/".into(), user: "a".into() },
             SiteLogin { id: "l-2".into(), prefix: "https://e.com/private/".into(), user: "b".into() },

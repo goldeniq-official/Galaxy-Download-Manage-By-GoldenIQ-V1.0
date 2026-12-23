@@ -37,7 +37,7 @@ pub fn pick(text: &str, exts: &[String]) -> Option<String> {
         return None;
     }
     let u = url::Url::parse(t).ok()?;
-    if !matches!(u.scheme(), "http" | "https") || !u.username().is_empty() || u.password().is_some() || u.host_str().is_none() {
+    if !matches!(u.scheme(), "http" | "https" | "ftp" | "ftps") || !u.username().is_empty() || u.password().is_some() || u.host_str().is_none() {
         return None;
     }
     let leaf = u.path_segments()?.next_back()?.to_ascii_lowercase();
@@ -183,12 +183,14 @@ mod tests {
         assert_eq!(pick("  http://e.com/v.mp4\r\n", &exts()).as_deref(), Some("http://e.com/v.mp4"));
         assert_eq!(pick("https://e.com/big.zip.001", &exts()).as_deref(), Some("https://e.com/big.zip.001"), "a split volume of a caught type");
         assert_eq!(pick("https://e.com/big.z01", &exts()).as_deref(), Some("https://e.com/big.z01"));
+        assert_eq!(pick("ftp://e.com/pub/a.zip", &exts()).as_deref(), Some("ftp://e.com/pub/a.zip"), "IDM catches FTP links too");
         for no in [
             "hunter2",
             "my password is https://e.com/a.zip",
             "https://e.com/page.html",
             "https://e.com/a.php?f=x.zip",
-            "ftp://e.com/a.zip",
+            "ftp://user:pw@e.com/a.zip",
+            "gopher://e.com/a.zip",
             "https://user:pw@e.com/a.zip",
             "https://e.com/a.zip https://e.com/b.zip",
             "123456",

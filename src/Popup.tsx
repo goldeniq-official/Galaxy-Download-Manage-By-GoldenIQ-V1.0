@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { api, errText, inTauri, type Detail, type Row } from "./api";
 import { errSay, useRow, useStore } from "./store";
-import { bytes, dur, eta, host, isActive, isDone, speed, view } from "./status";
+import { bytes, dur, eta, host, isActive, isDone, scheme, speed, view } from "./status";
 import { catIcon, catTone, ftClass, ftIcon, Icon, Menu, Tabs, TitleBar, type MenuGroup } from "./ui";
 import { catName, readable } from "./App";
 import { QueueSelect } from "./Dialogs";
@@ -257,7 +257,7 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
   // IDM "Remember last save path": the folder chosen here becomes the smart folder's own
   const [keepDir, setKeepDir] = useState(false);
   const total = l?.total || r.size || 0;
-  const meta = [bytes(total || null), host(r.url), r.url.startsWith("https:") ? "HTTPS" : "HTTP"].join(" · ");
+  const meta = [bytes(total || null), host(r.url), scheme(r.url)].join(" · ");
   const [err, setErr] = useState("");
   const confirm = (later: boolean) =>
     go(later).catch((e) => {
@@ -449,7 +449,7 @@ function ViewB({ r }: { r: Row }) {
   const cancel = () => setAsk({ text: t("pop.cancelAsk"), yes: t("pop.cancelYes"), go: () => void api.remove(r.id, false).finally(() => void api.popupClose()) });
   useKeys(() => {}, () => (ask ? setAsk(null) : void api.popupClose()));
   // the same header as the capture and complete views: the file stays where it was when the view changes
-  const meta = [host(r.url), r.url.startsWith("https:") ? "HTTPS" : "HTTP"].join(" · ");
+  const meta = [host(r.url), scheme(r.url)].join(" · ");
   return (
     <>
       <Head r={r} meta={meta} />
@@ -556,7 +556,7 @@ function ViewC({ r }: { r: Row }) {
   const size = r.size ?? r.done;
   const secs = r.finished_at ? r.finished_at - r.created_at : 0;
   // the progress view's rows with their final values: completing changes numbers, not the layout
-  const meta = [host(r.url), r.url.startsWith("https:") ? "HTTPS" : "HTTP"].join(" · ");
+  const meta = [host(r.url), scheme(r.url)].join(" · ");
   const close = () => void api.popupClose();
   // a file moved or deleted since: say so on the same line and offer Remove from list, instead of closing silently
   const run = (p: Promise<void>) =>

@@ -57,6 +57,12 @@ export function view(r: Row, live?: Live): View {
       const k = d.includes("proxy-auth") ? "proxyAuth" : d.includes("proxy-unreachable") ? "proxyUnreachable" : d.includes("proxy-unavailable") ? "proxyUnavailable" : "";
       return k ? { key: k, tone: "warn", action: "retry", bar, barTone: "warn" } : { key: "failed", tone: "err", action: "retry" };
     }
+    case "ftp-login":
+      return { key: "ftpLogin", tone: "warn", action: "retry", bar, barTone: "warn" };
+    case "ftp-insecure-login":
+      return { key: "ftpInsecure", tone: "err" };
+    case "ftp-missing":
+      return { key: "gone", tone: "err", action: "retry" };
     case "media-expired":
       return { key: "mediaExpired", tone: "warn", action: "openBrowser", bar, barTone: "warn" };
     case "media-manifest":
@@ -143,3 +149,6 @@ export const host = (u: string) => {
     return "";
   }
 };
+
+/** the protocol as people know it: HTTPS, HTTP, FTPS, FTP */
+export const scheme = (u: string) => (/^[a-z]+(?=:)/i.exec(u)?.[0] ?? "").toUpperCase();

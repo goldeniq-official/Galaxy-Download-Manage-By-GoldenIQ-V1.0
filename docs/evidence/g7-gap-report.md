@@ -10,7 +10,7 @@ owner publishes a beta build (push + release, owner-only) and recruits the teste
 
 | # | Gap | Impact for an IDM user | Workaround today | Recorded in |
 |---|---|---|---|---|
-| 1 | FTP / FTPS downloads | `ftp://` links are refused | another FTP client | decisions 2026-11-13 (P3) |
+| 1 | ~~FTP / FTPS downloads~~ **closed 2026-12-23**: `ftp://` and `ftps://` from the Add dialog, the clipboard, the command line, the browser's link menu, "Download all links" and a click on an ftp link; resume with REST (only when SIZE and MDTM still match), a saved site login only over TLS, the speed limit, Mark of the Web and the antivirus. Checked against a real server (test.rebex.net: anonymous FTP, AUTH TLS with a login, implicit FTPS on 990) | — | — | decisions 2026-12-23 |
 | 2 | ~~Proxy taken from the browser's own proxy setting~~ **closed 2026-12-23** (Chrome/Edge): popup › "Use this browser's proxy in GDM" → GDM shows it → [Use it]. A fixed HTTP/SOCKS5 proxy or System; a PAC script, an HTTPS-to-proxy or SOCKS4 is named and left to Settings › Network; Firefox: manual | — | — | decisions 2026-12-23 |
 | 3 | POST downloads replayed by GDM: **not built, by decision 2026-12-23** (the browser has already sent the form before it is known to be a file: a replay sends it twice) | form-POST downloads stay in the browser, with the reason shown; a POST is now also recognised after a slow answer or a worker restart | none needed: the browser keeps them (never lost) | decisions 2026-12-23 |
 | 4 | ~~Subtitles for video~~ **closed 2026-12-23**: one subtitle track (the site's own, or its machine captions in the video's language) is chosen in the quality list and put into the MP4/MKV/WebM file | — | — | decisions 2026-12-23 |

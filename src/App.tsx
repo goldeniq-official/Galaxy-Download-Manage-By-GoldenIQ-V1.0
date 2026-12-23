@@ -18,7 +18,7 @@ import i18n from "./i18n";
 import { version as VERSION } from "../package.json";
 
 const NONE: Row[] = []; // a stable empty list: a new [] in a selector re-renders forever (React #185)
-const LINK = /^https?:\/\/\S+$/i;
+const LINK = /^(https?|ftps?):\/\/\S+$/i;
 
 /** a smart folder's name; `general` is always "Other" (files no smart folder takes) */
 export const catName = (lang: string, c: { id?: string; name_km: string; name_en: string }) => (c.id === "general" ? i18n.t("sf.other", { lng: lang }) : lang === "en" ? c.name_en : c.name_km);

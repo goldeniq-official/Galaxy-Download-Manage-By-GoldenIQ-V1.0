@@ -110,6 +110,11 @@ fn http_url(s: &str) -> bool {
     s.len() <= MAX_URL && (s.starts_with("https://") || s.starts_with("http://")) && !s.chars().any(|c| c.is_control())
 }
 
+/// a link to download: http(s), or ftp(s) (a page's links, the command line)
+fn link_url(s: &str) -> bool {
+    http_url(s) || (s.len() <= MAX_URL && (s.starts_with("ftp://") || s.starts_with("ftps://")) && !s.chars().any(|c| c.is_control()))
+}
+
 impl Msg {
     pub fn validate(&self) -> Result<(), &'static str> {
         let short = |s: &str, n: usize| s.len() <= n && !s.chars().any(|c| c.is_control());
@@ -128,7 +133,7 @@ impl Msg {
             Msg::Links { urls, referrer, cookie, ua } => {
                 !urls.is_empty()
                     && urls.len() <= MAX_LINKS
-                    && urls.iter().all(|u| http_url(u))
+                    && urls.iter().all(|u| link_url(u))
                     && referrer.as_deref().is_none_or(http_url)
                     && cookie.as_deref().is_none_or(|s| short(s, MAX_COOKIE))
                     && ua.as_deref().is_none_or(|s| short(s, MAX_UA))
@@ -149,7 +154,7 @@ impl Msg {
             }
             Msg::Cli { cmd, url, dir, name, .. } => {
                 matches!(cmd.as_str(), "d" | "s" | "list")
-                    && (cmd != "d" || url.as_deref().is_some_and(http_url))
+                    && (cmd != "d" || url.as_deref().is_some_and(link_url))
                     && dir.as_deref().is_none_or(|d| short(d, 1024))
                     && name.as_deref().is_none_or(|n| short(n, MAX_NAME))
             }
@@ -229,6 +234,11 @@ mod tests {
         assert!(parse(br#"{"t":"handoff","hid":"1","url":"https://e.com/a.exe","path":"x"}"#).is_err());
         assert!(parse(br#"{"t":"handoff","hid":"1","url":"https://e.com/a.exe","auto_start":true}"#).is_err());
         assert!(parse(br#"{"t":"handoff","hid":"1","url":"file:///C:/x"}"#).is_err());
+        // ftp(s): a page's links and the command line, never a browser hand-off (browsers download no FTP)
+        assert!(parse(br#"{"t":"handoff","hid":"1","url":"ftp://e.com/a.iso"}"#).is_err());
+        assert!(parse(br#"{"t":"links","urls":["ftp://e.com/a.iso","ftps://e.com/b.iso"]}"#).is_ok());
+        assert!(parse(br#"{"t":"links","urls":["ftp://e.com/a\r\nDELE x"]}"#).is_err());
+        assert!(parse(br#"{"t":"links","urls":["gopher://e.com/a"]}"#).is_err());
         assert!(parse(br#"{"t":"handoff","hid":"1","url":"https://e.com/a\r\nX: y"}"#).is_err());
         assert!(parse(br#"{"t":"hook","cmd":"calc"}"#).is_err());
         let cli = br#"{"t":"cli","cmd":"d","url":"https://e.com/a.exe","dir":"C:/Users/x/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup","name":null,"add_only":false,"silent":true,"quit_after":false}"#;

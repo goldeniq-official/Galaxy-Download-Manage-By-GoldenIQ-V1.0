@@ -1218,7 +1218,7 @@ impl App {
 
     /// final name (M-02 allowlist + sanitizer), a free name in the category folder, MOTW + antivirus (N-05),
     /// then the row is finished (protection checked as the engine's record_finished does)
-    fn publish(&self, id: &str, out: &Path, page: &str) -> Result<gdm_core::Outcome, String> {
+    pub(crate) fn publish(&self, id: &str, out: &Path, page: &str) -> Result<gdm_core::Outcome, String> {
         use gdm_core::{finalize::Protection, fsx};
         let job = self.engine.job(id).map_err(|e| e.code())?;
         let (cat, base) = (job.dir.as_path(), job.name.as_str());

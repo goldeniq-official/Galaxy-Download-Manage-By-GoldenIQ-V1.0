@@ -64,7 +64,9 @@
     "proxyAuth": "Your proxy refused the login · check its user and password in Settings › Network",
     "mediaExpired": "This video link expired, open the page again",
     "mediaManifest": "This download's working files were changed; remove it and download again",
-    "subtitleBad": "The subtitles could not be downloaded · try again, or find the video again and choose no subtitles"
+    "subtitleBad": "The subtitles could not be downloaded · try again, or find the video again and choose no subtitles",
+    "ftpLogin": "The FTP server refused the login · check it in Settings › Site logins, then try again",
+    "ftpInsecure": "This FTP server has no encryption, so your password is not sent · use the server's ftps:// address, or remove the login in Settings › Site logins"
   },
   "act": {
     "open": "Open",
@@ -128,7 +130,7 @@
   },
   "addDlg": {
     "title": "Add a download",
-    "url": "Link (http or https)",
+    "url": "Link (http, https or ftp)",
     "go": "Next",
     "bad": "Not a valid link",
     "auth": "Use a login (user name and password)",

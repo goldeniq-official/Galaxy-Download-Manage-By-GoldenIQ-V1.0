@@ -8,6 +8,7 @@ pub mod clip;
 pub mod components;
 pub mod creds;
 pub mod droptarget;
+pub mod ftp;
 pub mod hook;
 pub mod import;
 pub mod media;

@@ -4,10 +4,41 @@
 // It never reads page content beyond <a href>, and sends nothing outside the extension.
 const keyOf = (e: MouseEvent) => (e.altKey ? "alt" : e.ctrlKey ? "ctrl" : e.shiftKey ? "shift" : null);
 
+// browsers no longer download FTP: GDM takes a clicked ftp:// link (IDM parity). Whether it will is asked when the
+// pointer or focus reaches such a link, so a click GDM would not take (offline, catching paused, this site turned
+// off, the bypass key) stays the browser's own and an FTP program set in Windows still opens.
+const FTP = /^ftps?:\/\//i;
+const ftpLink = (t: EventTarget | null) => {
+  const a = (t as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+  return a && FTP.test(a.href) ? a : null;
+};
+let ftpOk: { on: boolean; bypass: string | null; at: number } | null = null;
+const askFtp = (e: Event) => {
+  if (!ftpLink(e.target) || (ftpOk && Date.now() - ftpOk.at < 5000)) return;
+  void chrome.runtime
+    .sendMessage({ t: "ftpok" })
+    .then((r: { on?: boolean; bypass?: string } | undefined) => (ftpOk = { on: !!r?.on, bypass: r?.bypass ?? null, at: Date.now() }))
+    .catch(() => {});
+};
+document.addEventListener("pointerover", askFtp, true);
+document.addEventListener("focusin", askFtp, true);
+
 document.addEventListener(
   "click",
   (e) => {
     if (!e.isTrusted) return; // a page script cannot fake a Ctrl/Alt click to steer the catch policy
+    const f = ftpLink(e.target);
+    if (f) {
+      if (!ftpOk?.on || Date.now() - ftpOk.at > 60_000 || keyOf(e) === ftpOk.bypass) return;
+      e.preventDefault();
+      const href = f.href;
+      // GDM quit since it said yes: the click goes back to the browser
+      void chrome.runtime
+        .sendMessage({ t: "ftp", url: href, key: keyOf(e) })
+        .then((r: { taken?: boolean } | undefined) => r?.taken || location.assign(href))
+        .catch(() => location.assign(href));
+      return;
+    }
     const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
     if (!a || !/^https?:/i.test(a.href)) return;
     void chrome.runtime.sendMessage({ t: "click", url: a.href, key: keyOf(e) }).catch(() => {});
@@ -20,7 +51,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
   const sel = window.getSelection();
   const all = [...document.querySelectorAll<HTMLAnchorElement>("a[href]")];
   const pick = m.selection && sel && !sel.isCollapsed ? all.filter((a) => sel.containsNode(a, true)) : all;
-  reply(pick.map((a) => a.href).filter((h) => /^https?:/i.test(h)));
+  reply(pick.map((a) => a.href).filter((h) => /^(https?|ftps?):/i.test(h)));
 });
 
 // The "Download video" button over a playing video (IDM parity, owner 2026-12-14): on every site and in every frame
@@ -169,7 +200,7 @@ void (async () => {
     const s = window.getSelection();
     if (!s || s.isCollapsed) return [];
     const all = [...document.querySelectorAll<HTMLAnchorElement>("a[href]")].filter((a) => s.containsNode(a, true));
-    return [...new Set(all.map((a) => a.href).filter((h) => /^https?:/i.test(h)))];
+    return [...new Set(all.map((a) => a.href).filter((h) => /^(https?|ftps?):/i.test(h)))];
   };
   document.addEventListener(
     "mouseup",

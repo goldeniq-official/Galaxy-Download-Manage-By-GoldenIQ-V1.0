@@ -8,6 +8,7 @@ pub mod failpoint;
 pub mod filetypes;
 pub mod finalize;
 pub mod fsx;
+pub mod ftp;
 pub mod grab;
 pub mod http;
 pub mod limiter;
@@ -388,9 +389,14 @@ impl Engine {
             if !url.username().is_empty() || url.password().is_some() {
                 return Err(Fail::Forbidden("credentials in the URL are not stored; use the login fields".into()));
             }
-            if !matches!(url.scheme(), "http" | "https") {
+            // ftp/ftps rows are run by the app's FTP runner (gdm_core::ftp), never by the HTTP engine
+            let ftp = matches!(url.scheme(), "ftp" | "ftps");
+            if !matches!(url.scheme(), "http" | "https") && !ftp {
                 return Err(Fail::Forbidden(format!("scheme {}", url.scheme())));
             }
+            // a browser's cookie or User-Agent means nothing to an FTP server and is not kept for one (an FTP
+            // login is a saved site login)
+            let nj = NewJob { creds: if ftp { vec![] } else { nj.creds }, ..nj };
             for (k, v) in &nj.creds {
                 // W-01: only the two credential headers reqwest also strips on a cross-host redirect; any other
                 // header would follow a redirect to another origin. The browser's User-Agent is no secret: it becomes

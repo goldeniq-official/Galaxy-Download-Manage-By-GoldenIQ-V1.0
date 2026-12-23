@@ -398,7 +398,14 @@ function menus() {
   chrome.contextMenus.removeAll(() => {
     // IDM parity: "Download with IDM" is also on a video or audio element (its own address, srcUrl); a blob: or
     // data: source cannot be fetched again, so the patterns leave it out
-    chrome.contextMenus.create({ id: "gdm-link", title: chrome.i18n.getMessage("menuLink"), contexts: ["link", "video", "audio"], targetUrlPatterns: ["http://*/*", "https://*/*"] });
+    // ftp:// links too (IDM parity; browsers no longer open them). A browser that refuses the ftp pattern still
+    // gets the menu for http(s)
+    const link = (p: string[]) => chrome.contextMenus.create({ id: "gdm-link", title: chrome.i18n.getMessage("menuLink"), contexts: ["link", "video", "audio"], targetUrlPatterns: p }, () => void chrome.runtime.lastError);
+    try {
+      link(["http://*/*", "https://*/*", "ftp://*/*"]);
+    } catch {
+      link(["http://*/*", "https://*/*"]);
+    }
     chrome.contextMenus.create({ id: "gdm-all", title: chrome.i18n.getMessage("menuAll"), contexts: ["page", "selection"] });
   });
 }
@@ -431,8 +438,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   await sendLinks(pageLinks(urls), referrer, (tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
 });
 
-/** links that came from a page: http(s), bounded, no duplicates, never YouTube (M-07) */
-const pageLinks = (urls: unknown[]) => [...new Set(urls.filter((u): u is string => typeof u === "string" && /^https?:/i.test(u) && u.length <= 8192 && !onYouTube(u)))].slice(0, 500);
+/** links that came from a page: http(s) or ftp(s), bounded, no duplicates, never YouTube (M-07) */
+const pageLinks = (urls: unknown[]) => [...new Set(urls.filter((u): u is string => typeof u === "string" && /^(https?|ftps?):/i.test(u) && u.length <= 8192 && !onYouTube(u)))].slice(0, 500);
 
 /** links go with the browser's session like a caught download (IDM parity: a logged-in link must not give a
  * login page): one message per origin, each with that origin's cookie; split so no message nears MAX_MSG */
@@ -443,7 +450,8 @@ async function sendLinks(urls: string[], referrer: string | null, storeId?: stri
     byOrigin.set(o, [...(byOrigin.get(o) ?? []), u]);
   }
   for (const list of byOrigin.values()) {
-    const cookie = byOrigin.size <= 20 ? ((await cookieFor(list[0], storeId)) ?? null) : null; // many hosts: no cookie lookups storm
+    // many hosts: no cookie lookups storm; an FTP server never gets the browser's cookies
+    const cookie = byOrigin.size <= 20 && /^https?:/i.test(list[0]) ? ((await cookieFor(list[0], storeId)) ?? null) : null;
     let chunk: string[] = [];
     let bytes = 0;
     const flush = async () => {
@@ -650,6 +658,31 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         if (on) await sendLinks(pageLinks(m.urls as unknown[]), ref, (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
       });
     }
+  }
+  // a click on an ftp:// link: taken under the selection button's rules (and catching on); the bypass key leaves it
+  // to the browser. "ftpok" is asked before the click, "ftp" is the click.
+  const ftpPage = sender.tab?.url ?? sender.url ?? "";
+  const ftpOn = () =>
+    Promise.all([hello(false, true), localSkip()]).then(([p, { paused, sites }]) => ({
+      p,
+      on: !!p && p.enabled && !paused && /^https?:/i.test(ftpPage) && !sites.includes(hostOf(ftpPage)) && !onYouTube(ftpPage),
+    }));
+  if (m?.t === "ftpok") {
+    void ftpOn().then(({ p, on }) => reply({ on, bypass: p?.bypass ?? null }), () => reply({ on: false }));
+    return true;
+  }
+  if (m?.t === "ftp" && typeof m.url === "string" && /^ftps?:\/\//i.test(m.url) && m.url.length <= 8192) {
+    const page = ftpPage;
+    void ftpOn()
+      .then(async ({ p, on: allowed }) => {
+        const on = allowed && !(m.key && m.key === p?.bypass);
+        // taken = GDM said yes (an older GDM refuses ftp links: the browser keeps the click). No cookie for FTP.
+        const ref = sender.url && /^https?:/i.test(sender.url) ? sender.url : page;
+        const r = on ? await sendCompat({ t: "links", urls: [m.url], referrer: ref, cookie: null, ua: navigator.userAgent }) : null;
+        reply({ taken: !!r?.ok });
+      })
+      .catch(() => reply({ taken: false }));
+    return true;
   }
   if (m?.t === "videos" && sender.tab?.id != null && typeof m.n === "number") {
     players.set(sender.tab.id, m.n);

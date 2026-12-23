@@ -1254,3 +1254,17 @@ test("browser's proxy (IDM's get from browser): the toast shows it, nothing chan
   await expect(page.locator(".toast")).toContainText("GDM now downloads through this proxy");
   await expect(page.locator(".toast.browser-proxy")).toHaveCount(0);
 });
+
+test("FTP (IDM parity): an ftp:// link is accepted, and an FTP row says what went wrong in words", async ({ page }) => {
+  await open(page, "scene=ftp&lang=en", 1100, 700);
+  await expect(page.locator(".row", { hasText: "debian-13.iso" })).toContainText("no encryption, so your password is not sent");
+  await expect(page.locator(".row", { hasText: "course-pack.zip" })).toContainText("The FTP server refused the login");
+  await expect(page.locator(".row", { hasText: "old-driver.exe" })).toContainText("no longer on the server");
+  await page.keyboard.press("Control+n");
+  const dlg = page.getByRole("dialog");
+  await expect(dlg).toContainText("Link (http, https or ftp)");
+  await dlg.locator("input.mono").fill("ftp://ftp.example.org/pub/tools.zip");
+  await dlg.locator("input.mono").press("Enter");
+  await expect(page.locator(".row", { hasText: "tools.zip" })).toBeVisible();
+  await expect(page.getByText("Not a valid link")).toHaveCount(0);
+});

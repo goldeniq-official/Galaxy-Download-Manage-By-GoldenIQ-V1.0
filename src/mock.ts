@@ -165,6 +165,12 @@ function scene(): Row[] {
         row("annual-report-2026.pdf", "failed", 4 * MB, 0, { error_code: "Gone: Gone", ...at(7300) }),
       ];
     }
+    case "ftp":
+      return [
+        row("debian-13.iso", "paused", 700 * MB, 0, { url: "ftp://ftp.example.org/pub/debian-13.iso", error_code: "ftp-insecure-login" }),
+        row("course-pack.zip", "paused", 40 * MB, 10 * MB, { url: "ftps://files.example.edu/course-pack.zip", error_code: "ftp-login: 530" }),
+        row("old-driver.exe", "failed", null, 0, { url: "ftp://ftp.example.org/old-driver.exe", error_code: "ftp-missing" }),
+      ];
     case "big":
       return Array.from({ length: 10_000 }, (_, i) => row(i % 97 === 0 ? `មេរៀនគណិតវិទ្យា-${i}.pdf` : `setup-tool-${i}.zip`, "complete", 1_000_000 + i, 1_000_000 + i));
     default:

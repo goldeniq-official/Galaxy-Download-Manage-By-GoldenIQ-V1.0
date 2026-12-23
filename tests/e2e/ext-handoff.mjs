@@ -43,7 +43,7 @@ const srv = http.createServer((q, r) => {
   const u = new URL(q.url, "http://x");
   if (u.pathname === "/") {
     r.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    return r.end(`<!doctype html><a id=a href="/f/one.bin">one</a> <a id=b href="/f/two.bin">two</a> <a id=c href="/f/bad%E0.bin">bad</a>`);
+    return r.end(`<!doctype html><a id=a href="/f/one.bin">one</a> <a id=b href="/f/two.bin">two</a> <a id=c href="/f/bad%E0.bin">bad</a> <a id=f href="ftp://ftp.example.org/pub/a.iso">ftp</a>`);
   }
   // paced: GDM's (stubbed) answer arrives while the browser is still downloading
   r.writeHead(200, { "content-type": "application/octet-stream", "content-length": 4 * 1024 * 1024 });
@@ -71,12 +71,13 @@ try {
   const stub = (mode) =>
     sw.evaluate((mode) => {
       globalThis.__sent = [];
-      const pol = { ok: true, catch: { enabled: true, exts: ["bin"], min_kb: 1, skip: [], force: "ctrl", bypass: "alt", video: false } };
+      const pol = { ok: true, catch: { enabled: mode !== "off", exts: ["bin"], min_kb: 1, skip: [], force: "ctrl", bypass: "alt", video: false } };
       chrome.runtime.sendNativeMessage = (_h, m) => {
         globalThis.__sent.push(m);
         if (m.t === "hello") return Promise.resolve(pol);
         if (m.t === "handoff" && mode === "silent") return new Promise(() => {});
         if (mode === "old" && "ua" in m) return Promise.resolve({ ok: false, error: "rejected" });
+        if (mode === "refuse" && m.t === "links") return Promise.resolve({ ok: false, error: "rejected" });
         return Promise.resolve({ ok: true, id: "j1", started: true });
       };
       lastHello = 0; // eslint-disable-line no-undef -- the worker's own let
@@ -131,6 +132,27 @@ try {
   check(mine.length >= 2 && mine.every((m) => JSON.stringify(m).length < 160_000) && mine.flatMap((m) => m.urls).length === 300, `300 long links split into ${mine.length} messages under the cap`);
   check(mine.every((m) => m.cookie === "sid=S1" && m.ua === ua), "the page origin's links carry its cookie and the UA");
   check(other.length === 1 && other[0].cookie === null && other[0].urls.every((u) => u.startsWith("http://localhost:9")), "another origin's links never get that cookie");
+
+  // 4b. a click on an ftp:// link (browsers download no FTP): GDM gets it without the browser's cookie. Asked when the
+  // pointer reaches the link; with the bypass key, catching off, or GDM refusing it, the click stays the browser's.
+  // Each case on a fresh tab: a click the browser keeps opens Windows' FTP handler, which the next case must not see
+  const ftpClick = async (mode, modifiers = []) => {
+    await stub(mode);
+    const t = await ctx.newPage();
+    await t.goto(base);
+    await sleep(800); // the content script attaches after load
+    await t.hover("#f");
+    await sleep(800); // "ftpok" answered
+    await t.click("#f", { modifiers });
+    await sleep(1500);
+    await t.close();
+    return (await sent()).filter((m) => m.t === "links");
+  };
+  const fl = await ftpClick("ok");
+  check(fl.length === 1 && fl[0].urls[0] === "ftp://ftp.example.org/pub/a.iso" && fl[0].cookie === null && fl[0].referrer === `${base}/`, `an ftp link click goes to GDM, no cookie (${JSON.stringify(fl)})`);
+  check((await ftpClick("off")).length === 0, "catching turned off: an ftp link click is the browser's");
+  check((await ftpClick("refuse")).length === 2, "a GDM that refuses ftp links (older): asked twice (with and without ua), not taken");
+  check((await ftpClick("ok", ["Alt"])).length === 0, "with the bypass key (Alt) an ftp link is not taken");
 
   // 5. an older GDM rejects the new fields: the message is sent again without them
   await stub("old");

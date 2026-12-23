@@ -9,10 +9,12 @@ license = "RPL-1.5"
 description = "Galaxy Download Manager download core (Tauri-independent, ADR-1)"
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net", "io-util"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "http2"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"
+# FTPS (implicit TLS and AUTH TLS): already in the tree through reqwest
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 futures-util = "0.3"
 url = "2"
 rusqlite = { version = "0.41", features = ["bundled"] }
@@ -51,4 +53,3 @@ chrono-tz = "0.10"
 gdm-fixture = { path = "../../fixtures/hostile" }
 rcgen = "0.14"
 rusqlite = { version = "0.41", features = ["bundled"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }

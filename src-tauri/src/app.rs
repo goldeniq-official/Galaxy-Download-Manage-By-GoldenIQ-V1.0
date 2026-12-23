@@ -1036,8 +1036,10 @@ impl App {
         let limit = Arc::new(limiter::JobLimit { job: job_limit.clone(), queue: qb, global: self.engine.global.clone() });
         let (me, id2, l2) = (self.clone(), id.to_string(), live.clone());
         let handle = tauri::async_runtime::spawn(async move {
+            let ftp = me.engine.job(&id2).is_ok_and(|j| crate::ftp::is_ftp(&j.url));
             let r = match crate::media::parts_of(&me.engine, &id2) {
                 Some(parts) => me.media_run(&id2, &parts, Some(limit), l2).await,
+                None if ftp => me.ftp_run(&id2, Some(limit), l2).await,
                 None => me.engine.run_live(&id2, decision, Some(limit), Some(l2)).await,
             };
             lock(&me.runs).remove(&id2);
@@ -1280,6 +1282,7 @@ impl App {
         self.pause(id).await;
         lock(&self.pending).retain(|p| p != id);
         crate::media::forget(&self.engine, id);
+        crate::ftp::forget(&self.engine, id);
         let r = self.engine.remove(id, delete_file).map_err(|e| e.code());
         self.bump();
         r
