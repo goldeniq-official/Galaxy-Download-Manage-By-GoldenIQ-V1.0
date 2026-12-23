@@ -535,7 +535,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
     case "windows_login_allow": {
       const j = jobs.find((x) => x.id === args.id);
       if (j) {
-        settings.windows_logins = [...settings.windows_logins, new URL(j.url).hostname];
+        settings.windows_logins = [...settings.windows_logins, new URL(j.url).origin];
         Object.assign(j, { state: "downloading", error_code: null });
         rev++;
       }

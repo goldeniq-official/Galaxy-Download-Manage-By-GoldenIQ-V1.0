@@ -14,10 +14,11 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// the host a Windows login grant names (lower case); http(s) only
-pub fn windows_host(url: &str) -> Option<String> {
-    let u = url::Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
-    u.host_str().map(str::to_ascii_lowercase)
+/// what a Windows login grant names: the origin (scheme, host, port; "https://share.corp.example"), so a grant
+/// made over https never goes to the same host over http or another port; http(s) only
+pub fn windows_origin(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())?;
+    Some(u.origin().ascii_serialization())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -360,8 +361,8 @@ pub struct Settings {
     pub hash_sidecar: bool,
     /// site logins (P-01): address prefix + user; the password is in Credential Manager only
     pub site_logins: Vec<crate::creds::SiteLogin>,
-    /// web servers the user allowed to get their Windows login (NTLM / Negotiate, IDM parity), host names in lower
-    /// case; set only by [Use my Windows login] on a row, removed in Settings › Site logins
+    /// web servers the user allowed to get their Windows login (NTLM / Negotiate, IDM parity), as origins
+    /// (`windows_origin`); set only by [Use my Windows login] on a row, removed in Settings › Site logins
     pub windows_logins: Vec<String>,
     /// sound per event (complete | failed | queue): "" = off, "system:<alias>" = built-in, else a WAV path
     pub sounds: HashMap<String, String>,
@@ -1092,7 +1093,7 @@ impl App {
         // Windows login] (a grant per server, never automatic: an NTLM answer can be relayed or cracked)
         if let Some(j) = j.filter(|j| {
             let s = lock(&self.settings);
-            crate::creds::matching(&s.site_logins, &j.url).is_none() && !windows_host(&j.url).is_some_and(|h| s.windows_logins.contains(&h))
+            crate::creds::matching(&s.site_logins, &j.url).is_none() && !windows_origin(&j.url).is_some_and(|h| s.windows_logins.contains(&h))
         }) {
             let (me, id2) = (self.clone(), id.to_string());
             tauri::async_runtime::spawn(async move {
@@ -1207,7 +1208,7 @@ impl App {
         }
         let (l, windows) = {
             let s = lock(&self.settings);
-            (crate::creds::matching(&s.site_logins, &url).cloned(), windows_host(&url).is_some_and(|h| s.windows_logins.contains(&h)))
+            (crate::creds::matching(&s.site_logins, &url).cloned(), windows_origin(&url).is_some_and(|h| s.windows_logins.contains(&h)))
         };
         let login = l.and_then(|l| crate::creds::load(&l.id));
         if let Some((user, pass)) = &login {
@@ -1216,13 +1217,15 @@ impl App {
         if windows {
             // a server the user gave the Windows login: the site login's account when there is one, else theirs
             let _ = self.engine.set_windows(id, &url, login);
+        } else {
+            self.engine.clear_windows(Some(id), &url); // a grant taken back since the last start
         }
     }
 
     /// [Use my Windows login] on a row whose server asked for it: this server (host) gets it from now on
     pub fn windows_allow(self: &Arc<Self>, id: &str) -> Result<(), String> {
         let j = self.engine.job(id).map_err(|e| e.code())?;
-        let host = windows_host(&j.url).ok_or("bad-url")?;
+        let host = windows_origin(&j.url).ok_or("bad-url")?;
         {
             let mut s = lock(&self.settings);
             if !s.windows_logins.contains(&host) {
@@ -1235,9 +1238,10 @@ impl App {
         Ok(())
     }
 
-    /// Settings › Site logins: a server no longer gets the Windows login (from the next start of its downloads)
-    pub fn windows_forget(&self, host: &str) -> Result<(), String> {
-        lock(&self.settings).windows_logins.retain(|h| h != host);
+    /// Settings › Site logins: a server no longer gets the Windows login, from the next request of its downloads
+    pub fn windows_forget(&self, origin: &str) -> Result<(), String> {
+        lock(&self.settings).windows_logins.retain(|h| h != origin);
+        self.engine.clear_windows(None, origin);
         self.save_settings()
     }
 
@@ -1856,8 +1860,10 @@ mod tests {
         // the Windows login goes only to servers the user chose on a row: settings_set cannot add one
         let w = again.merge_settings(serde_json::json!({"windows_logins": ["evil.example"]})).unwrap();
         assert!(w.windows_logins.is_empty());
-        assert_eq!(windows_host("https://Share.Corp.Example:8443/a"), Some("share.corp.example".into()));
-        assert_eq!(windows_host("ftp://share.corp.example/a"), None);
+        assert_eq!(windows_origin("https://Share.Corp.Example:8443/a"), Some("https://share.corp.example:8443".into()));
+        assert_eq!(windows_origin("https://share.corp.example:443/a"), Some("https://share.corp.example".into()));
+        assert_ne!(windows_origin("http://share.corp.example/a"), windows_origin("https://share.corp.example/a"));
+        assert_eq!(windows_origin("ftp://share.corp.example/a"), None);
         assert!(!again.merge_settings(serde_json::json!({"show_progress": false})).unwrap().show_progress);
         assert!(again.merge_settings(serde_json::json!({"progress_min": true})).unwrap().progress_min);
         assert_ne!(m.download_dir, r"C:\Windows");

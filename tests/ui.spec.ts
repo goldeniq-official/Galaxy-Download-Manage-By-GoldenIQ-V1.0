@@ -599,11 +599,11 @@ test("Windows login (IDM parity, NTLM / Negotiate): given per server only by the
   expect(await calls(page, "windows_login_allow")).toEqual([{ id: expect.any(String) }]);
   await expect(row).not.toContainText("asks for your Windows login");
   await setSec(3)(page);
-  const host = page.locator(".sbody .hl-row", { hasText: "share.corp.example" });
+  const host = page.locator(".sbody .hl-row", { hasText: "http://share.corp.example" });
   await expect(page.locator(".sbody .t b", { hasText: "Servers that get your Windows login" })).toBeVisible();
-  await host.getByRole("button", { name: "Stop giving share.corp.example your Windows login" }).click();
+  await host.getByRole("button", { name: "Stop giving http://share.corp.example your Windows login" }).click();
   await expect(host).toHaveCount(0);
-  expect(await calls(page, "windows_login_forget")).toEqual([{ host: "share.corp.example" }]);
+  expect(await calls(page, "windows_login_forget")).toEqual([{ host: "http://share.corp.example" }]);
 });
 
 test("G7 P1 #21: several links dropped on the main window each go to add_url", async ({ page }) => {

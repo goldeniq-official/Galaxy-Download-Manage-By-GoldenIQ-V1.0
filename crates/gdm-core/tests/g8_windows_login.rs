@@ -66,11 +66,13 @@ async fn server(offer: &'static [&'static str], seen: Arc<Seen>, redirect_to: Op
                     }
                     if !in_ {
                         let auth = header(&h, "authorization").map(str::to_string);
-                        let step = auth.as_deref().and_then(|a| a.split_once(' ')).and_then(|(pkg, tok)| {
-                            seen.schemes.lock().unwrap().push(pkg.to_string());
-                            let srv = ctx.get_or_insert_with(|| gdm_auth::TestServer::new(pkg).unwrap());
-                            srv.step(&gdm_auth::unb64(tok).ok()?).ok()
-                        });
+                        let step = auth.as_deref().and_then(|a| a.split_once(' ')).filter(|(pkg, _)| matches!(*pkg, "Negotiate" | "NTLM")).and_then(
+                            |(pkg, tok)| {
+                                seen.schemes.lock().unwrap().push(pkg.to_string());
+                                let srv = ctx.get_or_insert_with(|| gdm_auth::TestServer::new(pkg).unwrap());
+                                srv.step(&gdm_auth::unb64(tok).ok()?).ok()
+                            },
+                        );
                         let reply = match step {
                             Some(gdm_auth::Step::Continue(t)) => {
                                 let pkg = auth.as_deref().unwrap().split(' ').next().unwrap().to_string();
@@ -179,6 +181,19 @@ async fn windows_login_per_connection_segments_and_no_leak() {
     let o = t.engine.run(&id, Unverified::Ask, None).await.unwrap();
     assert_eq!(o.sha256, expected());
     assert!(seen.schemes.lock().unwrap().iter().all(|s| s == "NTLM"));
+
+    // 3b. the grant taken back (Settings), or Basic chosen after it: no token from the next request on
+    let seen = Arc::new(Seen::default());
+    let port = server(&["NTLM"], seen.clone(), None).await;
+    let url = format!("http://127.0.0.1:{port}/d.bin");
+    let id = t.engine.add(t.job(&url)).unwrap();
+    t.engine.set_windows(&id, &url, None).unwrap();
+    t.engine.clear_windows(None, &format!("http://127.0.0.1:{port}"));
+    assert_eq!(t.engine.run(&id, Unverified::Ask, None).await.unwrap_err(), Fail::Auth);
+    t.engine.set_windows(&id, &url, None).unwrap();
+    t.engine.set_authorization(&id, &url, "Basic dTpw").unwrap();
+    assert_eq!(t.engine.run(&id, Unverified::Ask, None).await.unwrap_err(), Fail::Auth);
+    assert!(seen.schemes.lock().unwrap().is_empty(), "no Windows token after the grant went: {:?}", seen.schemes.lock().unwrap());
 
     // 4. the granted server redirects to another origin that also asks: that one never gets a token
     let other = Arc::new(Seen::default());

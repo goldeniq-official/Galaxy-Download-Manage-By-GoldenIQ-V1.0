@@ -955,7 +955,8 @@ impl Engine {
         }
         e.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
         e.headers.push(("Authorization".into(), value.to_string()));
-        e.digest = None; // Basic again: an older Digest answer (an old password) must not win over it
+        e.digest = None; // Basic again: an older Digest or Windows login (an old grant) must not win over it
+        e.windows = None;
         Ok(())
     }
 
@@ -982,6 +983,7 @@ impl Engine {
         }
         e.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
         e.digest = Some(Arc::new(net::Digest { challenge, user: user.into(), pass: pass.into(), nc: Default::default(), cnonce }));
+        e.windows = None;
         Ok(())
     }
 
@@ -997,6 +999,18 @@ impl Engine {
         e.digest = None;
         e.windows = Some(Arc::new(net::WinLogin { user }));
         Ok(())
+    }
+
+    /// the user took a Windows login grant back (or a job's own server no longer has one): every job of that
+    /// origin (`None` = this job only) stops sending it from its next request
+    pub fn clear_windows(&self, id: Option<&str>, url: &str) {
+        let Ok(u) = url::Url::parse(url) else { return };
+        let o = Some(net::origin(&u));
+        for (k, e) in self.creds.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
+            if e.origin == o && id.is_none_or(|i| i == k) {
+                e.windows = None;
+            }
+        }
     }
 
     /// a file GDM produced itself (a muxed video) appears in the list as finished, with its hash
