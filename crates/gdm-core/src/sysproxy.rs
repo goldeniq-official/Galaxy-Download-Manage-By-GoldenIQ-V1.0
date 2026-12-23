@@ -127,7 +127,7 @@ pub fn parse_list(list: &str, scheme: &str, auth: &ProxyAuth) -> Vec<Route> {
         } else if let Some((k, v)) = item.split_once('=') {
             // per protocol: http=..., https=..., socks=...
             match k.trim().to_ascii_lowercase().as_str() {
-                s if s == scheme => ("http", v),
+                s if s == scheme || (scheme == "ftps" && s == "ftp") => ("http", v),
                 "socks" => ("socks", v),
                 _ => continue,
             }
@@ -136,6 +136,14 @@ pub fn parse_list(list: &str, scheme: &str, auth: &ProxyAuth) -> Vec<Route> {
         };
         let hp = crate::relay::hostport(rest.trim(), if kind == "socks" { 1080 } else { 80 });
         out.push(if kind == "socks" { Route::Socks5(hp, None) } else { Route::Http(hp, auth.clone()) });
+    }
+    if out.is_empty() && matches!(scheme, "ftp" | "ftps") {
+        // no ftp= entry: FTP goes through the web proxy (CONNECT to the checked IP), never direct behind the
+        // user's back; a proxy that refuses it says so, and a bypass entry makes a server direct
+        out = parse_list(list, "https", auth);
+        if out.is_empty() {
+            out = parse_list(list, "http", auth);
+        }
     }
     out
 }
@@ -316,6 +324,10 @@ mod tests {
         );
         assert_eq!(parse_list("http=h:8080;https=s:8443", "https", &a), vec![Route::Http("s:8443".into(), a.clone())]);
         assert_eq!(parse_list("corp:8080", "http", &a), vec![Route::Http("corp:8080".into(), a.clone())]);
+        // FTP: its own entry (ftps too), else the web proxy; never an empty list (which would be direct)
+        assert_eq!(parse_list("http=h:8080;https=s:8443", "ftp", &a), vec![Route::Http("s:8443".into(), a.clone())]);
+        assert_eq!(parse_list("http=h:8080", "ftps", &a), vec![Route::Http("h:8080".into(), a.clone())]);
+        assert_eq!(parse_list("ftp=f:2121;https=s:8443", "ftps", &a), vec![Route::Http("f:2121".into(), a.clone())]);
         assert_eq!(parse_list("PROXY corp", "http", &a), vec![Route::Http("corp:80".into(), a.clone())]);
         assert!(crate::relay::bypassed(&["<local>".into(), "*.corp.local".into()], "intranet"));
         assert!(

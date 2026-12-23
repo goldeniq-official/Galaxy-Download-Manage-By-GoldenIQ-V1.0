@@ -351,8 +351,11 @@ Connection: close
         if BLOCKED_PORTS.contains(&ip.port()) {
             return Err("Forbidden: port".into());
         }
+        // no route at all is no proxy that can carry it: refused, never direct (a bypass or DIRECT is said as such)
         let routes = (self.router.lock().unwrap_or_else(|p| p.into_inner()))(dest);
-        let routes = if routes.is_empty() { vec![Route::Direct] } else { routes };
+        if routes.is_empty() {
+            return Err(format!("Proxy: {UNAVAILABLE}"));
+        }
         let mut last = String::from("no route");
         for r in &routes {
             match tokio::time::timeout(OPEN_TIMEOUT, self.open(r, ip)).await.unwrap_or_else(|_| Err("proxy timeout".into())) {
