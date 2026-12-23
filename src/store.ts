@@ -253,12 +253,20 @@ export async function boot() {
       if (t.dropped?.length) set({ dropped: [...st.dropped, ...t.dropped] });
       if (t.nav === "add") set({ adding: true });
       else if (t.nav === "settings") set({ settingsOpen: true });
+      else if (t.nav?.startsWith("video:")) {
+        // "Download video" pressed in the browser: the quality list at once; a dialog the user is in (any modal:
+        // Download Info, Settings, Add, another video) is never covered, the same ask waits in a toast instead
+        const url = t.nav.slice(6);
+        if (!st.dlg && !document.querySelector(".scrim")) set({ dlg: { k: "video", url } });
+        else st.notify("video-link", url);
+      }
       else if (t.nav?.startsWith("job:")) {
         const id = t.nav.slice(4);
         set({ nav: "all", q: "", sel: new Set([id]), selAll: false, cur: id, reveal: id });
         void useStore.getState().fill();
       }
-      set({ tick: t, live, ...(fresh.length ? { toasts: [...st.toasts.filter((x) => !ids.has(x.id)), ...fresh].slice(-4) } : {}) });
+      // the toasts as they are now, not the snapshot: a toast notify() added in this tick (a video ask) must stay
+      set({ tick: t, live, ...(fresh.length ? { toasts: [...useStore.getState().toasts.filter((x) => !ids.has(x.id)), ...fresh].slice(-4) } : {}) });
       if (t.rev !== st.rev) {
         // settings first: changed in another window or the tray, they bump rev too. A failed list refresh below
         // must not keep a window on old settings (a download window wrote its old categories back over new ones)

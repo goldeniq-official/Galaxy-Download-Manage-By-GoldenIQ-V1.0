@@ -75,7 +75,7 @@ enum Early {
     Capture(String),
 }
 static EARLY: Mutex<Option<Vec<Early>>> = Mutex::new(Some(Vec::new()));
-/// one-shot request for the main window, read by its next tick: "add", "settings" or "job:<id>"
+/// one-shot request for the main window, read by its next tick: "add", "settings", "job:<id>" or "video:<page>"
 static NAV: Mutex<Option<String>> = Mutex::new(None);
 
 fn too_early(r: Early) -> Option<Early> {
@@ -88,9 +88,9 @@ fn too_early(r: Early) -> Option<Early> {
     }
 }
 
-fn show_main_nav(app: &Arc<App>, nav: String) {
+pub(crate) fn show_main_nav(app: &Arc<App>, nav: String, from_browser: bool) {
     *lock(&NAV) = Some(nav);
-    show_main(app, false);
+    show_main(app, from_browser);
 }
 
 /// a single caught or pasted download: its own small window (A); all four busy => the main window's
@@ -300,7 +300,7 @@ fn drop_links(app: A, w: tauri::WebviewWindow, urls: Vec<String>) -> R<usize> {
 #[tauri::command]
 fn show_main_job(app: A, id: String) -> R<()> {
     app.engine.job(&id).map_err(|e| e.code())?;
-    show_main_nav(app.inner(), format!("job:{id}"));
+    show_main_nav(app.inner(), format!("job:{id}"), false);
     Ok(())
 }
 
@@ -1790,8 +1790,8 @@ GDM cannot open its data and will close.
                 .menu(&tray_menu)
                 .on_menu_event(move |h, ev| match ev.id().as_ref() {
                     "open" => show_main(&a2, false),
-                    "add" => show_main_nav(&a2, "add".into()),
-                    "settings" => show_main_nav(&a2, "settings".into()),
+                    "add" => show_main_nav(&a2, "add".into(), false),
+                    "settings" => show_main_nav(&a2, "settings".into(), false),
                     "pause" => {
                         let a = a2.clone();
                         tauri::async_runtime::spawn(async move { a.pause_all(true).await });

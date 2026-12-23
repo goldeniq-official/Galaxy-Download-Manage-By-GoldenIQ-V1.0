@@ -297,9 +297,16 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
         }
         Msg::Video { page, cookie } => {
             crate::media::remember_cookie(&page, cookie);
-            // never starts anything: the app shows "download this video?" and the quality list on request
-            app.push_toast("video-link", "", &page);
-            crate::show_main(app, true);
+            // the user pressed "Download video" on the page or a stream in the popup: the quality list opens at once
+            // and looks the video up, like IDM's panel; nothing starts before its Download button. The address comes
+            // from the page, so one in LAN form (a router, a NAS) asks first in a toast that shows it (W-02: the
+            // look-up may reach that host)
+            if url::Url::parse(&page).is_ok_and(|u| !gdm_core::net::lan_host(&u)) {
+                crate::show_main_nav(app, format!("video:{page}"), true);
+            } else {
+                app.push_toast("video-link", "", &page);
+                crate::show_main(app, true);
+            }
             json!({"ok": true})
         }
         Msg::Links { urls, referrer, cookie, ua } => {

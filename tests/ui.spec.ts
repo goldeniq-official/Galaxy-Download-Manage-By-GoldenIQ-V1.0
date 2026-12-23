@@ -601,6 +601,27 @@ test("G7 copied video link: a toast asks first, Choose quality opens the quality
   expect(await calls(page, "media_start")).toHaveLength(0);
 });
 
+test("Download video pressed in the browser: the quality list opens at once and looks it up, nothing starts by itself", async ({ page }) => {
+  await open(page, "scene=states&lang=en&videoask=2", 1100, 700);
+  await expect(page.locator(".modal [role=radio]")).toHaveCount(4);
+  expect(await calls(page, "media_probe")).toEqual([{ url: "https://video.example.org/watch?v=abc" }]);
+  expect(await calls(page, "media_start")).toHaveLength(0);
+  await expect(page.locator(".toast")).toHaveCount(0);
+});
+
+test("Download video pressed while a dialog is open: that dialog stays, the ask waits in a toast", async ({ page }) => {
+  await open(page, "scene=info&lang=en&videoask=4", 1100, 700);
+  await expect(page.locator(".toast")).toContainText("Download this video?");
+  expect(await calls(page, "media_probe")).toHaveLength(0);
+  await expect(page.locator(".modal")).toHaveCount(1); // Download Info, not covered
+});
+
+test("main title bar shows the version like About (owner 2026-12-23)", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  const v = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+  await expect(page.locator(".hdr b")).toHaveText(`Galaxy Download Manager ${v}`);
+});
+
 // ---------- v2: the download window (?w=dl, Popup.tsx) and the dense main list ----------
 test("v2 window A: Change picks a folder for this job, Download confirms with it and the window becomes B", async ({ page }) => {
   await open(page, "w=dl&mockState=a&lang=en", 520, 388);

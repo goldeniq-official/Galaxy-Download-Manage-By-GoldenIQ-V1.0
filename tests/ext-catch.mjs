@@ -258,11 +258,62 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
 {
   const session = {};
   const w = world({ session });
-  w.chrome.webRequest.onBeforeRequest.fns.forEach((f) => f({ tabId: 3, type: "media", url: "https://cdn.test/v/master.m3u8", documentUrl: "https://h.test/watch" }));
+  w.chrome.webRequest.onBeforeRequest.fns.forEach((f) => f({ tabId: 3, type: "media", method: "GET", url: "https://cdn.test/v/master.m3u8", documentUrl: "https://h.test/watch" }));
   await tick();
   const v = world({ session });
   const r = await new Promise((res) => v.chrome.runtime.onMessage.fns.forEach((f) => f({ t: "popup", tab: 3 }, { id: "me" }, res)));
   check(r.streams?.[0]?.url === "https://cdn.test/v/master.m3u8", `E5: streams survive a worker restart (${JSON.stringify(r.streams)})`);
+}
+
+// V1: what the popup lists from the network (IDM parity: a stream is known by its Content-Type, not only its name)
+{
+  const w = world();
+  const c = (url, mime, size = null, status = 200, method = "GET", min = 1024) => w.ctx.classify(url, status, method, mime, size, min);
+  const MB = 1024 * 1024;
+  check(c("https://cdn.test/play?id=7", "application/vnd.apple.mpegurl") === "m3u8", "V1: HLS with no extension, known by its type");
+  check(c("https://cdn.test/play?id=7", "Application/X-MpegURL; charset=UTF-8") === "m3u8", "V1: type with parameters and capitals");
+  check(c("https://cdn.test/watch", "application/dash+xml", 300) === "mpd", "V1: a tiny DASH manifest is listed (any size)");
+  check(c("https://cdn.test/play?id=7", "application/vnd.apple.mpegurl", null, 404) === "", "V1: an error answer is not listed");
+  check(c("https://cdn.test/play?id=7", "application/vnd.apple.mpegurl", null, 200, "POST") === "", "V1: a POST is not listed");
+  for (const [u, mime] of [["https://cdn.test/s/seg-12.ts", "video/mp2t"], ["https://cdn.test/s/chunk-3.m4s", "video/iso.segment"], ["https://cdn.test/s/init.mp4", "video/mp4"], ["https://cdn.test/s/segment_42.mp4", "video/mp4"], ["https://cdn.test/v.mp4?range=0-9999", "video/mp4"], ["https://cdn.test/play?id=1&segment=42", "video/mp4"]])
+    check(c(u, mime, 5 * MB) === "", `V1: a stream segment is never listed (${u})`);
+  check(c("https://cdn.test/v/movie.mp4", "video/mp4", 100 * MB, 206) === "mp4", "V1: a direct video above the minimum");
+  check(c("https://cdn.test/v/preview.mp4", "video/mp4", 200 * 1024) === "", "V1: a small preview clip is not listed");
+  check(c("https://cdn.test/v/movie.mp4", "", null) === "mp4", "V1: a video named by its path with no length (streamed) is still listed");
+  check(c("https://cdn.test/v/movie.mp4", "text/html", 50 * MB) === "", "V1: a page served at a .mp4 address (a login page) is not listed");
+  check(c("https://cdn.test/v/movie.mp4", "image/gif", 50 * MB) === "", "V1: a picture at a .mp4 address is not listed");
+  check(c("https://cdn.test/file?id=9", "video/webm", 30 * MB) === "webm", "V1: a video with no extension, known by its type and size");
+  check(c("https://cdn.test/file?id=9", "video/webm", null) === "", "V1: a video known only by its type needs its size");
+  check(c("https://cdn.test/file?id=9", "application/octet-stream", 30 * MB) === "", "V1: an unnamed octet-stream is not taken for a video");
+  check(c("https://cdn.test/a/song.mp3", "audio/mpeg", 4 * MB) === "mp3" && c("https://cdn.test/a/beep.mp3", "audio/mpeg", 20 * 1024) === "", "V1: audio from the minimum up, page sounds are not");
+  check(c("https://cdn.test/a/song.mp3", "audio/mpeg", null) === "", "V1: audio of unknown size is not listed");
+  check(c("https://cdn.test/a/song.mp3", "audio/mpeg", null, 200, "GET", 0) === "mp3", "V1: minimum 0: unknown size is listed");
+  check(c("https://cdn.test/x", "constructor", 5 * MB) === "" && c("https://cdn.test/x", "__proto__", 5 * MB) === "", "V1: a Content-Type naming an Object property is not a type");
+  const h = (o) => (n) => o[n] ?? "";
+  check(w.ctx.wholeSize(206, h({ "content-range": "bytes 0-65535/104857600", "content-length": "65536" })) === 104857600, "V1: a range answer's size is the whole file, not the part");
+  check(w.ctx.wholeSize(206, h({ "content-range": "bytes 0-65535/*" })) === null && w.ctx.wholeSize(200, h({})) === null, "V1: unknown sizes stay unknown");
+}
+{
+  // the same through the listeners, as the popup sees it
+  const w = world();
+  const hdr = (url, mime, size, status = 200) =>
+    w.chrome.webRequest.onHeadersReceived.fns[0]({ tabId: 5, type: "media", method: "GET", url, statusCode: status, initiator: "https://h.test", responseHeaders: [{ name: "Content-Type", value: mime }, ...(size != null ? [{ name: "Content-Length", value: String(size) }] : [])] });
+  const req = (url, method = "GET") => w.chrome.webRequest.onBeforeRequest.fns[1]({ tabId: 5, type: "xmlhttprequest", method, url, initiator: "https://h.test" });
+  w.chrome.webRequest.onBeforeRequest.fns[1]({ tabId: 5, type: "main_frame", method: "GET", url: "https://h.test/watch" });
+  for (let i = 0; i < 100; i++) hdr(`https://cdn.test/s/seg-${i}.ts`, "video/mp2t", 2e6);
+  for (let i = 0; i < 25; i++) hdr(`https://cdn.test/clip${i}.mp4`, "video/mp4", 5e6);
+  hdr("https://cdn.test/play?id=7", "application/vnd.apple.mpegurl", 900);
+  req("https://cdn.test/post.m3u8", "POST");
+  req("https://cdn.test/v/MASTER.M3U8"); // a full list: a playlist named in capitals takes a single file's place too
+  req("https://cdn.test/play?id=7"); // asked for again: listed once
+  hdr("https://cdn.test/play?id=7", "application/vnd.apple.mpegurl", 900);
+  w.chrome.webRequest.onHeadersReceived.fns[0]({ tabId: 5, type: "media", method: "GET", url: "https://cdn.test/old.m3u8x", statusCode: 200, documentLifecycle: "pending_deletion", responseHeaders: [{ name: "content-type", value: "application/x-mpegurl" }] });
+  const r = await new Promise((res) => w.chrome.runtime.onMessage.fns.forEach((f) => f({ t: "popup", tab: 5 }, { id: "me" }, res)));
+  const kinds = (r.streams ?? []).map((s) => s.kind);
+  check(kinds.length === 20 && !kinds.includes("ts"), `V1: 100 segments list nothing; 20 entries at most (${kinds.length})`);
+  check(r.streams.filter((s) => s.url === "https://cdn.test/play?id=7" && s.kind === "m3u8").length === 1, "V1: a playlist found when the list is full takes an old single file's place, once");
+  check(r.streams.some((s) => s.url.endsWith("/MASTER.M3U8") && s.kind === "m3u8"), "V1: MASTER.M3U8 is a playlist (any case)");
+  check(!r.streams.some((s) => /post\.m3u8|old\.m3u8x/.test(s.url)), "V1: a POST and a late answer to the page being left are not listed");
 }
 
 console.log(fails ? `${fails} FAILED` : "ALL PASS");

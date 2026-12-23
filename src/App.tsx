@@ -15,6 +15,7 @@ import { Onboarding, SettingsView, useBrowsers } from "./Settings";
 import { Countdown, G7Dialogs, qName, QueueSelect, rememberDir } from "./Dialogs";
 import { SmartFolders } from "./SmartFolders";
 import i18n from "./i18n";
+import { version as VERSION } from "../package.json";
 
 const NONE: Row[] = []; // a stable empty list: a new [] in a selector re-renders forever (React #185)
 const LINK = /^https?:\/\/\S+$/i;
@@ -73,7 +74,7 @@ export default function App() {
   if (!settings) return null;
   return (
     <>
-      <TitleBar />
+      <TitleBar ver={VERSION} />
       {settings.onboarded ? <Shell /> : <Onboarding />}
     </>
   );

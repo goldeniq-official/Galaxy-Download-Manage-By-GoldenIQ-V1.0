@@ -71,12 +71,15 @@ function win() {
 /** GDM's own title bar: drag anywhere on it, double-click maximises (main window). The window buttons stay usable above
  *  every dialog and are not Tab stops, like a Windows title bar's (Win+arrows, Alt+F4). The download windows pass their
  *  own title and close action (close there means Cancel, Hide or Dismiss, never a plain window close). */
-export function TitleBar({ title = "Galaxy Download Manager", min = true, max = true, onClose }: { title?: string; min?: boolean; max?: boolean; onClose?: () => void }) {
+export function TitleBar({ title = "Galaxy Download Manager", ver, min = true, max = true, onClose }: { title?: string; ver?: string; min?: boolean; max?: boolean; onClose?: () => void }) {
   const { t } = useTranslation();
   return (
     <header className="hdr" data-tauri-drag-region>
       <img src="/gdm-icon-256.png" alt="" width={22} height={22} />
-      <b data-tip-overflow data-tip={title}>{title}</b>
+      <b data-tip-overflow data-tip={ver ? `${title} ${ver}` : title}>
+        {title}
+        {ver && <span className="ver"> {ver}</span>}
+      </b>
       <span className="sp" data-tauri-drag-region />
       <div className="wctl">
         {min && (

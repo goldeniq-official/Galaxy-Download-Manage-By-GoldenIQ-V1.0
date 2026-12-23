@@ -437,12 +437,57 @@ async function sendLinks(urls: string[], referrer: string | null, storeId?: stri
 
 // ---- page video button + streams seen on the network (IDM parity: HLS / DASH / direct media / audio) ----
 // On every site except those the user turned off in the popup, never on YouTube in the Chrome build (M-07).
-// A detected stream is offered in the popup; choosing it sends its address to GDM, which reads it with yt-dlp
-// without cookies (M-08), exactly like a page address.
-const STREAM = /\.(m3u8|mpd|mp4|webm|m4v|mov)$/i;
-// audio files a page plays; offered only from min_kb up (GDM's own "smaller files are not caught" size), so the
-// click and notification sounds of a page are not listed. Their size is known only from the response headers.
+// A detected stream is offered in the popup; choosing it sends its address to GDM like the page's video button
+// (with the browser's cookie for that address only), and GDM reads it with yt-dlp.
+// A manifest named by its path is offered as soon as it is asked for (tiny, always worth listing); everything else
+// waits for the response headers (`classify`), where its type and size are known.
+const MANIFEST = /\.(m3u8|mpd)$/i;
+const VIDEO = /\.(mp4|webm|m4v|mov)$/i;
 const AUDIO = /\.(mp3|m4a|aac|ogg|oga|opus|flac|wav)$/i;
+// IDM parity: a playlist served from an address with no extension (/play?id=1) is known by its Content-Type (RFC 8216 §4)
+const MANIFEST_MIME: Record<string, string> = {
+  "application/vnd.apple.mpegurl": "m3u8", "application/x-mpegurl": "m3u8", "application/mpegurl": "m3u8", "audio/mpegurl": "m3u8", "audio/x-mpegurl": "m3u8",
+  "application/dash+xml": "mpd",
+};
+const DIRECT_MIME: Record<string, string> = {
+  "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov", "video/x-m4v": "m4v", "video/ogg": "ogv", "video/x-matroska": "mkv", "video/mpeg": "mpeg",
+  "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/aac": "aac", "audio/x-aac": "aac", "audio/ogg": "ogg", "audio/opus": "opus",
+  "audio/flac": "flac", "audio/x-flac": "flac", "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/webm": "webm",
+};
+// the pieces of a stream a player fetches one by one (hundreds per video): never a file the user wants on its own
+const SEGMENT_MIME = /^(video\/mp2t|(video|audio|application)\/iso\.segment)$/;
+const SEGMENT = /\.(ts|m2ts|m4s|cmf[vatm]|m4f)$|(^|\/)(init|seg|segment|chunk|frag|fragment)[-_.]?\d*\.(mp4|webm|m4a|aac)$/i;
+const SEGMENT_Q = /[?&](seg|segment|chunk|frag|fragment|range|bytes|sq)=/i;
+/** a response on the network -> the kind to list in the popup, "" = not a video or audio the user would download.
+ * size: the whole file's size from the headers, null = unknown. A direct file is listed from min_kb up (GDM's own
+ * "smaller files are not caught" size), so a page's clicks, beeps and preview clips are not; with an unknown size,
+ * only a video named by its path is (a server that streams it without a length). */
+function classify(url: string, status: number, method: string, mime: string, size: number | null, minKb: number): string {
+  if (method !== "GET" || (status !== 200 && status !== 206)) return "";
+  let path = "", query = "";
+  try {
+    ({ pathname: path, search: query } = new URL(url));
+  } catch {
+    return "";
+  }
+  mime = mime.split(";", 1)[0].trim().toLowerCase();
+  // own keys only: the server writes this header ("constructor" must not find Object's own)
+  const own = (o: Record<string, string>) => (Object.prototype.hasOwnProperty.call(o, mime) ? o[mime] : "");
+  if (own(MANIFEST_MIME)) return own(MANIFEST_MIME);
+  if (SEGMENT_MIME.test(mime) || SEGMENT.test(path) || SEGMENT_Q.test(query)) return "";
+  const byPath = path.match(VIDEO)?.[1] ?? path.match(AUDIO)?.[1];
+  // a path says what it is only when the answer does not contradict it (a login page or a picture at /movie.mp4)
+  const generic = !mime || mime === "application/octet-stream" || mime === "binary/octet-stream";
+  const kind = byPath && (generic || mime.startsWith("video/") || mime.startsWith("audio/")) ? byPath.toLowerCase() : !byPath ? own(DIRECT_MIME) : "";
+  if (!kind) return "";
+  if (size != null) return size >= minKb * 1024 ? kind : "";
+  return minKb === 0 || (byPath && VIDEO.test(path)) ? kind : "";
+}
+/** the whole file's size: a player asks by range (206), so it is after the "/" of Content-Range, never the part's length */
+function wholeSize(status: number, h: (n: string) => string): number | null {
+  const raw = status === 206 ? /^bytes\s+\d+-\d+\/(\d+)\s*$/i.exec(h("content-range"))?.[1] : status === 200 ? h("content-length").trim() : undefined;
+  return raw && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+}
 const streams = new Map<number, { url: string; kind: string }[]>();
 // kept in storage.session (E5): a paused video lets the worker sleep, and the tab's badge still says "1"
 const saveStreams = () => session.set({ streams: Object.fromEntries(streams) }).catch(() => {});
@@ -474,51 +519,52 @@ chrome.webRequest.onBeforeRequest.addListener(
     if (d.tabId < 0) return undefined;
     if (d.type === "main_frame") {
       if (streams.delete(d.tabId)) void saveStreams(); // a new page: its streams start over
+      badge(d.tabId);
       top.set(d.tabId, d.url); // each redirect hop fires again: the last one is the page the tab shows
       return undefined;
     }
-    // the site is the TAB's page (what the user turned on in the popup), not the frame that asked: players are
-    // often iframes from another host (a news site embedding a CDN player). Fallback after a worker restart.
-    const frame = (d as { documentUrl?: string }).documentUrl ?? d.initiator ?? "";
-    const page = top.get(d.tabId) ?? frame;
+    if (d.method !== "GET" || leaving(d)) return undefined;
     let path = "";
     try {
       path = new URL(d.url).pathname;
     } catch {
       return undefined;
     }
-    if (STREAM.test(path)) offer(d.tabId, d.url, path.match(STREAM)![1], page, frame);
+    const m = path.match(MANIFEST);
+    if (m) offer(d.tabId, d.url, m[1], ...pageOf(d));
     return undefined;
   },
   { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "media", "xmlhttprequest", "other"] },
 );
+// the site is the TAB's page (what the user turned on in the popup), not the frame that asked: players are often
+// iframes from another host (a news site embedding a CDN player). The frame is the fallback after a worker restart.
+const pageOf = (d: { tabId: number; initiator?: string }): [string, string] => {
+  const frame = (d as { documentUrl?: string }).documentUrl ?? d.initiator ?? "";
+  return [top.get(d.tabId) ?? frame, frame];
+};
+// a late answer to the page the tab is leaving (Chrome tells): its media must not join the next page's list
+const leaving = (d: object) => (d as { documentLifecycle?: string }).documentLifecycle === "pending_deletion";
 function offer(tabId: number, url: string, kind: string, page: string, frame: string) {
-  if (!videoOn(page) || onYouTube(frame) || url.length > 8192) return;
+  kind = kind.toLowerCase(); // MASTER.M3U8
+  if (!videoOn(page) || onYouTube(frame) || onYouTube(url) || url.length > 8192) return;
   const list = streams.get(tabId) ?? [];
-  if (!list.some((s) => s.url === url) && list.length < 20) {
-    list.push({ url, kind: kind.toLowerCase() });
-    streams.set(tabId, list);
-    void saveStreams();
-    badge(tabId);
-  }
+  if (list.some((s) => s.url === url)) return;
+  // full: a playlist (the whole video, every quality) takes the place of the oldest single file
+  const manifest = kind === "m3u8" || kind === "mpd";
+  const old = list.length >= 20 && manifest ? list.findIndex((s) => s.kind !== "m3u8" && s.kind !== "mpd") : -1;
+  if (old >= 0) list.splice(old, 1);
+  if (list.length >= 20) return;
+  list.push({ url, kind });
+  streams.set(tabId, list);
+  void saveStreams();
+  badge(tabId);
 }
 chrome.webRequest.onHeadersReceived.addListener(
   (d) => {
-    if (d.tabId < 0) return undefined;
-    let path = "";
-    try {
-      path = new URL(d.url).pathname;
-    } catch {
-      return undefined;
-    }
-    const kind = path.match(AUDIO)?.[1];
-    if (!kind) return undefined;
+    if (d.tabId < 0 || leaving(d)) return undefined;
     const h = (n: string) => d.responseHeaders?.find((x) => x.name.toLowerCase() === n)?.value ?? "";
-    // a player asks by range (206): the whole size is after the "/" of Content-Range
-    const total = Number(h("content-range").split("/")[1] ?? "") || (d.statusCode === 200 ? Number(h("content-length")) : 0);
-    if (!(total >= (policy?.min_kb ?? 1024) * 1024)) return undefined;
-    const frame = (d as { documentUrl?: string }).documentUrl ?? d.initiator ?? "";
-    offer(d.tabId, d.url, kind, top.get(d.tabId) ?? frame, frame);
+    const kind = classify(d.url, d.statusCode, d.method, h("content-type"), wholeSize(d.statusCode, h), policy?.min_kb ?? 1024);
+    if (kind) offer(d.tabId, d.url, kind, ...pageOf(d));
     return undefined;
   },
   { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "other"] },

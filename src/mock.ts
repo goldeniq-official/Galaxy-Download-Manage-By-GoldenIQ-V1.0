@@ -206,6 +206,9 @@ if (P.get("countdown") === "1") {
   toastsOut.push({ n: 1, kind: "countdown", id: "main", name: "shutdown", dangerous: false });
 }
 if (P.get("videolink") === "1") toastsOut.push({ n: 2, kind: "video-link", id: "", name: "https://video.example.org/watch?v=abc", dangerous: false });
+// videoask=N: "Download video" pressed in the browser, the one-shot nav the N-th tick reads (the backend takes it once)
+let ticks = 0;
+const navOnce = () => (++ticks === Number(P.get("videoask") ?? 0) ? "video:https://video.example.org/watch?v=abc" : null);
 // the mockups' numbers: 9.2 MB/s while A waits; B at 47 % with 8 connections at 9.8 MB/s
 const POP_FILL = [100, 92, 71, 64, 40, 22, 9, 0];
 function popLive(j: Row) {
@@ -344,7 +347,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
         .filter((j) => j.state === "downloading")
         .map((j) => (POP ? popLive(j) : { id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]], resumable: true }));
       return {
-        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), popups: POP ? jobs.map((j) => j.id) : [], job: POP ? jobs[0]?.id ?? null : null, nav: null, dropped: dropOnce(), toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
+        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), popups: POP ? jobs.map((j) => j.id) : [], job: POP ? jobs[0]?.id ?? null : null, nav: navOnce(), dropped: dropOnce(), toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
         update: { state: P.get("update") ?? "idle", version: "0.9.1", security: P.get("update") === "ready", notes_km: null, notes_en: null, error: null },
       };
     }
