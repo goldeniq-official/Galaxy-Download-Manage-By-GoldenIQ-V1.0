@@ -203,6 +203,74 @@ pub struct Info {
     pub drm: bool,
     pub truncated: bool,
     pub formats: Vec<Format>,
+    /// subtitle tracks (`subs`), in language-code order
+    pub subs: Vec<Sub>,
+}
+
+/// One subtitle track: one per language, SRT before WebVTT (the two text formats GDM fetches). `auto` = the site's
+/// machine captions in the video's own language (YouTube's `-orig` track; its machine translations are left out).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sub {
+    /// a code of letters, digits, `-` and `_` only (it becomes part of a file name)
+    pub lang: String,
+    /// the site's name for it, without control characters; the code when it has none
+    pub name: String,
+    pub ext: String,
+    pub url: String,
+    pub auto: bool,
+}
+
+/// Subtitle languages kept from one result
+pub const MAX_SUBS: usize = 100;
+
+fn sub_tracks(v: &Value, key: &str, auto: bool) -> Vec<Sub> {
+    let Some(m) = v.get(key).and_then(Value::as_object) else { return vec![] };
+    let mut out = vec![];
+    for (code, list) in m {
+        let lang = if auto {
+            match code.strip_suffix("-orig") {
+                Some(l) => l,
+                None => continue,
+            }
+        } else {
+            code.as_str()
+        };
+        if lang.is_empty() || lang.len() > 24 || lang == "live_chat" || !lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            continue;
+        }
+        let Some(list) = list.as_array() else { continue };
+        let pick = |ext: &str| {
+            list.iter().find(|t| {
+                s(t, "ext").as_deref() == Some(ext)
+                    && s(t, "protocol").is_none_or(|p| p == "http" || p == "https")
+                    && s(t, "url").is_some_and(|u| http_url(&u).is_some())
+            })
+        };
+        let Some((t, ext)) = pick("srt").map(|t| (t, "srt")).or_else(|| pick("vtt").map(|t| (t, "vtt"))) else { continue };
+        let name: String = s(t, "name").unwrap_or_default().chars().filter(|c| !c.is_control()).take(60).collect();
+        let name = name.trim();
+        out.push(Sub {
+            lang: lang.to_string(),
+            name: if name.is_empty() { lang.to_string() } else { name.to_string() },
+            ext: ext.into(),
+            url: s(t, "url").unwrap_or_default(),
+            auto,
+        });
+    }
+    out
+}
+
+/// the site's own subtitles, then its machine captions for a language that has none, at most `MAX_SUBS`
+fn subs(v: &Value) -> Vec<Sub> {
+    let mut out = sub_tracks(v, "subtitles", false);
+    for a in sub_tracks(v, "automatic_captions", true) {
+        if !out.iter().any(|m| m.lang == a.lang) {
+            out.push(a);
+        }
+    }
+    out.sort_by(|a, b| a.lang.cmp(&b.lang));
+    out.truncate(MAX_SUBS);
+    out
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -263,6 +331,7 @@ pub fn parse_info(json: &str) -> Result<Info, String> {
         title: s(v, "title").unwrap_or_default(),
         duration: v.get("duration").and_then(Value::as_f64),
         is_live: v.get("is_live") == Some(&Value::Bool(true)),
+        subs: subs(v),
         ..Info::default()
     };
     let mut left = [MAX_FORMATS; 2];
@@ -394,6 +463,41 @@ pub fn choices(info: &Info) -> Vec<Choice> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IDM parity (subtitles): one track per language, SRT before VTT, the site's own before machine captions,
+    /// only YouTube's original-language machine track; hostile codes, URLs and kinds are left out
+    #[test]
+    fn subtitles_one_per_language_and_hostile_ones_left_out() {
+        let j = r#"{"title":"t","url":"https://v.example/a.mp4","subtitles":{
+            "en":[{"ext":"vtt","url":"https://s.example/en.vtt","name":"English"},{"ext":"srt","url":"https://s.example/en.srt","name":"English"}],
+            "km":[{"ext":"vtt","url":"https://s.example/km.vtt","name":"ខ្មែរ\u0007"}],
+            "live_chat":[{"ext":"json","url":"https://s.example/chat"}],
+            "fr":[{"ext":"ttml","url":"https://s.example/fr.ttml"}],
+            "de":[{"ext":"vtt","url":"file:///C:/x.vtt"}],
+            "../x":[{"ext":"srt","url":"https://s.example/x.srt"}],
+            "es":[{"ext":"vtt","url":"https://s.example/es.m3u8","protocol":"m3u8_native"}],
+            "it":"x"},
+          "automatic_captions":{
+            "en-orig":[{"ext":"vtt","url":"https://s.example/auto-en.vtt"}],
+            "ja-orig":[{"ext":"vtt","url":"https://s.example/auto-ja.vtt","name":"Japanese (Original)"}],
+            "fr":[{"ext":"vtt","url":"https://s.example/auto-fr.vtt"}]}}"#;
+        let subs = parse_info(j).unwrap().subs;
+        let got: Vec<_> = subs.iter().map(|s| (s.lang.as_str(), s.ext.as_str(), s.url.as_str(), s.auto)).collect();
+        assert_eq!(
+            got,
+            [
+                ("en", "srt", "https://s.example/en.srt", false),
+                ("ja", "vtt", "https://s.example/auto-ja.vtt", true),
+                ("km", "vtt", "https://s.example/km.vtt", false),
+            ]
+        );
+        assert_eq!(subs[2].name, "ខ្មែរ", "control characters dropped");
+        assert_eq!(subs[1].name, "Japanese (Original)");
+        assert!(parse_info(r#"{"url":"https://v.example/a.mp4","subtitles":[1]}"#).unwrap().subs.is_empty());
+        let many: String = (0..150).map(|i| format!(r#""l{i:03}":[{{"ext":"srt","url":"https://s.example/{i}"}}]"#)).collect::<Vec<_>>().join(",");
+        let n = parse_info(&format!(r#"{{"url":"https://v.example/a.mp4","subtitles":{{{many}}}}}"#)).unwrap().subs.len();
+        assert_eq!(n, MAX_SUBS);
+    }
 
     /// a page with several <video> tags: yt-dlp's generic extractor answers a playlist (entries, no top-level
     /// formats) even with --no-playlist; that was "no-formats" (w3schools html5_video, 2026-12-15). The page's

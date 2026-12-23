@@ -106,6 +106,18 @@ void (async () => {
     wl.append(li);
   }
   wl.hidden = !wl.childElementCount;
+  // IDM's "get from browser": this browser's own proxy (a VPN extension's too) becomes GDM's after [Use it] in GDM
+  const px = $("proxy") as HTMLButtonElement;
+  const pm = $("proxyMsg");
+  px.hidden = !chrome.proxy?.settings || untrusted;
+  px.textContent = msg("proxyUse");
+  px.onclick = async () => {
+    px.disabled = true;
+    const a = await chrome.runtime.sendMessage({ t: "proxy" }).catch(() => null);
+    pm.textContent = msg(a?.ok ? "proxySent" : "proxy_" + (a?.why ?? "offline"));
+    pm.hidden = false;
+    px.disabled = false;
+  };
   const ul = $("recent");
   for (const it of (r?.status?.recent as { name: string; state: string }[] | undefined) ?? []) {
     const li = document.createElement("li");

@@ -206,6 +206,8 @@ if (P.get("countdown") === "1") {
   toastsOut.push({ n: 1, kind: "countdown", id: "main", name: "shutdown", dangerous: false });
 }
 if (P.get("videolink") === "1") toastsOut.push({ n: 2, kind: "video-link", id: "", name: "https://video.example.org/watch?v=abc", dangerous: false });
+// bproxy=1: the popup sent the browser's proxy (pipe Msg::Proxy): a toast shows it, [Use it] applies that one only
+if (P.get("bproxy") === "1") toastsOut.push({ n: 3, kind: "browser-proxy", id: "bp1", name: "HTTP 127.0.0.1:8080", dangerous: false });
 // videoask=N: "Download video" pressed in the browser, the one-shot nav the N-th tick reads (the backend takes it once)
 let ticks = 0;
 const navOnce = () => (++ticks === Number(P.get("videoask") ?? 0) ? "video:https://video.example.org/watch?v=abc" : null);
@@ -295,6 +297,10 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return { ...settings, hooks: { ...hooks } };
     case "drop_links":
       return (args.urls as string[]).length;
+    case "browser_proxy_use":
+      if (args.id !== "bp1") return fail("expired");
+      settings = { ...settings, proxy: { ...settings.proxy, mode: "manual", http: "127.0.0.1:8080", socks: "", bypass: ["<local>"] } };
+      return settings;
     case "settings_set":
       settings = { ...settings, ...(args.patch as Partial<Settings>) };
       if ((args.patch as Partial<Settings>).categories) {
@@ -546,6 +552,11 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
           { label: "720p", height: 720, container: "mp4", est_size: 198 * MB },
           { label: "480p", height: 480, container: "webm", est_size: 96 * MB },
           { label: "Audio", height: null, container: "m4a", est_size: null },
+        ],
+        subs: P.get("nosubs") ? [] : [
+          { name: "English", lang: "en", auto: false },
+          { name: "ខ្មែរ", lang: "km", auto: false },
+          { name: "Japanese (Original)", lang: "ja", auto: true },
         ],
       };
     }

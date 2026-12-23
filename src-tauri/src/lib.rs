@@ -359,6 +359,23 @@ async fn settings_set(app: A<'_>, patch: Value) -> R<Settings> {
     r
 }
 
+/// [Use it] on the "browser's proxy" toast: GDM's proxy becomes what that toast showed (the same id, else
+/// "expired"). The proxy login (auth, user, auth_host) stays as it is: it still goes to its own proxy only.
+#[tauri::command]
+async fn browser_proxy_use(app: A<'_>, id: String) -> R<Settings> {
+    let Some((_, mode, http, socks, bypass)) = lock(&pipe::BROWSER_PROXY).take_if(|p| p.0 == id) else {
+        return Err("expired".into());
+    };
+    let mut proxy = serde_json::to_value(&lock(&app.settings).proxy).map_err(|e| e.to_string())?;
+    proxy["mode"] = mode.into();
+    if proxy["mode"] == "manual" {
+        proxy["http"] = http.into();
+        proxy["socks"] = socks.into();
+        proxy["bypass"] = bypass.into();
+    }
+    settings_set(app, serde_json::json!({ "proxy": proxy })).await
+}
+
 /// held from reading the settings to storing the new ones (settings_set, a restored backup)
 static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 
@@ -752,8 +769,8 @@ async fn media_probe(app: A<'_>, url: String, auto: Option<bool>) -> R<media::Pr
 }
 
 #[tauri::command]
-fn media_start(app: A, token: String, choice: usize) -> R<()> {
-    app.inner().media_start(&token, choice)
+fn media_start(app: A, token: String, choice: usize, sub: Option<usize>) -> R<()> {
+    app.inner().media_start(&token, choice, sub)
 }
 
 #[derive(Serialize)]
@@ -1679,6 +1696,7 @@ GDM cannot open its data and will close.
             tick,
             settings_get,
             settings_set,
+            browser_proxy_use,
             pick_download_dir,
             folder_check,
             add_url,

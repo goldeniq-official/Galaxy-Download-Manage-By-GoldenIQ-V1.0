@@ -69,6 +69,19 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
 }
 const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filename: "a.zip", referrer: "", mime: "application/zip", fileSize: 0, totalBytes: 0, state: "in_progress", incognito: false, ...o });
 
+// ---- the browser's proxy for GDM (IDM's "get from browser") ----
+{
+  const p = world().ctx.proxyMsg;
+  const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  check(eq(p({ mode: "fixed_servers", rules: { singleProxy: { scheme: "http", host: "127.0.0.1", port: 8080 }, bypassList: ["<local>", ".corp.example", "10.0.0.0/8", "http://x"] } }), { mode: "manual", http: "127.0.0.1:8080", socks: "", bypass: ["<local>", "*.corp.example"] }), "fixed HTTP proxy: host:port, bypass in GDM's form (CIDR and scheme rules left out)");
+  check(eq(p({ mode: "fixed_servers", rules: { proxyForHttp: { scheme: "http", host: "a", port: 1 }, proxyForHttps: { scheme: "socks5", host: "::1" } } }), { mode: "manual", http: "", socks: "[::1]:1080", bypass: [] }), "per-scheme rules: the HTTPS one wins; SOCKS5 default port, IPv6 in brackets");
+  check(p({ mode: "system" }).mode === "system", "the browser follows Windows: GDM's System");
+  check(p({ mode: "direct" }) === "direct" && p(undefined) === "direct", "no proxy: said so");
+  check(p({ mode: "pac_script", pacScript: { url: "http://x/p.pac" } }) === "pac" && p({ mode: "auto_detect" }) === "pac", "a script decides: GDM is not given a guess");
+  check(p({ mode: "fixed_servers", rules: { singleProxy: { scheme: "https", host: "p" } } }) === "unsupported", "HTTPS-to-proxy: GDM has no such route");
+  check(p({ mode: "fixed_servers", rules: { singleProxy: { scheme: "http", host: "a b/c" } } }) === "unsupported", "a host with odd characters is refused");
+}
+
 // ---- decide(): "" = catch, else the reason ----
 {
   const w = world();
@@ -78,6 +91,16 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   check((await d({ url: "https://h.test/p", finalUrl: "https://h.test/p", filename: "p.zip" })) === "post", "a POST that serves the file: left to the browser");
   w.net("https://cdn.test/f.zip", "GET");
   check((await d({ url: "https://h.test/p", finalUrl: "https://cdn.test/f.zip" })) === "", "POST form redirected to a GET file: the final URL decides, caught");
+  // council 2026-12-23: a slow form answer outlives the worker; the restarted worker still knows it was a POST
+  w.net("https://h.test/report", "POST");
+  await tick();
+  const w2 = world({ session: w.session });
+  const d2 = (o) => w2.ctx.decide(dl(o));
+  check((await d2({ url: "https://h.test/report", finalUrl: "https://h.test/report", filename: "r.zip" })) === "post", "POST seen before a worker restart: still left to the browser");
+  check((await d2({ url: "https://h.test/f/b.zip", filename: "b.zip" })) === "", "nothing seen at all: still a GET link, caught");
+  w2.net("https://h.test/report", "GET");
+  check((await d2({ url: "https://h.test/report", finalUrl: "https://h.test/report", filename: "r.zip" })) === "", "a GET seen now for that address wins over the old POST");
+  check(Object.keys(w.session.posts ?? {}).sort().join() === "https://h.test/p,https://h.test/report" && Object.values(w.session.posts).every((v) => typeof v === "number"), "only addresses and times are kept: " + JSON.stringify(w.session.posts));
   check((await d({ filename: "blob", mime: "application/octet-stream" })) === "", "no extension + octet-stream, size unknown: caught");
   check((await d({ filename: "blob", mime: "application/octet-stream", totalBytes: 50 * 1024 })) === "small", "no extension + octet-stream below the minimum: not caught");
   check((await d({ filename: "page", mime: "text/html" })) === "type", "no extension + text/html: not caught");

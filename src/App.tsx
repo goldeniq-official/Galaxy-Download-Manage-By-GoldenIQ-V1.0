@@ -273,6 +273,15 @@ const OPTIONAL: Col[] = ["size", "eta", "added", "queue", "desc"];
 const ROWS_DRAG = "application/x-gdm-rows";
 const DEFAULT_ON = ["size", "eta", "added"];
 const GRID_NARROW = "minmax(0,1fr) 150px";
+/** IDM: the toolbar's buttons are the user's choice (right-click the toolbar); Add link and Tasks always stay */
+const TB_ALL = ["resume", "pause", "delete", "queue", "grab", "video", "batch", "scheduler", "removeDone"] as const;
+type Tb = (typeof TB_ALL)[number];
+const TB_DEFAULT: Tb[] = ["resume", "pause", "delete", "queue", "grab"];
+/** the buttons the user shows ("tb:resume,pause"); none saved = the default five */
+const shownTb = (columns: string[]): Tb[] => {
+  const e = columns.find((c) => c.startsWith("tb:"));
+  return e ? TB_ALL.filter((b) => e.slice(3).split(",").includes(b)) : TB_DEFAULT;
+};
 /** the optional columns the user shows ("cols:size,desc"); none saved = the default three */
 const shownCols = (columns: string[]) => {
   const e = columns.find((c) => c.startsWith("cols:"));
@@ -540,9 +549,28 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
             { label: t("act.removeDone"), onClick: removeDone },
           ],
         },
+        { items: [{ label: t("tb.choose") + "…", onClick: () => tbMenu(at(el).x, at(el).y) }] },
       ],
     });
   };
+  const tb = shownTb(settings!.columns);
+  const tbMenu = (x: number, y: number) =>
+    setMenu({
+      x,
+      y,
+      label: t("tb.choose"),
+      groups: [
+        {
+          label: t("tb.choose"),
+          items: TB_ALL.map((b) => ({
+            label: t(`tb.b.${b}`),
+            checked: tb.includes(b),
+            onClick: () => void useStore.getState().saveSettings({ columns: [...keep("tb:"), `tb:${TB_ALL.filter((o) => (o === b ? !tb.includes(o) : tb.includes(o))).join(",")}`] }),
+          })),
+        },
+        { items: [{ label: t("tb.reset"), onClick: () => void useStore.getState().saveSettings({ columns: keep("tb:") }) }] },
+      ],
+    });
   const searchRef = useRef<HTMLInputElement>(null);
 
   const click = (e: RME, r: Row, i: number) => {
@@ -635,17 +663,28 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   return (
     <main className="main" onDragOver={(e) => e.preventDefault()} onDrop={(e) => void onDrop(e)}>
       <div className="col">
-        <div className="top">
+        <div
+          className="top"
+          onContextMenu={(e) => {
+            if ((e.target as Element).closest("input")) return; // the search box keeps its own menu
+            e.preventDefault();
+            tbMenu(e.clientX, e.clientY);
+          }}
+        >
           <button type="button" className="fx btn btn-p fx-strong" onClick={() => useStore.getState().setAdding(true)}>
             <Icon n="plus" />
             {t("tb.add")}
           </button>
-          <ToolBtn ic="play" label={t("tb.resume")} words={words} onClick={() => resume(selection())} />
-          <ToolBtn ic="pause" label={t("tb.pause")} words={words} onClick={() => pause(selection())} />
-          <ToolBtn ic="trash" label={t("tb.delete")} words={words} disabled={!nSel} onClick={() => del(selection(), false)} />
-          <span className="tsep" aria-hidden="true" />
-          <ToolBtn ic="queue" label={qRun ? t("q.stop") : t("q.start")} words={words} onClick={() => void (qRun ? api.queueStop(qid) : api.queueStart(qid)).then(after)} />
-          <ToolBtn ic="globe" label={t("tb.grab")} words={words} onClick={() => useStore.getState().setDlg({ k: "grab" })} />
+          {tb.includes("resume") && <ToolBtn ic="play" label={t("tb.resume")} words={words} onClick={() => resume(selection())} />}
+          {tb.includes("pause") && <ToolBtn ic="pause" label={t("tb.pause")} words={words} onClick={() => pause(selection())} />}
+          {tb.includes("delete") && <ToolBtn ic="trash" label={t("tb.delete")} words={words} disabled={!nSel} onClick={() => del(selection(), false)} />}
+          {tb.includes("removeDone") && <ToolBtn ic="check-circle" label={t("tb.b.removeDone")} words={words} onClick={removeDone} />}
+          {tb.some((b) => b !== "resume" && b !== "pause" && b !== "delete" && b !== "removeDone") && <span className="tsep" aria-hidden="true" />}
+          {tb.includes("queue") && <ToolBtn ic="queue" label={qRun ? t("q.stop") : t("q.start")} words={words} onClick={() => void (qRun ? api.queueStop(qid) : api.queueStart(qid)).then(after)} />}
+          {tb.includes("scheduler") && <ToolBtn ic="clock" label={t("tasks.scheduler")} words={words} onClick={() => useStore.getState().openSettings("queues")} />}
+          {tb.includes("grab") && <ToolBtn ic="globe" label={t("tb.grab")} words={words} onClick={() => useStore.getState().setDlg({ k: "grab" })} />}
+          {tb.includes("video") && <ToolBtn ic="file-video" label={t("tasks.video")} words={words} onClick={() => useStore.getState().setDlg({ k: "video" })} />}
+          {tb.includes("batch") && <ToolBtn ic="list-bullets" label={t("tb.b.batch")} words={words} onClick={() => useStore.getState().setDlg({ k: "batch" })} />}
           <ToolBtn ic="dots-three" label={t("tasks.menu")} words={false} menu onClick={(e) => tasks(e.currentTarget)} />
           <label className="search">
             <Icon n="magnifying-glass" />
@@ -1204,7 +1243,7 @@ function WhyDialog({ k, onClose }: { k: string; onClose: () => void }) {
 
 /** Mazer toast tones: the card is washed from the left in the kind's colour, the badge is filled with it */
 const toneOf = (k: string) =>
-  k === "blocked" || k === "failed" || k === "error" || k === "missing" ? "err" : k === "unprotected" || k === "queue-needs-you" ? "warn" : k === "info" || k === "busy" || k === "refresh" || k === "video-link" ? "info" : "ok";
+  k === "blocked" || k === "failed" || k === "error" || k === "missing" ? "err" : k === "unprotected" || k === "queue-needs-you" ? "warn" : k === "info" || k === "busy" || k === "refresh" || k === "video-link" || k === "browser-proxy" ? "info" : "ok";
 
 function Toasts() {
   const { t } = useTranslation();
@@ -1225,7 +1264,7 @@ function Toasts() {
       {toasts.map((x) => (
         <div key={x.n} className={"toast " + x.kind} data-tone={toneOf(x.kind)}>
           <span className="badge">
-            <Icon n={toneOf(x.kind) === "err" ? "warning-circle" : x.kind === "info" || x.kind === "busy" ? "info" : x.kind === "video-link" ? "file-video" : toneOf(x.kind) === "warn" ? "warning" : "check-circle"} />
+            <Icon n={toneOf(x.kind) === "err" ? "warning-circle" : x.kind === "info" || x.kind === "busy" ? "info" : x.kind === "video-link" ? "file-video" : x.kind === "browser-proxy" ? "plugs-connected" : toneOf(x.kind) === "warn" ? "warning" : "check-circle"} />
           </span>
           <div className="tt">
             <b>
@@ -1245,6 +1284,27 @@ function Toasts() {
             <>
               <button type="button" className="fx act" onClick={() => (useStore.getState().setDlg({ k: "video", url: x.name, auto: x.id === "auto" }), useStore.getState().dismiss(x.n))}>
                 {t("toast.chooseQuality")}
+              </button>
+              <button type="button" className="fx act" onClick={() => useStore.getState().dismiss(x.n)}>
+                {t("toast.dismiss")}
+              </button>
+            </>
+          )}
+          {x.kind === "browser-proxy" && (
+            <>
+              <button
+                type="button"
+                className="fx act"
+                onClick={() => {
+                  const s = useStore.getState();
+                  s.dismiss(x.n);
+                  void api.browserProxyUse(x.id).then(
+                    (settings) => (useStore.setState({ settings }), useStore.getState().notify("proxy-set", x.name)),
+                    (e) => useStore.getState().say(e),
+                  );
+                }}
+              >
+                {t("toast.useIt")}
               </button>
               <button type="button" className="fx act" onClick={() => useStore.getState().dismiss(x.n)}>
                 {t("toast.dismiss")}

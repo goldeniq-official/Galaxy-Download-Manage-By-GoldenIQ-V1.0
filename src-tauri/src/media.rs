@@ -30,6 +30,15 @@ pub struct Probe {
     pub token: String,
     pub title: String,
     pub choices: Vec<ChoiceView>,
+    /// subtitle tracks (IDM parity): one may be put into a video choice's file
+    pub subs: Vec<SubView>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct SubView {
+    pub name: String,
+    pub lang: String,
+    pub auto: bool,
 }
 
 /// page -> the cookie the extension sent with the video button click there (memory only, last 20, 30 min)
@@ -72,6 +81,67 @@ pub struct Manifest {
     pub video: bool,
     pub audio: bool,
     pub parts: Vec<Part>,
+    /// the subtitle track put into the file (a video in mp4/mkv/webm only); fetched as `sub.<ext>` first
+    #[serde(default)]
+    pub sub: Option<SubPart>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SubPart {
+    /// found again by (lang, auto) in a fresh probe when its address expires
+    pub lang: String,
+    pub auto: bool,
+    pub name: String,
+    /// srt | vtt
+    pub ext: String,
+    pub url: String,
+}
+
+impl SubPart {
+    fn file(&self) -> String {
+        format!("sub.{}", self.ext)
+    }
+}
+
+/// a subtitle file larger than this is refused (a feature film's SRT is ~100 KB)
+const MAX_SUB: usize = 8 << 20;
+/// containers a subtitle track can go into, and the subtitle codec each gets
+fn sub_codec(container: &str) -> Option<&'static str> {
+    match container {
+        "mp4" => Some("mov_text"),
+        "mkv" => Some("srt"),
+        "webm" => Some("webvtt"),
+        _ => None,
+    }
+}
+
+/// ISO 639-2 for the track's language tag (players show it); unknown codes get none, never the raw code
+fn iso639_2(lang: &str) -> Option<&'static str> {
+    let base = lang.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+    let t = [
+        ("km", "khm"),
+        ("en", "eng"),
+        ("th", "tha"),
+        ("vi", "vie"),
+        ("lo", "lao"),
+        ("my", "mya"),
+        ("zh", "zho"),
+        ("ja", "jpn"),
+        ("ko", "kor"),
+        ("fr", "fra"),
+        ("de", "deu"),
+        ("es", "spa"),
+        ("pt", "por"),
+        ("ru", "rus"),
+        ("ar", "ara"),
+        ("hi", "hin"),
+        ("id", "ind"),
+        ("ms", "msa"),
+        ("it", "ita"),
+        ("tl", "tgl"),
+        ("fil", "fil"),
+    ];
+    t.iter().find(|(a, _)| *a == base).map(|(_, b)| *b)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -146,11 +216,62 @@ impl Src {
     }
 }
 
+/// ffmpeg's argv for joining the parts (and the subtitle) into `out`. Every input is opened with its demuxer pinned
+/// from the name GDM gave it (an HLS part: from its first bytes) and with the protocol and demuxer lists set again
+/// for that input (ffmpeg resets per-file options at each -i), so hls/concat/image2/... (which can open other local
+/// files) are never reached (security review G7). Streams by role: video from the first part, sound from the second
+/// (or the first's own), the subtitle last; audio and video are copied, the subtitle gets the container's codec.
+fn mux_args(inputs: &[(String, &str)], sub: Option<(&str, &SubPart)>, container: &str, out: &str) -> Result<Vec<String>, String> {
+    let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-loglevel", "error"].map(String::from).to_vec();
+    let open = |a: &mut Vec<String>, demux: &str, path: &str| {
+        a.extend(
+            ["-protocol_whitelist", "file,pipe", "-format_whitelist", "mpegts,mov,mp4,m4a,matroska,webm,aac,mp3,srt,webvtt", "-f", demux, "-i", path]
+                .map(String::from),
+        );
+    };
+    for (path, demux) in inputs {
+        open(&mut a, demux, path);
+    }
+    let Some((path, s)) = sub else {
+        if inputs.len() == 2 {
+            a.extend(["-map", "0:v:0", "-map", "1:a:0"].map(String::from));
+        }
+        a.extend(["-c", "copy", "-y", out].map(String::from));
+        return Ok(a);
+    };
+    let codec = sub_codec(container).ok_or("media-manifest")?;
+    open(&mut a, if s.ext == "srt" { "srt" } else { "webvtt" }, path);
+    match inputs.len() {
+        2 => a.extend(["-map", "0:v:0", "-map", "1:a:0"].map(String::from)),
+        // one part: its picture, and its own sound when it has one (a progressive format)
+        _ => a.extend(["-map", "0:v:0", "-map", "0:a:0?"].map(String::from)),
+    }
+    a.extend(["-map".to_string(), format!("{}:s:0", inputs.len()), "-c".into(), "copy".into(), "-c:s".into(), codec.into()]);
+    a.extend(["-metadata:s:s:0".to_string(), format!("title={}", s.name)]);
+    if let Some(l) = iso639_2(&s.lang) {
+        a.extend(["-metadata:s:s:0".to_string(), format!("language={l}")]);
+    }
+    a.extend(["-disposition:s:0", "default", "-y", out].map(String::from));
+    Ok(a)
+}
+
 /// only the names `media_add` writes: video|audio + "." + a media ext (or ts/bin), one container ext
 pub fn check_manifest(m: &Manifest) -> Result<(), String> {
     let ext_ok = |e: &str| gdm_media::MEDIA_EXTS.contains(&e) || e == "ts" || e == "bin";
     let file_ok = |f: &str| f.split_once('.').is_some_and(|(t, e)| (t == "video" || t == "audio") && ext_ok(e));
-    let ok = gdm_media::MEDIA_EXTS.contains(&m.container.as_str())
+    let sub_ok = m.sub.as_ref().is_none_or(|s| {
+        m.video
+            && sub_codec(&m.container).is_some()
+            && (s.ext == "srt" || s.ext == "vtt")
+            && !s.lang.is_empty()
+            && s.lang.len() <= 24
+            && s.lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && s.name.chars().count() <= 60
+            && !s.name.chars().any(char::is_control)
+            && url::Url::parse(&s.url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+    });
+    let ok = sub_ok
+        && gdm_media::MEDIA_EXTS.contains(&m.container.as_str())
         && (1..=2).contains(&m.parts.len())
         && m.parts.iter().all(|p| file_ok(&p.file))
         && (m.parts.len() == 1 || m.parts[0].file != m.parts[1].file);
@@ -461,22 +582,33 @@ impl App {
                 .iter()
                 .map(|c| ChoiceView { label: c.label.clone(), height: c.height, container: c.container.clone(), est_size: c.est_size })
                 .collect(),
+            subs: info.subs.iter().map(|s| SubView { name: s.name.clone(), lang: s.lang.clone(), auto: s.auto }).collect(),
         };
         lock(&self.media).insert(token, Pending { page: page.to_string(), info, choices, lan_ok });
         Ok(p)
     }
 
     /// the user picked a quality: a new row in the list, started like any download
-    pub fn media_start(self: &Arc<Self>, token: &str, choice: usize) -> Result<(), String> {
+    /// `sub`: an index into the probe's subtitle tracks, put into the file
+    pub fn media_start(self: &Arc<Self>, token: &str, choice: usize, sub: Option<usize>) -> Result<(), String> {
         let p = lock(&self.media).remove(token).ok_or("no-probe")?;
         let c = p.choices.get(choice).cloned().ok_or("bad-choice")?;
-        let id = self.media_add(&p, &c)?;
+        let id = self.media_add(&p, &c, sub)?;
         self.start(&id, gdm_core::Unverified::Ask);
         Ok(())
     }
 
     /// the row (the final name, in the video category folder, reserved like any download) and its parts folder
-    pub fn media_add(&self, p: &Pending, c: &gdm_media::Choice) -> Result<String, String> {
+    pub fn media_add(&self, p: &Pending, c: &gdm_media::Choice, sub: Option<usize>) -> Result<String, String> {
+        let sub = match sub {
+            None => None,
+            // only into a video file of a container that takes text subtitles
+            Some(i) if c.video_id.is_some() && sub_codec(&c.container).is_some() => {
+                let s = p.info.subs.get(i).ok_or("bad-sub")?;
+                Some(SubPart { lang: s.lang.clone(), auto: s.auto, name: s.name.clone(), ext: s.ext.clone(), url: s.url.clone() })
+            }
+            Some(_) => return Err("bad-sub".into()),
+        };
         let fmt = |id: &Option<String>| id.as_ref().and_then(|i| p.info.formats.iter().find(|f| &f.id == i).cloned());
         let mut parts = vec![];
         for (tag, f) in [("video", fmt(&c.video_id)), ("audio", fmt(&c.audio_id))] {
@@ -507,7 +639,8 @@ impl App {
             .engine
             .add(gdm_core::NewJob { url: p.page.clone(), dir: cat, name: Some(name), typed: p.lan_ok, ..Default::default() })
             .map_err(|e| e.code())?;
-        let m = Manifest { container: c.container.clone(), video: c.video_id.is_some(), audio: c.audio_id.is_some() || c.video_id.is_none(), parts };
+        let m =
+            Manifest { container: c.container.clone(), video: c.video_id.is_some(), audio: c.audio_id.is_some() || c.video_id.is_none(), parts, sub };
         let made = self.engine.job(&id).map_err(|e| e.code()).and_then(|j| {
             let d = parts_dir(&j.dir, &id);
             std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
@@ -522,8 +655,8 @@ impl App {
     }
 
     /// add + run to the end in the caller's task (tests)
-    pub async fn media_job(self: &Arc<Self>, p: &Pending, c: &gdm_media::Choice) -> Result<String, String> {
-        let id = self.media_add(p, c)?;
+    pub async fn media_job(self: &Arc<Self>, p: &Pending, c: &gdm_media::Choice, sub: Option<usize>) -> Result<String, String> {
+        let id = self.media_add(p, c, sub)?;
         let parts = parts_of(&self.engine, &id).ok_or("no-parts")?;
         self.media_run(&id, &parts, None, Arc::default()).await.map(|o| o.name).map_err(|e| e.to_string())
     }
@@ -594,14 +727,14 @@ impl App {
                 r => break r?,
             }
         };
-        let out = if files.len() == 1 && !files[0].extension().is_some_and(|e| e == "ts") {
+        let out = if files.len() == 1 && m.sub.is_none() && !files[0].extension().is_some_and(|e| e == "ts") {
             files.remove(0)
         } else {
             let out = parts.join(format!("out.{}", m.container));
-            self.mux(&files, &out, parts).await?;
+            self.mux(&files, m.sub.as_ref(), &m.container, &out, parts).await?;
             out
         };
-        self.check_streams(&out, parts, m.video, m.audio).await?;
+        self.check_streams(&out, parts, m.video, m.audio, m.sub.is_some()).await?;
         let o = self.publish(id, &out, &page)?;
         let _ = std::fs::remove_dir_all(parts);
         Ok(o)
@@ -612,6 +745,11 @@ impl App {
     /// "media-expired" (the user opens the page again).
     async fn media_refresh(&self, page: &str, lan_ok: bool, net: &Net, m: &mut Manifest, dir: &Path) -> Result<(), String> {
         let info = Box::pin(self.probe_info(page, lan_ok)).await?;
+        if let Some(s) = m.sub.as_mut().filter(|s| !dir.join(s.file()).exists()) {
+            let f = info.subs.iter().find(|f| f.lang == s.lang && f.auto == s.auto).ok_or("media-expired")?;
+            s.ext = f.ext.clone();
+            s.url = f.url.clone();
+        }
         for p in &mut m.parts {
             let f = info.formats.iter().find(|f| f.id == p.format).ok_or("media-expired")?;
             p.headers = send_headers(&f.http_headers);
@@ -645,6 +783,10 @@ impl App {
         live: &gdm_core::seg::Live,
     ) -> Result<Vec<PathBuf>, String> {
         use std::sync::atomic::Ordering::Relaxed;
+        // the subtitle first: small, and its failure then costs no video download
+        if let Some(s) = &m.sub {
+            Self::fetch_sub(net, dir, s).await?;
+        }
         for i in 0..m.parts.len() {
             let net = &net.with(&m.parts[i].headers);
             m.parts[i].src = match &m.parts[i].src {
@@ -934,6 +1076,33 @@ impl App {
     }
 
     /// the stream's size from a one-byte range; 0 = no ranges (fetched whole)
+    /// the whole subtitle file (one GET, at most `MAX_SUB`): UTF-8 text with at least one cue ("-->"), else
+    /// "subtitle-bad" (an error page, a binary); written once complete, so a later run skips it
+    async fn fetch_sub(net: &Net, dir: &Path, s: &SubPart) -> Result<(), String> {
+        let path = dir.join(s.file());
+        if path.exists() {
+            return Ok(());
+        }
+        let mut r = net.get(&s.url)?.send().await.map_err(|e| format!("net: {e}"))?;
+        if let Some(e) = status_err(r.status()) {
+            return Err(e);
+        }
+        if !r.status().is_success() {
+            return Err("subtitle-http".into());
+        }
+        let mut b = vec![];
+        while let Some(ch) = r.chunk().await.map_err(|e| format!("net: {e}"))? {
+            b.extend_from_slice(&ch);
+            if b.len() > MAX_SUB {
+                return Err("subtitle-too-large".into());
+            }
+        }
+        if !std::str::from_utf8(&b).is_ok_and(|t| t.contains("-->")) {
+            return Err("subtitle-bad".into());
+        }
+        write_atomic(&path, &b)
+    }
+
     async fn range_total(net: &Net, url: &str) -> Result<u64, String> {
         let r = net.get(url)?.header("Range", "bytes=0-0").send().await.map_err(|e| format!("net: {e}"))?;
         if let Some(e) = status_err(r.status()) {
@@ -1006,11 +1175,8 @@ impl App {
         Err("playlist-depth".into())
     }
 
-    async fn mux(&self, inputs: &[PathBuf], out: &Path, cwd: &Path) -> Result<(), String> {
-        let mut args: Vec<String> = ["-hide_banner", "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file,pipe"].map(String::from).to_vec();
-        // each input's demuxer is pinned from the name GDM gave it (an HLS part: from its first bytes) and only these demuxers may run, so
-        // hls/concat/image2/... (which can open other local files) are never reached (security review G7)
-        args.extend(["-format_whitelist", "mpegts,mov,mp4,m4a,matroska,webm,aac,mp3"].map(String::from));
+    async fn mux(&self, inputs: &[PathBuf], sub: Option<&SubPart>, container: &str, out: &Path, cwd: &Path) -> Result<(), String> {
+        let mut pinned = vec![];
         for i in inputs {
             let demux = match i.extension().and_then(|e| e.to_str()).unwrap_or("") {
                 "ts" => hls_demuxer(i).map_err(|e| e.to_string())?,
@@ -1018,33 +1184,33 @@ impl App {
                 "mkv" | "webm" => "matroska",
                 e => return Err(format!("unsupported-input {e}")),
             };
-            args.extend(["-f".to_string(), demux.to_string(), "-i".to_string(), i.display().to_string()]);
+            pinned.push((i.display().to_string(), demux));
         }
-        if inputs.len() == 2 {
-            args.extend(["-map", "0:v:0", "-map", "1:a:0"].map(String::from));
-        }
-        args.extend(["-c", "copy", "-y"].map(String::from));
-        args.push(out.display().to_string());
+        let sub = sub.map(|s| (cwd.join(s.file()).display().to_string(), s));
+        let args = mux_args(&pinned, sub.as_ref().map(|(p, s)| (p.as_str(), *s)), container, &out.display().to_string())?;
         run_component(&self.data, &crate::components::exe("ffmpeg"), &args, cwd, 1 << 20, Duration::from_secs(3600)).await.map(|_| ())
     }
 
     /// M-06: the result really has the streams it should (no silent video without sound)
-    async fn check_streams(&self, f: &Path, cwd: &Path, video: bool, audio: bool) -> Result<(), String> {
+    async fn check_streams(&self, f: &Path, cwd: &Path, video: bool, audio: bool, sub: bool) -> Result<(), String> {
         if !crate::components::has(&self.data, &crate::components::exe("ffprobe")) {
             return Err("need-component".into());
         }
-        let args: Vec<String> = ["-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries", "stream=codec_type", "-of", "csv=p=0"]
-            .map(String::from)
-            .into_iter()
-            .chain([f.display().to_string()])
-            .collect();
+        // the file may be the one part as the site sent it: no playlist or concat demuxer may read it (council 2026-12-23)
+        let only = "mov,mp4,m4a,matroska,webm,mpegts,aac,mp3,ogg,flv";
+        let args: Vec<String> =
+            ["-v", "error", "-protocol_whitelist", "file,pipe", "-format_whitelist", only, "-show_entries", "stream=codec_type", "-of", "csv=p=0"]
+                .map(String::from)
+                .into_iter()
+                .chain([f.display().to_string()])
+                .collect();
         let out = String::from_utf8_lossy(
             &run_component(&self.data, &crate::components::exe("ffprobe"), &args, cwd, 1 << 16, Duration::from_secs(60)).await?,
         )
         .to_string();
         // csv lines look like "video" or "video," (side data columns)
         let has = |k: &str| out.lines().any(|l| l.split(',').next().is_some_and(|c| c.trim() == k));
-        if (video && !has("video")) || (audio && !has("audio")) {
+        if (video && !has("video")) || (audio && !has("audio")) || (sub && !has("subtitle")) {
             return Err(format!("missing-stream (found: {})", out.split_whitespace().collect::<Vec<_>>().join(",")));
         }
         Ok(())
@@ -1182,6 +1348,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// ffmpeg argv: every input gets its own protocol and demuxer lists (ffmpeg resets them at each -i), streams
+    /// are mapped by role, the subtitle gets the container's codec and a known language tag only
+    #[test]
+    fn mux_args_whitelist_every_input_and_map_by_role() {
+        let v = ("v.mp4".to_string(), "mov");
+        let au = ("a.m4a".to_string(), "mov");
+        let count = |a: &[String], k: &str| a.iter().filter(|x| *x == k).count();
+        let a = mux_args(&[v.clone(), au.clone()], None, "mp4", "o.mp4").unwrap();
+        assert_eq!((count(&a, "-protocol_whitelist"), count(&a, "-format_whitelist"), count(&a, "-i")), (2, 2, 2));
+        assert!(a.join(" ").ends_with("-map 0:v:0 -map 1:a:0 -c copy -y o.mp4"), "{a:?}");
+        let one = mux_args(std::slice::from_ref(&v), None, "mp4", "o.mp4").unwrap();
+        assert!(!one.iter().any(|x| x == "-map"), "one part without a subtitle: as before");
+
+        let s = SubPart { lang: "km".into(), auto: false, name: "ខ្មែរ".into(), ext: "vtt".into(), url: "https://s/k.vtt".into() };
+        let a = mux_args(&[v.clone(), au], Some(("sub.vtt", &s)), "mp4", "o.mp4").unwrap().join(" ");
+        assert!(a.contains("-f webvtt -i sub.vtt"), "{a}");
+        assert!(a.contains("-map 0:v:0 -map 1:a:0 -map 2:s:0 -c copy -c:s mov_text"), "{a}");
+        assert!(a.contains("title=ខ្មែរ") && a.contains("language=khm") && a.contains("-disposition:s:0 default"), "{a}");
+        let a =
+            mux_args(std::slice::from_ref(&v), Some(("sub.srt", &SubPart { ext: "srt".into(), lang: "xx-zz".into(), ..s.clone() })), "mkv", "o.mkv")
+                .unwrap();
+        let j = a.join(" ");
+        assert!(j.contains("-f srt -i sub.srt") && j.contains("-map 0:v:0 -map 0:a:0? -map 1:s:0") && j.contains("-c:s srt"), "{j}");
+        assert!(!j.contains("language="), "no tag for a code GDM does not know");
+        assert_eq!(count(&a, "-format_whitelist"), 2);
+        assert!(mux_args(&[v], Some(("sub.srt", &s)), "m4a", "o.m4a").is_err(), "no subtitle codec for audio files");
+    }
+
     /// job.json sits in the user's folder: a tampered one never names another file, and its addresses still go
     /// through the network policy (an IP literal on the LAN that is not the row's page host is refused)
     #[tokio::test(flavor = "multi_thread")]
@@ -1191,8 +1385,26 @@ mod tests {
             video: true,
             audio: false,
             parts: vec![Part { file: file.into(), format: "x".into(), est: None, headers: vec![], src: Src::Http { url: "https://a/b".into() } }],
+            sub: None,
         };
         assert!(check_manifest(&ok("video.mp4", "mp4")).is_ok());
+        // a subtitle: only srt/vtt, a plain code and name, http(s), into a video of mp4/mkv/webm
+        let sub = SubPart { lang: "km".into(), auto: false, name: "ខ្មែរ".into(), ext: "srt".into(), url: "https://s/k.srt".into() };
+        let with = |s: SubPart, container: &str, video: bool| Manifest { sub: Some(s), video, ..ok("video.mp4", container) };
+        assert!(check_manifest(&with(sub.clone(), "mp4", true)).is_ok());
+        for bad in [
+            with(SubPart { ext: "exe".into(), ..sub.clone() }, "mp4", true),
+            with(SubPart { lang: "../x".into(), ..sub.clone() }, "mp4", true),
+            with(SubPart { name: "a\u{7}".into(), ..sub.clone() }, "mp4", true),
+            with(SubPart { url: "file:///C:/x.srt".into(), ..sub.clone() }, "mp4", true),
+            with(sub.clone(), "m4a", true),
+            with(sub.clone(), "mp4", false),
+        ] {
+            assert_eq!(check_manifest(&bad).unwrap_err(), "media-manifest", "{bad:?}");
+        }
+        // a job.json from before subtitles still reads
+        let old: Manifest = serde_json::from_str(r#"{"container":"mp4","video":true,"audio":false,"parts":[]}"#).unwrap();
+        assert!(old.sub.is_none());
         assert!(check_manifest(&ok("audio.ts", "mkv")).is_ok());
         for (f, c) in [
             ("../video.mp4", "mp4"),

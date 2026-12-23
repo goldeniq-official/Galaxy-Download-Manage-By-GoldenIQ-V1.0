@@ -61,6 +61,10 @@ export function view(r: Row, live?: Live): View {
       return { key: "mediaExpired", tone: "warn", action: "openBrowser", bar, barTone: "warn" };
     case "media-manifest":
       return { key: "mediaManifest", tone: "err" };
+    case "subtitle-bad":
+    case "subtitle-http":
+    case "subtitle-too-large":
+      return { key: "subtitleBad", tone: "err", action: "retry", second: "findVideo" };
     case "Recovered":
       return { key: "recovered", tone: "warn", action: "resume", bar, barTone: "warn" };
     case "FileChanged":

@@ -11,13 +11,13 @@ owner publishes a beta build (push + release, owner-only) and recruits the teste
 | # | Gap | Impact for an IDM user | Workaround today | Recorded in |
 |---|---|---|---|---|
 | 1 | FTP / FTPS downloads | `ftp://` links are refused | another FTP client | decisions 2026-11-13 (P3) |
-| 2 | Proxy taken from the browser's own proxy setting | a browser-only proxy (extension VPN) is not followed | set the same proxy in GDM (manual/system) | decisions 2026-11-13 (P3) |
-| 3 | POST downloads replayed by GDM | form-POST downloads stay in the browser | none needed: the browser keeps them (never lost) | decisions 2026-11-13 (P3) |
-| 4 | Subtitles for video | no subtitle files | yt-dlp by hand | decisions 2026-11-13 (P3) |
+| 2 | ~~Proxy taken from the browser's own proxy setting~~ **closed 2026-12-23** (Chrome/Edge): popup › "Use this browser's proxy in GDM" → GDM shows it → [Use it]. A fixed HTTP/SOCKS5 proxy or System; a PAC script, an HTTPS-to-proxy or SOCKS4 is named and left to Settings › Network; Firefox: manual | — | — | decisions 2026-12-23 |
+| 3 | POST downloads replayed by GDM: **not built, by decision 2026-12-23** (the browser has already sent the form before it is known to be a file: a replay sends it twice) | form-POST downloads stay in the browser, with the reason shown; a POST is now also recognised after a slow answer or a worker restart | none needed: the browser keeps them (never lost) | decisions 2026-12-23 |
+| 4 | ~~Subtitles for video~~ **closed 2026-12-23**: one subtitle track (the site's own, or its machine captions in the video's language) is chosen in the quality list and put into the MP4/MKV/WebM file | — | — | decisions 2026-12-23 |
 | 5 | NTLM/Negotiate login to an intranet web server (proxy NTLM works) | intranet sites with Windows login fail | Basic/Digest site login, or the browser | decisions 2026-11-10 (P3) |
 | 6 | Live streams and AES-128 encrypted HLS | refused with a message | none in v1.0 | decisions 2026-11-13 |
 | 7 | Drag a finished file out of a toast | no drag-out | [Open] / [Open folder] | decisions 2026-11-13 (P3) |
-| 8 | Choosing which toolbar buttons show | fixed toolbar | Tasks menu, columns, theme, density | decisions 2026-11-13 (P3) |
+| 8 | ~~Choosing which toolbar buttons show~~ **closed 2026-12-23**: right-click the toolbar (or Tasks › Toolbar buttons…) | — | — | decisions 2026-12-23 |
 | 9 | PAC scripts that name SOCKS (WinHTTP limit) | such routes are refused, not silently direct | set SOCKS manually | decisions 2026-11-13 |
 | 10 | Speed parity with IDM not measured on a protocol-valid machine (G5 runs: 0.53–0.66 of IDM on this full disk) | no speed-parity claim allowed | owner NVMe run before v1.0 | decisions 2026-11-10/13 |
 | 11 | Microsoft Store (MSIX) | no Store listing | NSIS installer + GitHub Releases | decisions 2026-11-13 |

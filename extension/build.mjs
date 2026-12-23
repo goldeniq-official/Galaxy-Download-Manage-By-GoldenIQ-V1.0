@@ -29,6 +29,10 @@ const targets = {
   chrome: {
     ...base,
     key, // fixed id khgpllebdmknoollimkfkggepiembabi for unpacked/dev builds; the stores assign their own
+    // "proxy" (popup: use this browser's proxy in GDM) cannot be optional in Chrome; its warning is the same "read and
+    // change all your data on all websites" the host permissions already give, so an update is not disabled.
+    // Firefox would show a new warning: no button there
+    permissions: [...base.permissions, "proxy"],
     background: { service_worker: "background.js" },
     content_scripts: [{ matches: ["http://*/*", "https://*/*"], exclude_matches: ["*://*.youtube.com/*", "*://youtube.com/*", "*://*.youtube-nocookie.com/*", "*://youtube-nocookie.com/*"], js: ["content.js"], run_at: "document_start", all_frames: true }],
     minimum_chrome_version: "120",

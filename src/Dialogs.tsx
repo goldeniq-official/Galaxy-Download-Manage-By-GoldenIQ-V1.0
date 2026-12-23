@@ -467,12 +467,13 @@ export function HelperUpdate({ onDone }: { onDone?: () => void }) {
 /** auto: opened by itself from the browser, its first look-up reaches no private address (the page chose it); Find
  *  (the user's own press, the address in view) may, like a typed address */
 function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [url, setUrl] = useState(initial ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [pr, setPr] = useState<Probe | null>(null);
   const [pick, setPick] = useState(0);
+  const [sub, setSub] = useState(-1);
   // W-02: the page the browser sent stays unconfirmed (no private-network exemption) through automatic retries
   // (a component install, a helper update) until the user presses Find or edits the address
   const unconfirmed = useRef(!!auto);
@@ -485,6 +486,7 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
     try {
       setPr(await api.mediaProbe(url.trim(), unconfirmed.current));
       setPick(0);
+      setSub(-1);
     } catch (e) {
       setErr(errText(e));
     }
@@ -493,7 +495,7 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
   const start = async () => {
     if (!pr) return;
     try {
-      await api.mediaStart(pr.token, pick);
+      await api.mediaStart(pr.token, pick, canSub && sub >= 0 ? sub : undefined);
       close();
       useStore.getState().notify("videoStarted", pr.title);
     } catch (e) {
@@ -510,6 +512,10 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const known = ["drm", "live", "no-formats", "need-component", "bad-url", "ytdlp-outdated"];
+  // a subtitle goes into a video file only (mp4/mkv/webm); the app's language first, the rest as the site lists them
+  const canSub = !!pr && ["mp4", "mkv", "webm"].includes(pr.choices[pick]?.container ?? "");
+  const lang = i18n.language.split("-")[0];
+  const subOrder = (pr?.subs ?? []).map((_, i) => i).sort((a, b) => Number(pr!.subs[b].lang.split("-")[0] === lang) - Number(pr!.subs[a].lang.split("-")[0] === lang));
   return (
     <Modal label={t("vid.title")} onClose={close} wide>
       <h2>{t("vid.title")}</h2>
@@ -556,6 +562,19 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
               </button>
             ))}
           </div>
+          {pr.subs.length > 0 && (
+            <label className="fld">
+              <span>{t("vid.subs")}</span>
+              <select className="fx sel" value={canSub ? sub : -1} disabled={!canSub} onChange={(e) => setSub(Number(e.target.value))}>
+                <option value={-1}>{canSub ? t("vid.noSubs") : t("vid.subsAudio")}</option>
+                {subOrder.map((i) => (
+                  <option key={i} value={i}>
+                    {pr.subs[i].auto ? t("vid.autoSub", { name: pr.subs[i].name }) : pr.subs[i].name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </>
       )}
       <div className="mfoot">

@@ -80,9 +80,27 @@ function note(url: string, v: Omit<Ev, "at">) {
   if (seen.size > 2000) seen.clear();
   seen.set(url, { ...seen.get(url), ...v, at: now });
 }
+// A form's answer can take longer than the 30 s above (a report made on the server), and the worker may be stopped
+// in between: memory is then empty and the download looked like a plain GET, so GDM took it and asked again with
+// GET (the user lost the file). Every non-GET request is also kept in storage.session (this browser session only,
+// URLs and times, nothing of the form) for 10 min; one queue so writes never overwrite each other (council 2026-12-23)
+const POST_TTL = 10 * 60_000;
+let postQ: Promise<unknown> = Promise.resolve();
+function rememberPost(url: string) {
+  postQ = postQ.then(async () => {
+    const now = Date.now();
+    const got = (await chrome.storage.session.get("posts")).posts;
+    const posts = (got && typeof got === "object" ? got : {}) as Record<string, number>;
+    for (const [k, at] of Object.entries(posts)) if (typeof at !== "number" || now - at > POST_TTL) delete posts[k];
+    posts[url] = now;
+    const keep = Object.entries(posts).sort((a, b) => b[1] - a[1]).slice(0, 200);
+    await chrome.storage.session.set({ posts: Object.fromEntries(keep) });
+  }).catch(() => {});
+}
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
     if (d.tabId >= 0) note(d.url, { method: d.method });
+    if (d.tabId >= 0 && d.method !== "GET") rememberPost(d.url);
     return undefined;
   },
   { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] },
@@ -130,8 +148,15 @@ async function localSkip(): Promise<{ paused: boolean; sites: string[] }> {
 const fresh = (e?: Ev) => (e && Date.now() - e.at <= 30_000 ? e : undefined); // stale evidence never steers a later download
 const keyOf = (item: chrome.downloads.DownloadItem) => fresh(seen.get(item.url))?.key ?? fresh(seen.get(item.finalUrl || item.url))?.key;
 // the final URL first: a POST form that redirects (303) to a GET file is a GET by the time the file comes;
-// nothing seen = a plain GET
-const methodOf = (item: chrome.downloads.DownloadItem) => (fresh(seen.get(item.finalUrl || item.url)) ?? fresh(seen.get(item.url)))?.method ?? "GET";
+// then a non-GET kept across a worker restart (rememberPost); nothing seen at all = a plain GET (a link)
+async function methodOf(item: chrome.downloads.DownloadItem): Promise<string> {
+  const m = fresh(seen.get(item.finalUrl || item.url))?.method ?? fresh(seen.get(item.url))?.method;
+  if (m) return m;
+  await postQ;
+  const posts = (await chrome.storage.session.get("posts").catch(() => ({}) as Record<string, unknown>)).posts as Record<string, number> | undefined;
+  const at = posts?.[item.finalUrl || item.url] ?? posts?.[item.url];
+  return typeof at === "number" && Date.now() - at <= POST_TTL ? "POST" : "GET";
+}
 
 /** why a download is left to the browser, from local facts only (no GDM round trip): "" = ask GDM.
  * Reasons in SILENT are the user's own choices; the others are shown in the popup (owner: never fail silently). */
@@ -147,7 +172,7 @@ async function early(item: chrome.downloads.DownloadItem, bypass = policy?.bypas
   if (sites.includes(hostOf(url)) || (hostOf(item.referrer) && sites.includes(hostOf(item.referrer)))) return "site";
   const key = keyOf(item);
   if (key && key === bypass) return "bypass";
-  return methodOf(item) === "GET" ? "" : "post"; // POST/PUT: never replayed by GDM
+  return (await methodOf(item)) === "GET" ? "" : "post"; // POST/PUT: never replayed by GDM
 }
 /** the policy rules that need no GDM round trip and no file name from the browser. "" = may be caught */
 function cheap(item: chrome.downloads.DownloadItem, p: Catch, early = false): string {
@@ -275,7 +300,7 @@ async function unpause(item: chrome.downloads.DownloadItem): Promise<string> {
     await chrome.downloads.resume(item.id).catch(() => {}); // still paused, or interrupted but resumable
   }
   // never left paused or interrupted in the browser: start it again (GET only) or tell the user
-  if (methodOf(item) !== "GET") return "lost-resume";
+  if ((await methodOf(item)) !== "GET") return "lost-resume";
   return startAgain(item);
 }
 /** the worker that held this download's name (see `naming`) died: nobody will answer for it, so it would wait for
@@ -462,6 +487,28 @@ const SEGMENT_Q = /[?&](seg|segment|chunk|frag|fragment|range|bytes|sq)=/i;
  * size: the whole file's size from the headers, null = unknown. A direct file is listed from min_kb up (GDM's own
  * "smaller files are not caught" size), so a page's clicks, beeps and preview clips are not; with an unknown size,
  * only a video named by its path is (a server that streams it without a length). */
+/** chrome.proxy's setting -> what GDM can use: a fixed HTTP or SOCKS5 proxy (+ bypass in GDM's list form) or the
+ *  Windows setting; anything else is a reason: "direct" (no proxy), "pac" (a script decides), "unsupported" */
+function proxyMsg(v: unknown): { mode: string; http: string; socks: string; bypass: string[] } | string {
+  const c = (v ?? {}) as { mode?: string; rules?: Record<string, unknown> };
+  if (c.mode === "system") return { mode: "system", http: "", socks: "", bypass: [] };
+  if (!c.mode || c.mode === "direct") return "direct";
+  if (c.mode !== "fixed_servers") return "pac";
+  const r = (c.rules ?? {}) as { bypassList?: unknown; [k: string]: unknown };
+  const one = (r.singleProxy ?? r.proxyForHttps ?? r.proxyForHttp ?? r.fallbackProxy) as { scheme?: string; host?: unknown; port?: unknown } | undefined;
+  if (!one || typeof one.host !== "string" || !/^[A-Za-z0-9.\-:]{1,253}$/.test(one.host)) return "unsupported";
+  const scheme = one.scheme ?? "http";
+  if (scheme !== "http" && scheme !== "socks5") return "unsupported"; // https/socks4/quic: GDM's relay has no such route
+  const port = typeof one.port === "number" && one.port > 0 && one.port < 65536 ? one.port : scheme === "socks5" ? 1080 : 80;
+  const hp = `${one.host.includes(":") ? `[${one.host}]` : one.host}:${port}`;
+  const bypass = (Array.isArray(r.bypassList) ? r.bypassList : [])
+    .filter((b): b is string => typeof b === "string")
+    .map((b) => (b.startsWith(".") ? "*" + b : b))
+    .filter((b) => /^[A-Za-z0-9.\-:[\]*<>_]{1,253}$/.test(b)) // CIDR (a/16) and scheme rules: GDM's list has no such form
+    .slice(0, 100);
+  return { mode: "manual", http: scheme === "http" ? hp : "", socks: scheme === "socks5" ? hp : "", bypass };
+}
+
 function classify(url: string, status: number, method: string, mime: string, size: number | null, minKb: number): string {
   if (method !== "GET" || (status !== 200 && status !== 206)) return "";
   let path = "", query = "";
@@ -607,6 +654,18 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (m?.t === "videos" && sender.tab?.id != null && typeof m.n === "number") {
     players.set(sender.tab.id, m.n);
     badge(sender.tab.id);
+  }
+  // popup "Use this browser's proxy in GDM" (IDM's "get from browser"): only the popup (no tab) may ask; GDM shows
+  // what it got and applies it only on the user's [Use it] there
+  if (m?.t === "proxy" && !sender.tab && sender.id === chrome.runtime.id) {
+    void (async () => {
+      const got = await chrome.proxy?.settings.get({}).catch(() => null);
+      const p = proxyMsg(got?.value);
+      if (typeof p === "string") return reply({ why: p });
+      const r = await send({ t: "proxy", ...p });
+      reply(r?.ok ? { ok: true } : { why: "offline" });
+    })();
+    return true;
   }
   if (m?.t === "video" && typeof m.page === "string" && /^https?:/i.test(m.page) && m.page.length <= 8192 && !onYouTube(m.page)) {
     // GDM opens its own quality flow (yt-dlp in the app, D10); the page's own cookie lets members-only and
