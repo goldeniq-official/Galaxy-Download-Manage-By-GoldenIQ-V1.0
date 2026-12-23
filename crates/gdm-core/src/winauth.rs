@@ -24,10 +24,12 @@ fn challenge(r: &Response) -> String {
     r.headers().get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(", ")
 }
 
-/// a 401's body is read (bounded) so its connection goes back to the client's pool for the next leg
+/// a 401's body is read (at most 64 KiB, 10 s in all) so its connection goes back to the client's pool for the
+/// next leg
 async fn drain(mut r: Response) {
     let mut left = 64 * 1024usize;
-    while let Ok(Ok(Some(c))) = tokio::time::timeout(std::time::Duration::from_secs(10), r.chunk()).await {
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while let Ok(Ok(Some(c))) = tokio::time::timeout_at(end, r.chunk()).await {
         left = left.saturating_sub(c.len());
         if left == 0 {
             break;
@@ -75,6 +77,9 @@ async fn handshake(
             return Ok(r); // taken back meanwhile: the 401 stands
         }
         drain(r).await;
+        if !w.live() {
+            return Err(Fail::Auth); // taken back while the 401 was read: no token goes out
+        }
         let mut q = req.try_clone().ok_or_else(|| Fail::Io("request with a body".into()))?;
         let v = reqwest::header::HeaderValue::from_str(&format!("{pkg} {}", gdm_auth::b64(&token))).map_err(|_| Fail::Auth)?;
         q.headers_mut().insert(reqwest::header::AUTHORIZATION, v);
