@@ -130,7 +130,7 @@ test("no layout shift: a dialog error and an update notice move nothing", async 
   const title = page.locator(".modal h2");
   const btn = page.locator(".modal .btn-p");
   const before = [await title.boundingBox(), await btn.boundingBox()];
-  await page.locator(".modal input").fill("ftp://x");
+  await page.locator(".modal input").fill("gopher://x");
   await page.keyboard.press("Enter");
   await expect(page.locator(".modal .err-line")).toContainText("valid link");
   expect([await title.boundingBox(), await btn.boundingBox()]).toEqual(before);
