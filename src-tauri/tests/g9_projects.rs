@@ -6,6 +6,9 @@ use gdm_app::grabproj::{self, Project};
 use gdm_fixture::Fixture;
 use std::time::Duration;
 
+/// one crawl at a time in the app (GRAB_BUSY): the tests take turns
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn round(a: &std::sync::Arc<App>, q: &str) {
     a.queue_start(q, None).unwrap();
     for _ in 0..400 {
@@ -25,6 +28,7 @@ fn jobs_of(p: &Project) -> Vec<(&str, Option<&str>)> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_project_round_explores_then_queues_new_ticked_files_once() {
+    let _s = SERIAL.lock().await;
     let d = std::env::temp_dir().join(format!("gdm-gproj-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(d.join("dl")).unwrap();
@@ -79,6 +83,60 @@ async fn a_project_round_explores_then_queues_new_ticked_files_once() {
     // a round whose queue is stopped while it explores leaves the queue stopped, not preparing
     a.queue_stop("q-1").await;
     assert!(!lock(&a.qstate)["q-1"].preparing);
+    drop(a);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// security review 2026-12-24: a stopped round adds nothing; a round never writes back a project deleted or edited
+/// while it explored; a removed queue is no project's any more (its id "q-<n>" may be given to a new queue)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_round_never_outlives_its_stop_its_project_or_its_queue() {
+    let _s = SERIAL.lock().await;
+    let d = std::env::temp_dir().join(format!("gdm-gproj2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("dl")).unwrap();
+    let a = App::open(&d.join("data")).unwrap();
+    lock(&a.settings).queues.push(gdm_app::queue::Queue { id: "q-1".into(), name: "Slow".into(), ..Default::default() });
+    let f = Fixture::start("127.0.0.1:0").await;
+    // the second page waits for the per-host delay: the round is still exploring when it is stopped
+    f.add_blob("s/index.html", br#"<a href="a.zip">a</a> <a href="p2.html">2</a>"#.to_vec());
+    f.add_blob("s/p2.html", br#"<a href="b.zip">b</a>"#.to_vec());
+    let mut p = Project { name: "Slow".into(), dir: d.join("dl"), queue: Some("q-1".into()), round: "explore-add".into(), ..Default::default() };
+    p.cfg.start = f.url("/static/s/index.html");
+    p.cfg.delay_ms = 1500;
+    p.cfg.types = "*.zip".into();
+    p.cfg.robots = false;
+    grabproj::save(&a, &mut p).unwrap();
+
+    a.queue_start("q-1", None).unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    a.queue_stop("q-1").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(lock(&a.engine.store).queue_jobs("q-1").unwrap().is_empty(), "a stopped round adds nothing");
+    assert!(grabproj::load(&a, &p.id).unwrap().files.is_empty());
+
+    // deleted while it explores: not written back
+    a.queue_start("q-1", None).unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    {
+        let _g = grabproj::lock();
+        grabproj::delete(&a, &p.id).unwrap();
+    }
+    for _ in 0..200 {
+        if !lock(&a.qstate)["q-1"].preparing {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(grabproj::load(&a, &p.id).is_err(), "the deleted project stays deleted");
+    assert!(lock(&a.engine.store).queue_jobs("q-1").unwrap().is_empty());
+
+    // a removed queue: the project no longer owns its id
+    let mut p = Project { name: "Q".into(), dir: d.join("dl"), queue: Some("q-1".into()), ..Default::default() };
+    grabproj::save(&a, &mut p).unwrap();
+    grabproj::forget_queues(&a, &["main".into(), "sync".into()]);
+    assert_eq!(grabproj::load(&a, &p.id).unwrap().queue, None);
+    assert_eq!(grabproj::owner(&a, "q-1"), None);
     drop(a);
     let _ = std::fs::remove_dir_all(&d);
 }

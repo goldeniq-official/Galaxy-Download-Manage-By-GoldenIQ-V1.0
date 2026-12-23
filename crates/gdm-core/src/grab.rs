@@ -68,6 +68,10 @@ pub struct Config {
     /// Authorization/Cookie for the start page's origin only (W-01); set by the app, never from the page
     #[serde(skip)]
     pub creds: Vec<(String, String)>,
+    /// the path `creds` stay under ("" = the whole origin: a login typed for this crawl); a saved site login only
+    /// goes to the folder it was saved for (not robots.txt, other folders or probes outside it)
+    #[serde(skip)]
+    pub creds_path: String,
     pub avoid: String,
     /// step 3: explore
     pub depth: u32,
@@ -95,6 +99,7 @@ impl Default for Config {
             start: String::new(),
             typed: true,
             creds: vec![],
+            creds_path: String::new(),
             avoid: String::new(),
             depth: 3,
             other_depth: 0,
@@ -774,8 +779,10 @@ impl Run<'_> {
         if probe {
             req = req.header("range", "bytes=0-0").header("accept-encoding", "identity");
         }
-        for (k, v) in self.creds.headers_for(u) {
-            req = req.header(k, v);
+        if u.path().starts_with(&self.c.creds_path) {
+            for (k, v) in self.creds.headers_for(u) {
+                req = req.header(k, v);
+            }
         }
         let resp = guarded(self.stop, self.deadline, tokio::time::timeout(Duration::from_secs(30), req.send())).await?;
         // the request may have waited on the server: the time budget ends now

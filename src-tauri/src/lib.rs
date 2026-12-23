@@ -394,6 +394,9 @@ fn apply_settings(app: &Arc<App>, s: Settings) -> R<Settings> {
     // tasks that changed: running schtasks.exe for every queue on every save flashed a console per queue on
     // every click (owner, 2026-12-14)
     os::sync_wake_tasks(&old.queues, &s.queues);
+    if old.queues.iter().any(|q| !s.queues.iter().any(|n| n.id == q.id)) {
+        grabproj::forget_queues(app, &s.queues.iter().map(|q| q.id.clone()).collect::<Vec<_>>());
+    }
     if old.proxy.auth == "basic" && s.proxy.auth != "basic" {
         creds::delete("proxy"); // proxy login "None": the saved password goes too
     }
@@ -651,26 +654,28 @@ async fn grab_run(
         let folder = url::Url::parse(cfg.start.trim()).and_then(|s| s.join("./")).map_err(|_| "bad-url".to_string())?;
         app.login_set(folder.as_str(), u, password.as_deref().unwrap_or(""))?;
     }
-    cfg.creds = grab_login(&app, &cfg.start, user, password)?;
+    (cfg.creds, cfg.creds_path) = grab_login(&app, &cfg.start, user, password)?;
     grab_crawl(cfg).await
 }
 
-/// the Basic login for a crawl: the one typed, else a saved site login for the start page (W-01: its origin only)
-pub fn grab_login(app: &App, start: &str, user: Option<String>, password: Option<String>) -> R<Vec<(String, String)>> {
-    let (user, password) = match user {
-        Some(u) => (u, password.unwrap_or_default()),
+/// the Basic login for a crawl and the folder it goes to: the one typed (the start page's origin, W-01), else a
+/// saved site login for the start page (only under the folder it was saved for, as for a download)
+pub fn grab_login(app: &App, start: &str, user: Option<String>, password: Option<String>) -> R<(Vec<(String, String)>, String)> {
+    let (user, password, path) = match user {
+        Some(u) => (u, password.unwrap_or_default(), String::new()),
         None => {
-            let l = creds::matching(&lock(&app.settings).site_logins, start).cloned();
-            match l.and_then(|l| creds::load(&l.id)) {
-                Some(up) => up,
-                None => return Ok(vec![]),
+            let Some(l) = creds::matching(&lock(&app.settings).site_logins, start).cloned() else { return Ok((vec![], String::new())) };
+            let path = url::Url::parse(&l.prefix).map(|p| p.path().to_string()).unwrap_or_default();
+            match creds::load(&l.id) {
+                Some((u, p)) => (u, p, path),
+                None => return Ok((vec![], String::new())),
             }
         }
     };
     if user.len() > 256 || user.contains(':') || user.chars().any(char::is_control) {
         return Err("bad-login".into());
     }
-    Ok(vec![("Authorization".into(), creds::basic(&user, &password))])
+    Ok((vec![("Authorization".into(), creds::basic(&user, &password))], path))
 }
 
 /// one crawl at a time (the wizard's or a project round's), with its progress for the UI
@@ -735,6 +740,7 @@ fn grab_add(app: A, files: Vec<gdm_core::grab::Found>, start_url: String, keep: 
         let (Some(parent), Some(leaf)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str())) else { return Err("dir".into()) };
         gdm_core::fsx::Dir::open(parent).and_then(|p| p.subdir(leaf)).map_err(|e| e.to_string())?;
     }
+    let _g = grabproj::lock();
     let mut proj = project.map(|id| grabproj::load(&app, &id)).transpose()?;
     let mut files = files;
     if let Some(p) = &proj {
@@ -798,6 +804,7 @@ fn grab_project_save(
     if files.len() > import::MAX_ITEMS || files.iter().any(|f| f.f.url.len() > gdm_bridge::MAX_URL || f.f.referrer.len() > gdm_bridge::MAX_URL) {
         return Err("too-many".into());
     }
+    let _g = grabproj::lock();
     let mut p = match &id {
         Some(id) => grabproj::load(&app, id)?,
         None => grabproj::Project::default(),
@@ -818,12 +825,14 @@ fn grab_project_save(
 
 #[tauri::command]
 fn grab_project_delete(app: A, id: String) -> R<()> {
+    let _g = grabproj::lock();
     grabproj::delete(&app, &id)
 }
 
 /// a project's schedule: its own queue (made by the queue editor) and what a round of it does first
 #[tauri::command]
 fn grab_project_set(app: A, id: String, queue: Option<String>, round: Option<String>) -> R<()> {
+    let _g = grabproj::lock();
     let mut p = grabproj::load(&app, &id)?;
     if let Some(q) = queue {
         if !app.queue_defs().iter().any(|d| d.id == q && d.id != "main" && d.id != "sync") {

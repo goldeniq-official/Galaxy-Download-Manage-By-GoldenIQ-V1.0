@@ -234,6 +234,25 @@ async fn g02_logged_in_crawl_never_requests_avoided_pages() {
     assert!(!names(&r).contains(&"form-target.zip".to_string()), "forms are never submitted or followed");
 }
 
+/// a saved site login goes only under the folder it was saved for (security review 2026-12-24), as a download's does
+#[tokio::test(flavor = "multi_thread")]
+async fn g02_a_saved_login_stays_in_its_folder() {
+    let f = fx().await;
+    f.add_blob("in/index.html", br#"<a href="a.zip">a</a> <a href="../out/page.html">out</a>"#.to_vec());
+    f.add_blob("out/page.html", br#"<a href="b.zip">b</a>"#.to_vec());
+    let mut c = cfg(f.url("/static/in/index.html"));
+    c.no_parent = false;
+    c.creds = vec![("Authorization".into(), "Basic U0VDUkVU".into())];
+    c.creds_path = "/static/in/".into();
+    run(&c).await;
+    let auth = |q: &gdm_fixture::ReqLog| q.headers.iter().any(|(k, _)| k == "authorization");
+    let log = f.log();
+    assert!(log.iter().any(|q| q.target == "/static/out/page.html"), "{:?}", paths(&f));
+    for q in &log {
+        assert_eq!(auth(q), q.target.starts_with("/static/in/"), "{}", q.target);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn g02_redirect_into_an_avoided_page_is_not_followed() {
     let f = fx().await;

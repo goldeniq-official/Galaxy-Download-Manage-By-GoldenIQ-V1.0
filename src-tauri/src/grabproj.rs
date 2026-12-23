@@ -50,6 +50,14 @@ pub struct Summary {
     pub round: String,
 }
 
+/// held from reading a project to writing it back (the wizard, Add, the schedule, a round, a removed queue): a
+/// round that explored for minutes never writes its old copy over newer edits, nor brings a deleted project back
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn lock() -> std::sync::MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// "g-<n>": the id names the file, so nothing else may reach the folder
 fn valid(id: &str) -> bool {
     id.strip_prefix("g-").is_some_and(|n| !n.is_empty() && n.len() <= 16 && n.bytes().all(|b| b.is_ascii_digit()))
@@ -141,6 +149,19 @@ pub fn owner(app: &App, queue: &str) -> Option<String> {
     list(app).into_iter().find(|s| s.queue.as_deref() == Some(queue)).map(|s| s.id)
 }
 
+/// a removed queue is no project's any more: a new queue may get the same id ("q-<n>") and must not start rounds
+pub fn forget_queues(app: &App, queues: &[String]) {
+    let _g = lock();
+    for s in list(app) {
+        if s.queue.as_ref().is_some_and(|q| !queues.contains(q)) {
+            if let Ok(mut p) = load(app, &s.id) {
+                p.queue = None;
+                let _ = save(app, &mut p);
+            }
+        }
+    }
+}
+
 impl App {
     /// a round of a project's queue (IDM grabber schedule / synchronisation): explore the site with the saved
     /// settings and its saved site login, merge what is found (new files ticked for "explore-add", listed only for
@@ -148,7 +169,7 @@ impl App {
     /// A round that cannot explore (the grabber is busy, the site or its login fails) still downloads the ticked
     /// files and says so. The queue waits meanwhile (`preparing`); a stop or a new round ends this one's say.
     pub async fn grab_round(self: &std::sync::Arc<Self>, qid: &str, pid: &str, gen: u64) {
-        let r = self.grab_round_inner(qid, pid).await;
+        let r = self.grab_round_inner(qid, pid, gen).await;
         if r.is_err() {
             self.push_toast("info", qid, "grab-round-failed");
         }
@@ -160,25 +181,40 @@ impl App {
         self.bump();
     }
 
-    async fn grab_round_inner(self: &std::sync::Arc<Self>, qid: &str, pid: &str) -> Result<(), String> {
-        let mut p = load(self, pid)?;
+    /// this round still has the queue's say: not stopped, no newer start
+    fn round_live(&self, qid: &str, gen: u64) -> bool {
+        crate::app::lock(&self.qstate).get(qid).is_some_and(|s| s.gen == gen && s.preparing)
+    }
+
+    async fn grab_round_inner(self: &std::sync::Arc<Self>, qid: &str, pid: &str, gen: u64) -> Result<(), String> {
+        let first = load(self, pid)?;
+        let mut found = None;
         let mut explored = Ok(());
-        if p.round != "checked" {
-            let mut cfg = p.cfg.clone();
+        if first.round != "checked" && self.round_live(qid, gen) {
+            let mut cfg = first.cfg.clone();
             cfg.typed = true; // the user typed this start page when making the project
             match crate::grab_login(self, &cfg.start, None, None) {
-                Ok(c) => {
+                Ok((c, path)) => {
                     cfg.creds = c;
+                    cfg.creds_path = path;
                     match crate::grab_crawl(cfg).await {
-                        Ok(rep) => {
-                            let tick = p.round == "explore-add";
-                            merge(&mut p, rep.files, tick);
-                        }
+                        Ok(rep) if rep.stop == "cancel" => return Ok(()), // the queue was stopped
+                        Ok(rep) => found = Some(rep.files),
                         Err(e) => explored = Err(e),
                     }
                 }
                 Err(e) => explored = Err(e),
             }
+        }
+        // what the round found goes into the project as it is now (edited, scheduled again or deleted meanwhile)
+        let _g = lock();
+        let Ok(mut p) = load(self, pid) else { return Ok(()) };
+        if !self.round_live(qid, gen) || p.queue.as_deref() != Some(qid) {
+            return Ok(());
+        }
+        if let Some(f) = found {
+            let tick = p.round == "explore-add";
+            merge(&mut p, f, tick);
         }
         if p.round != "explore-list" {
             let live = |j: &Option<String>| j.as_deref().is_some_and(|j| self.engine.job(j).is_ok());
