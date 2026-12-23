@@ -188,14 +188,18 @@ pub struct Net {
     policy: Arc<gdm_core::net::Policy>,
     /// sent with every request (one stream's, `Net::with`)
     headers: Vec<(String, String)>,
+    /// the page's host: the only one [Allow] can grant (job_allow_private stores it)
+    page_host: String,
 }
 
 impl Net {
-    /// `lan_ok`: the row's `allow_private` (W-02): only then may the page's own host be on the LAN
+    /// `lan_ok`: the row's `allow_private` names this page's host (W-02, `lan_ok_for`): only then may the page's
+    /// own host be on the LAN
     pub fn new(page: &str, lan_ok: bool) -> Result<Net, String> {
-        let host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from)).filter(|_| lan_ok);
-        let policy = Arc::new(gdm_core::net::Policy { allow_private: host.into_iter().collect() });
-        Ok(Net { client: gdm_core::net::client(policy.clone(), false, Duration::from_secs(30))?, policy, headers: vec![] })
+        let page_host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+        let allow = if lan_ok && !page_host.is_empty() { vec![page_host.clone()] } else { vec![] };
+        let policy = Arc::new(gdm_core::net::Policy { allow_private: allow });
+        Ok(Net { client: gdm_core::net::client(policy.clone(), false, Duration::from_secs(30))?, policy, headers: vec![], page_host })
     }
 
     /// the same client for one stream, with that stream's headers
@@ -205,10 +209,24 @@ impl Net {
 
     pub fn get(&self, u: &str) -> Result<gdm_core::reqwest::RequestBuilder, String> {
         let u = url::Url::parse(u).map_err(|_| "bad-url")?;
-        // the engine's own shape ("Forbidden: …"): the row then offers the same [Allow] for a private host (W-02)
-        self.policy.check_url(&u).map_err(|e| format!("Forbidden: {e:?}"))?;
+        // the page's own host is refused in the engine's shape ("Forbidden: …"): the row offers the same [Allow],
+        // which grants exactly that host (W-02). Any other private host is a plain refusal: [Allow] could not grant it
+        self.policy.check_url(&u).map_err(|e| {
+            if u.host_str().is_some_and(|h| h.eq_ignore_ascii_case(&self.page_host)) {
+                format!("Forbidden: {e:?}")
+            } else {
+                format!("forbidden {e:?}")
+            }
+        })?;
         Ok(self.headers.iter().fold(self.client.get(u), |r, (k, v)| r.header(k.as_str(), v.as_str())))
     }
+}
+
+/// W-02: the row's `allow_private` names its page's host (an address changed later, to another host, is not
+/// covered by a grant made for the old one)
+fn lan_ok_for(page: &str, allowed: Option<&str>) -> bool {
+    let host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from));
+    matches!((host, allowed), (Some(h), Some(a)) if !a.is_empty() && h.eq_ignore_ascii_case(a))
 }
 
 /// 403/410 = the signed address expired (refresh it); 5xx/429 = try again
@@ -554,7 +572,8 @@ impl App {
         let job = self.engine.job(id).map_err(|e| e.code())?;
         // W-02: a row from a page nobody confirmed reaches no private address, also after a refresh; the user's
         // "allow the local network" (job_allow_private) sets the column like for any download
-        let (page, lan_ok) = (job.url, job.allow_private.is_some_and(|h| !h.is_empty()));
+        let lan_ok = lan_ok_for(&job.url, job.allow_private.as_deref());
+        let page = job.url;
         let mp = parts.join("job.json");
         let mut m: Manifest = std::fs::read(&mp).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or("media-manifest")?;
         check_manifest(&m)?;
@@ -1186,11 +1205,17 @@ mod tests {
             assert_eq!(check_manifest(&ok(f, c)).unwrap_err(), "media-manifest", "{f} {c}");
         }
         let net = Net::new("https://example.com/watch", true).unwrap();
-        assert!(net.get("http://192.168.1.1/x").unwrap_err().starts_with("Forbidden: "));
+        assert!(net.get("http://192.168.1.1/x").unwrap_err().starts_with("forbidden "), "not the page host: no [Allow]");
         // W-02: a row nobody confirmed reaches not even its own private host; a confirmed one does
         let e = Net::new("http://192.168.1.9/watch", false).unwrap().get("http://192.168.1.9/v.mp4").unwrap_err();
         assert!(e.starts_with("Forbidden: ") && e.contains("192.168.1.9 -> ") && e.contains("(private"), "{e}");
         assert!(Net::new("http://192.168.1.9/watch", true).unwrap().get("http://192.168.1.9/v.mp4").is_ok());
+        // another private host than the page's: a plain refusal ([Allow] grants only the page host)
+        let e = Net::new("http://192.168.1.9/watch", true).unwrap().get("http://10.0.0.7/v.mp4").unwrap_err();
+        assert!(e.starts_with("forbidden "), "{e}");
+        assert!(lan_ok_for("http://NAS.local/w", Some("nas.local")));
+        assert!(!lan_ok_for("http://other.local/w", Some("nas.local")), "a grant stays with its host");
+        assert!(!lan_ok_for("http://nas.local/w", Some("")) && !lan_ok_for("http://nas.local/w", None));
         assert!(net.get("file:///C:/x").is_err());
 
         let d = tmp("tamper");
