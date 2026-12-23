@@ -45,6 +45,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 [dev-dependencies]
 gdm-fixture = { path = "../fixtures/hostile" }
 gdm-core = { path = "../crates/gdm-core" }
+# an AES-128 HLS stream for the end-to-end decryption test (already in the tree through gdm-media)
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
 
 # macOS / Linux (P4): native dialogs from Rust (no dialog plugin reaches the WebView, X-02), passwords in the
 # Keychain / Secret Service (never a plaintext fallback), peer/process calls

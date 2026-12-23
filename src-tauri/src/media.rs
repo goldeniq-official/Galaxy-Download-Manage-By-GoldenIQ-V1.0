@@ -1315,6 +1315,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// AES-128 HLS end to end: the playlist's keys (an explicit IV, then the media-sequence IV) go with their
+    /// segments, the key is fetched once, every segment is written decrypted
+    #[tokio::test(flavor = "multi_thread")]
+    async fn aes128_hls_is_decrypted() {
+        use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+        let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+        let key = [0x5au8; 16];
+        fx.add_blob("k.bin", key.to_vec());
+        let plain: Vec<Vec<u8>> = (0..3u8).map(|i| vec![b'p' + i; 1500 + i as usize * 41]).collect();
+        // seg 0: explicit IV 0x..01; segs 1, 2 (second key line without IV): IV = media sequence number (7 + n)
+        let ivs: [u128; 3] = [1, 8, 9];
+        for (i, p) in plain.iter().enumerate() {
+            let enc = cbc::Encryptor::<aes::Aes128>::new(&key.into(), &ivs[i].to_be_bytes().into()).encrypt_padded_vec_mut::<Pkcs7>(p);
+            fx.add_blob(&format!("e{i}.ts"), enc);
+        }
+        let m3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\",IV=0x00000000000000000000000000000001\n#EXTINF:6,\ne0.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\"\n#EXTINF:6,\ne1.ts\n#EXTINF:6,\ne2.ts\n#EXT-X-ENDLIST\n";
+        fx.add_blob("v.m3u8", m3u8.as_bytes().to_vec());
+        let url = fx.url("/static/v.m3u8");
+        let net = Net::new(&url, true).unwrap();
+        let segs = App::hls_segments(&net, &url).await.unwrap();
+        assert_eq!(segs.len(), 3);
+        assert!(segs.iter().all(|s| s.key.is_some()), "every segment carries its key");
+        let d = tmp("aes");
+        let part = Part { file: "video.ts".into(), format: "x".into(), est: None, headers: vec![], src: Src::Segs { segs } };
+        fx.clear_log();
+        let len = App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await.unwrap();
+        assert_eq!(std::fs::read(d.join("video.ts")).unwrap(), plain.concat());
+        assert_eq!(len, plain.concat().len() as u64);
+        let keys = fx.log().into_iter().filter(|r| r.target.ends_with("k.bin")).count();
+        assert_eq!(keys, 1, "the key is fetched once");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// a plain http stream: its size from a one-byte range, then 10 MiB ranges several at a time, each written at
     /// its own offset; resume fetches only the ranges not in the record
     #[tokio::test(flavor = "multi_thread")]

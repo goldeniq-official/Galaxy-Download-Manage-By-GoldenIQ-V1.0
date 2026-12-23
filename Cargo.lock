@@ -1366,6 +1366,8 @@ dependencies = [
 name = "galaxy-download-manager"
 version = "1.0.0"
 dependencies = [
+ "aes",
+ "cbc",
  "chrono",
  "gdm-auth",
  "gdm-bridge",
