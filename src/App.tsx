@@ -1243,7 +1243,7 @@ function Toasts() {
           </div>
           {x.kind === "video-link" && (
             <>
-              <button type="button" className="fx act" onClick={() => (useStore.getState().setDlg({ k: "video", url: x.name }), useStore.getState().dismiss(x.n))}>
+              <button type="button" className="fx act" onClick={() => (useStore.getState().setDlg({ k: "video", url: x.name, auto: x.id === "auto" }), useStore.getState().dismiss(x.n))}>
                 {t("toast.chooseQuality")}
               </button>
               <button type="button" className="fx act" onClick={() => useStore.getState().dismiss(x.n)}>

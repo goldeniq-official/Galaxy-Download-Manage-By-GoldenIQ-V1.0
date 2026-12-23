@@ -237,7 +237,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let info = gdm_media::parse_info(&json).unwrap();
     let choices = gdm_media::choices(&info);
     let pair = choices.iter().find(|c| c.video_id.is_some() && c.audio_id.is_some()).cloned().expect("a video+audio choice");
-    let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices };
+    let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices, lan_ok: true };
     let name = a.media_job(&p, &pair).await.unwrap();
     let out = std::path::PathBuf::from(&lock(&a.settings).download_dir).join("Video").join(&name);
     let probe = std::process::Command::new(b.join("ffprobe.exe"))
@@ -303,7 +303,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let info = gdm_media::parse_info(&json).unwrap();
     let choices = gdm_media::choices(&info);
     for c in choices.clone() {
-        let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info: info.clone(), choices: choices.clone() };
+        let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info: info.clone(), choices: choices.clone(), lan_ok: true };
         let name = a.media_job(&p, &c).await.unwrap_or_else(|e| panic!("{}: {e}", c.label));
         eprintln!("HLS fMP4 / AAC result: {name}"); // media_job checked the streams with ffprobe (M-06)
     }

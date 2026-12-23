@@ -618,6 +618,12 @@ test("Download video pressed while a dialog is open: that dialog stays, the ask 
   await expect(page.locator(".toast")).toContainText("Download this video?");
   expect(await calls(page, "media_probe")).toHaveLength(0);
   await expect(page.locator(".modal")).toHaveCount(1); // Download Info, not covered
+  // W-02: the page still came from the browser: its look-up from this toast stays auto (no private exemption)
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".modal")).toHaveCount(0);
+  await page.locator(".toast button", { hasText: "Choose quality" }).click();
+  await expect(page.locator(".modal [role=radio]")).toHaveCount(4);
+  expect(await calls(page, "media_probe")).toEqual([{ url: "https://video.example.org/watch?v=abc", auto: true }]);
 });
 
 test("main title bar shows the version like About (owner 2026-12-23)", async ({ page }) => {

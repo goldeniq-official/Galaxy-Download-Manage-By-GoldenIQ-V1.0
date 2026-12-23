@@ -473,13 +473,17 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
   const [err, setErr] = useState("");
   const [pr, setPr] = useState<Probe | null>(null);
   const [pick, setPick] = useState(0);
-  const find = async (first = false) => {
+  // W-02: the page the browser sent stays unconfirmed (no private-network exemption) through automatic retries
+  // (a component install, a helper update) until the user presses Find or edits the address
+  const unconfirmed = useRef(!!auto);
+  const find = async (user = false) => {
+    if (user) unconfirmed.current = false;
     if (!/^https?:\/\/\S+$/i.test(url.trim())) return setErr("bad-url");
     setBusy(true);
     setErr("");
     setPr(null);
     try {
-      setPr(await api.mediaProbe(url.trim(), first && !!auto));
+      setPr(await api.mediaProbe(url.trim(), unconfirmed.current));
       setPick(0);
     } catch (e) {
       setErr(errText(e));
@@ -501,7 +505,7 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
   useEffect(() => {
     if (initial && !asked.current) {
       asked.current = true;
-      void find(true);
+      void find();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -513,10 +517,10 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
         <label className="fld">
           <span>{t("vid.page")}</span>
           <span className="in">
-            <input className="mono" value={url} aria-invalid={!!err} onChange={(e) => (setUrl(e.target.value), setErr(""))} onKeyDown={(e) => e.key === "Enter" && void find()} />
+            <input className="mono" value={url} aria-invalid={!!err} onChange={(e) => ((unconfirmed.current = false), setUrl(e.target.value), setErr(""))} onKeyDown={(e) => e.key === "Enter" && void find(true)} />
           </span>
         </label>
-        <button type="button" className="fx btn btn-s" onClick={() => void find()}>
+        <button type="button" className="fx btn btn-s" onClick={() => void find(true)}>
           {t("vid.find")}
         </button>
       </div>

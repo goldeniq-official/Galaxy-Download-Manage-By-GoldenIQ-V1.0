@@ -59,6 +59,8 @@ pub struct Pending {
     pub page: String,
     pub info: gdm_media::Info,
     pub choices: Vec<gdm_media::Choice>,
+    /// the user typed or confirmed the page: its row may reach its host on the LAN (W-02, `jobs.allow_private`)
+    pub lan_ok: bool,
 }
 
 /// `job.json` in the parts folder: what to fetch, written when the row is made and when an address is resolved or
@@ -189,9 +191,10 @@ pub struct Net {
 }
 
 impl Net {
-    pub fn new(page: &str) -> Result<Net, String> {
-        let host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
-        let policy = Arc::new(gdm_core::net::Policy { allow_private: vec![host] });
+    /// `lan_ok`: the row's `allow_private` (W-02): only then may the page's own host be on the LAN
+    pub fn new(page: &str, lan_ok: bool) -> Result<Net, String> {
+        let host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from)).filter(|_| lan_ok);
+        let policy = Arc::new(gdm_core::net::Policy { allow_private: host.into_iter().collect() });
         Ok(Net { client: gdm_core::net::client(policy.clone(), false, Duration::from_secs(30))?, policy, headers: vec![] })
     }
 
@@ -202,7 +205,8 @@ impl Net {
 
     pub fn get(&self, u: &str) -> Result<gdm_core::reqwest::RequestBuilder, String> {
         let u = url::Url::parse(u).map_err(|_| "bad-url")?;
-        self.policy.check_url(&u).map_err(|e| format!("forbidden {e:?}"))?;
+        // the engine's own shape ("Forbidden: …"): the row then offers the same [Allow] for a private host (W-02)
+        self.policy.check_url(&u).map_err(|e| format!("Forbidden: {e:?}"))?;
         Ok(self.headers.iter().fold(self.client.get(u), |r, (k, v)| r.header(k.as_str(), v.as_str())))
     }
 }
@@ -440,7 +444,7 @@ impl App {
                 .map(|c| ChoiceView { label: c.label.clone(), height: c.height, container: c.container.clone(), est_size: c.est_size })
                 .collect(),
         };
-        lock(&self.media).insert(token, Pending { page: page.to_string(), info, choices });
+        lock(&self.media).insert(token, Pending { page: page.to_string(), info, choices, lan_ok });
         Ok(p)
     }
 
@@ -481,7 +485,10 @@ impl App {
         let cat = self.category_dir(&self.category_for(&format!("x.{}", c.container)));
         std::fs::create_dir_all(&cat).map_err(|e| format!("dir: {e}"))?;
         let name = gdm_core::name::sanitize(&gdm_media::media_name(&p.info.title, &c.container)?);
-        let id = self.engine.add(gdm_core::NewJob { url: p.page.clone(), dir: cat, name: Some(name), ..Default::default() }).map_err(|e| e.code())?;
+        let id = self
+            .engine
+            .add(gdm_core::NewJob { url: p.page.clone(), dir: cat, name: Some(name), typed: p.lan_ok, ..Default::default() })
+            .map_err(|e| e.code())?;
         let m = Manifest { container: c.container.clone(), video: c.video_id.is_some(), audio: c.audio_id.is_some() || c.video_id.is_none(), parts };
         let made = self.engine.job(&id).map_err(|e| e.code()).and_then(|j| {
             let d = parts_dir(&j.dir, &id);
@@ -544,22 +551,25 @@ impl App {
         limit: Option<Arc<gdm_core::limiter::JobLimit>>,
         live: &gdm_core::seg::Live,
     ) -> Result<gdm_core::Outcome, String> {
-        let page = self.engine.job(id).map_err(|e| e.code())?.url;
+        let job = self.engine.job(id).map_err(|e| e.code())?;
+        // W-02: a row from a page nobody confirmed reaches no private address, also after a refresh; the user's
+        // "allow the local network" (job_allow_private) sets the column like for any download
+        let (page, lan_ok) = (job.url, job.allow_private.is_some_and(|h| !h.is_empty()));
         let mp = parts.join("job.json");
         let mut m: Manifest = std::fs::read(&mp).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or("media-manifest")?;
         check_manifest(&m)?;
-        let net = Net::new(&page)?;
+        let net = Net::new(&page, lan_ok)?;
         let now = gdm_core::store::now();
         let mut refreshed = false;
         if m.parts.iter().any(|p| p.src.url().is_some_and(|u| gdm_media::url_expired(u, now))) {
-            Box::pin(self.media_refresh(&page, &net, &mut m, parts)).await?;
+            Box::pin(self.media_refresh(&page, lan_ok, &net, &mut m, parts)).await?;
             refreshed = true;
         }
         let mut files = loop {
             match Box::pin(self.media_fetch(id, &net, parts, &mut m, limit.clone(), live)).await {
                 Err(e) if e.starts_with("expired") && refreshed => return Err("media-expired".into()),
                 Err(e) if e.starts_with("expired") => {
-                    Box::pin(self.media_refresh(&page, &net, &mut m, parts)).await?;
+                    Box::pin(self.media_refresh(&page, lan_ok, &net, &mut m, parts)).await?;
                     refreshed = true;
                 }
                 r => break r?,
@@ -581,9 +591,8 @@ impl App {
     /// an address expired (403/410 or a past `expire=`): yt-dlp reads the row's page again and the same format
     /// ids get their new addresses; a part whose size or segment count changed starts over. Format gone =>
     /// "media-expired" (the user opens the page again).
-    async fn media_refresh(&self, page: &str, net: &Net, m: &mut Manifest, dir: &Path) -> Result<(), String> {
-        // the user chose this video with its page in view and pressed Download: confirmed
-        let info = Box::pin(self.probe_info(page, true)).await?;
+    async fn media_refresh(&self, page: &str, lan_ok: bool, net: &Net, m: &mut Manifest, dir: &Path) -> Result<(), String> {
+        let info = Box::pin(self.probe_info(page, lan_ok)).await?;
         for p in &mut m.parts {
             let f = info.formats.iter().find(|f| f.id == p.format).ok_or("media-expired")?;
             p.headers = send_headers(&f.http_headers);
@@ -1110,7 +1119,7 @@ mod tests {
         let two = segs[0].len() + segs[1].len();
         std::fs::write(d.join("video.ts"), &whole[..two + 300]).unwrap();
         std::fs::write(d.join("video.ts.at"), format!("2 {two}")).unwrap();
-        let net = Net::new(&fx.url("/")).unwrap();
+        let net = Net::new(&fx.url("/"), true).unwrap();
         fx.clear_log();
         let len = App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await.unwrap();
         assert_eq!(len, whole.len() as u64);
@@ -1128,7 +1137,7 @@ mod tests {
         let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
         let size = 4 * CHUNK + 12345;
         let url = fx.url(&format!("/file?size={size}&seed=7&rate=40000000"));
-        let net = Net::new(&url).unwrap();
+        let net = Net::new(&url, true).unwrap();
         assert_eq!(App::range_total(&net, &url).await.unwrap(), size);
         let d = tmp("ranges");
         let part = Part { file: "video.mp4".into(), format: "x".into(), est: None, headers: vec![], src: Src::Ranges { url, total: size } };
@@ -1176,8 +1185,12 @@ mod tests {
         ] {
             assert_eq!(check_manifest(&ok(f, c)).unwrap_err(), "media-manifest", "{f} {c}");
         }
-        let net = Net::new("https://example.com/watch").unwrap();
-        assert!(net.get("http://192.168.1.1/x").unwrap_err().starts_with("forbidden"));
+        let net = Net::new("https://example.com/watch", true).unwrap();
+        assert!(net.get("http://192.168.1.1/x").unwrap_err().starts_with("Forbidden: "));
+        // W-02: a row nobody confirmed reaches not even its own private host; a confirmed one does
+        let e = Net::new("http://192.168.1.9/watch", false).unwrap().get("http://192.168.1.9/v.mp4").unwrap_err();
+        assert!(e.starts_with("Forbidden: ") && e.contains("192.168.1.9 -> ") && e.contains("(private"), "{e}");
+        assert!(Net::new("http://192.168.1.9/watch", true).unwrap().get("http://192.168.1.9/v.mp4").is_ok());
         assert!(net.get("file:///C:/x").is_err());
 
         let d = tmp("tamper");
@@ -1218,7 +1231,7 @@ mod tests {
             ],
             src: Src::Segs { segs: vec![Seg { url: fx.url("/static/s0.ts"), key: None }] },
         };
-        App::fetch_part(&Net::new(&fx.url("/")).unwrap(), &d, &part, None, &Default::default(), 1, &|_| {}).await.unwrap();
+        App::fetch_part(&Net::new(&fx.url("/"), true).unwrap(), &d, &part, None, &Default::default(), 1, &|_| {}).await.unwrap();
         let log = fx.log();
         let sent = |k: &str| log[0].headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!((sent("referer"), sent("user-agent")), (Some("https://site.example/watch"), Some("UA-1")));

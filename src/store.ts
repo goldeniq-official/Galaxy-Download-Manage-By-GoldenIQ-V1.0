@@ -258,7 +258,7 @@ export async function boot() {
         // Download Info, Settings, Add, another video) is never covered, the same ask waits in a toast instead
         const url = t.nav.slice(6);
         if (!st.dlg && !document.querySelector(".scrim")) set({ dlg: { k: "video", url, auto: true } });
-        else st.notify("video-link", url);
+        else st.notify("video-link", url, "auto"); // sent by the page, not confirmed: its look-up stays auto
       }
       else if (t.nav?.startsWith("job:")) {
         const id = t.nav.slice(4);
