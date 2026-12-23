@@ -67,7 +67,9 @@
     "subtitleBad": "The subtitles could not be downloaded · try again, or find the video again and choose no subtitles",
     "ftpLogin": "The FTP server refused the login · check it in Settings › Site logins, then try again",
     "ftpInsecure": "This FTP server has no encryption, so your password is not sent · use the server's ftps:// address, or remove the login in Settings › Site logins",
-    "windowsLogin": "This server asks for your Windows login"
+    "windowsLogin": "This server asks for your Windows login",
+    "postAgain": "This file came from a form, which GDM sends only once · open the page and send the form again",
+    "postBroken": "This download from a form broke off, and GDM never sends a form twice · open the page and send the form again"
   },
   "act": {
     "open": "Open",

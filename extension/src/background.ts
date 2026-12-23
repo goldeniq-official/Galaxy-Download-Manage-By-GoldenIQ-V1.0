@@ -72,7 +72,7 @@ async function badges() {
 // ---- evidence that a URL is a plain GET (C-02) and which modifier the user held (C-04) ----
 // `method` comes only from the network (webRequest); a click on <a href> is weaker evidence of a GET and never
 // overrides an observed method (a click handler may submit a POST to the same URL)
-type Ev = { method?: string; click?: boolean; key?: string | null; at: number };
+type Ev = { method?: string; click?: boolean; key?: string | null; at: number; post?: number; get?: number };
 const seen = new Map<string, Ev>();
 function note(url: string, v: Omit<Ev, "at">) {
   const now = Date.now();
@@ -97,14 +97,87 @@ function rememberPost(url: string) {
     await chrome.storage.session.set({ posts: Object.fromEntries(keep) });
   }).catch(() => {});
 }
+// the time of the last non-GET and the last GET for an address: a GET after a form to the same address does not
+// make the form's download look like a link (fail closed: which request the file answers is then unknown)
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
-    if (d.tabId >= 0) note(d.url, { method: d.method });
+    if (d.tabId >= 0) note(d.url, d.method === "GET" ? { method: d.method, get: Date.now() } : { method: d.method, post: Date.now() });
     if (d.tabId >= 0 && d.method !== "GET") rememberPost(d.url);
+    if (d.tabId >= 0 && d.method === "POST" && (d.type === "main_frame" || d.type === "sub_frame")) keepForm(d);
     return undefined;
   },
   { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] },
+  ["requestBody"],
 );
+chrome.webRequest.onBeforeSendHeaders.addListener(
+  (d) => {
+    if (d.method !== "POST") return undefined;
+    const f = [...forms.values()].flat().find((x) => x.rid === d.requestId);
+    if (f) f.ctype = d.requestHeaders?.find((h) => h.name.toLowerCase() === "content-type")?.value?.slice(0, 128);
+    return undefined;
+  },
+  { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] },
+  ["requestHeaders"],
+);
+
+// ---- forms (IDM parity: a download that is a form's answer). Their bytes live in this worker's memory only, for
+// 30 s (a form may hold a token or a password): a worker restart forgets them and the browser keeps the download.
+// Only urlencoded and text/plain forms, exactly as the browser sent them or rebuilt from their fields; a form with a
+// file (multipart) never leaves the browser.
+type Form = { at: number; rid: string; ctype?: string; body?: Uint8Array };
+const forms = new Map<string, Form[]>();
+const MAX_FORM = 512 * 1024;
+const FORM_TTL = 30_000;
+function keepForm(d: chrome.webRequest.OnBeforeRequestDetails) {
+  const now = Date.now();
+  let total = 0;
+  for (const [k, l] of forms) {
+    const keep = l.filter((x) => now - x.at <= FORM_TTL);
+    if (keep.length) forms.set(k, keep);
+    else forms.delete(k);
+    total += keep.reduce((n, x) => n + (x.body?.length ?? 0), 0);
+  }
+  const rb = d.requestBody;
+  let body: Uint8Array | undefined;
+  const fd = rb?.formData;
+  if (fd && !rb.raw && Object.values(fd).every((vs) => vs.every((v) => typeof v === "string"))) {
+    const q = new URLSearchParams();
+    for (const [k, vs] of Object.entries(fd)) for (const v of vs) q.append(k, v as string);
+    body = new TextEncoder().encode(q.toString());
+  } else if (rb?.raw && rb.raw.every((p: chrome.webRequest.UploadData) => p.bytes && !p.file)) {
+    const parts = rb.raw.map((p: chrome.webRequest.UploadData) => new Uint8Array(p.bytes as ArrayBuffer));
+    body = new Uint8Array(parts.reduce((n: number, p: Uint8Array) => n + p.length, 0));
+    let o = 0;
+    for (const p of parts) {
+      body.set(p, o);
+      o += p.length;
+    }
+  }
+  // too big, or this worker already holds 8 MiB of forms: kept as a form without bytes (the browser keeps it)
+  if (body && (body.length > MAX_FORM || total + body.length > 8 << 20)) body = undefined;
+  const l = forms.get(d.url) ?? [];
+  l.push({ at: now, rid: d.requestId, body });
+  forms.set(d.url, l.slice(-5));
+}
+const formType = (ct?: string) => /^(application\/x-www-form-urlencoded|text\/plain)\s*(;|$)/i.test(ct ?? "");
+/** the one form this download answers, on a site the user lets GDM take form downloads from; null = the browser
+ * keeps it (another form or a link to the same address meanwhile, no bytes, a file in it, not allowed) */
+async function formFor(item: chrome.downloads.DownloadItem): Promise<Form | null> {
+  if ((item.finalUrl || item.url) !== item.url) return null; // a redirected form (307/308): GDM follows none
+  const now = Date.now();
+  const l = (forms.get(item.url) ?? []).filter((x) => now - x.at <= FORM_TTL);
+  const ev = seen.get(item.url);
+  if (l.length !== 1 || (ev?.get && ev.get >= l[0].at) || !l[0].body || !formType(l[0].ctype)) return null;
+  const sites = ((await chrome.storage.local.get("formSites")).formSites as string[] | undefined) ?? [];
+  if (!sites.includes(hostOf(item.url))) return null;
+  forms.delete(item.url); // one download per form
+  return l[0];
+}
+const b64 = (b: Uint8Array) => {
+  let s = "";
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
+};
 chrome.runtime.onMessage.addListener((m, sender) => {
   if (sender.id !== chrome.runtime.id || !m || typeof m.url !== "string") return;
   if (m.t === "click") note(m.url, { key: typeof m.key === "string" ? m.key : null, click: true });
@@ -150,8 +223,8 @@ const keyOf = (item: chrome.downloads.DownloadItem) => fresh(seen.get(item.url))
 // the final URL first: a POST form that redirects (303) to a GET file is a GET by the time the file comes;
 // then a non-GET kept across a worker restart (rememberPost); nothing seen at all = a plain GET (a link)
 async function methodOf(item: chrome.downloads.DownloadItem): Promise<string> {
-  const m = fresh(seen.get(item.finalUrl || item.url))?.method ?? fresh(seen.get(item.url))?.method;
-  if (m) return m;
+  const ev = fresh(seen.get(item.finalUrl || item.url)) ?? fresh(seen.get(item.url));
+  if (ev?.method) return ev.post && Date.now() - ev.post <= 30_000 ? "POST" : ev.method;
   await postQ;
   const posts = (await chrome.storage.session.get("posts").catch(() => ({}) as Record<string, unknown>)).posts as Record<string, number> | undefined;
   const at = posts?.[item.finalUrl || item.url] ?? posts?.[item.url];
@@ -198,12 +271,12 @@ const API = /^(text|application)\/[^;]*\+(json|xml)\s*(;|$)/i;
 const PAGE_EXT = /^(html?|xhtml|shtml|css|m?js|json|xml)$/;
 
 /** C-01/C-02/C-04/C-05: catch only what the user clicked, with a GET, of the size, and a file (mode all) or a listed type. "" = catch */
-async function decide(item: chrome.downloads.DownloadItem): Promise<string> {
+async function decide(item: chrome.downloads.DownloadItem, form = false): Promise<string> {
   const p = await hello();
   if (!p) return "offline";
   if (!p.enabled) return "disabled";
   const pre = await early(item, p.bypass);
-  if (pre) return pre;
+  if (pre && !(form && pre === "post")) return pre;
   const c = cheap(item, p);
   if (c) return c;
   const key = keyOf(item);
@@ -264,7 +337,7 @@ async function withName(item: chrome.downloads.DownloadItem): Promise<chrome.dow
 // handled: B-05, a restarted worker never sends the same download twice. holding: downloads this worker paused
 // and has not settled yet; a worker that died while holding one resumes it on start (never lose both).
 // went: the last 10 downloads left to the browser for a reason that was not the user's own choice.
-type Went = { name: string; why: string; at: number };
+type Went = { name: string; why: string; at: number; host?: string };
 const handled = new Set<number>();
 const holding = new Set<number>();
 let went: Went[] = [];
@@ -328,7 +401,8 @@ async function leave(item: chrome.downloads.DownloadItem, why: string, paused: b
   if (paused) why = (await unpause(item)) || why;
   holding.delete(item.id);
   if (why && !SILENT.has(why)) {
-    went = [{ name: nameOf(item).slice(0, 200), why, at: Date.now() }, ...went].slice(0, 10);
+    // a form's download names its site: the popup offers to let GDM take that site's form downloads
+    went = [{ name: nameOf(item).slice(0, 200), why, at: Date.now(), ...(why === "post" ? { host: hostOf(item.url) } : {}) }, ...went].slice(0, 10);
     notice = true;
     void badges();
   }
@@ -346,7 +420,9 @@ async function caught(created: chrome.downloads.DownloadItem) {
   // pausing a download GDM will not take is a risk for nothing (a server without Range support may not resume
   // it), so a fresh policy's cheap rules run first; with no fresh policy it is paused and GDM is asked
   const p = policy && Date.now() - lastHello < 60_000 ? policy : null;
-  const pre = (await early(created)) || (p ? (p.enabled ? cheap(created, p, true) : "disabled") : "");
+  const first = await early(created);
+  const form = first === "post" ? await formFor(created) : null;
+  const pre = (form ? "" : first) || (p ? (p.enabled ? cheap(created, p, true) : "disabled") : "");
   if (pre) return leave(created, pre, false);
   // pause BEFORE anything waits on GDM: a small file must not finish in the browser meanwhile
   try {
@@ -357,8 +433,9 @@ async function caught(created: chrome.downloads.DownloadItem) {
   holding.add(created.id);
   await save();
   const item = await withName(created);
-  const why = await decide(item);
+  const why = await decide(item, !!form);
   if (why) return leave(item, why, true);
+  if (form) return takeForm(item, form);
   const hid = crypto.randomUUID();
   const url = item.finalUrl || item.url;
   const storeId = (item as { cookieStoreId?: string }).cookieStoreId;
@@ -375,6 +452,52 @@ async function caught(created: chrome.downloads.DownloadItem) {
     return leave(item, "noanswer", true);
   }
   if (!r.ok) return leave(item, "refused", true);
+  return handOver(item, hid);
+}
+
+/** a form's download (IDM parity, a site the user allowed): GDM sends the form once itself. The browser's copy
+ * stays paused until GDM says its own copy is on disk ("taken"); refused, no answer or too slow: the browser keeps
+ * it and GDM drops its row. The message is never sent twice (a second send could repeat what the form does). */
+async function takeForm(item: chrome.downloads.DownloadItem, form: Form) {
+  const end = Date.now() + HOLD;
+  const hid = crypto.randomUUID();
+  const url = item.url;
+  const storeId = (item as { cookieStoreId?: string }).cookieStoreId;
+  const msg = {
+    t: "handoffpost",
+    hid,
+    url,
+    referrer: /^https?:/.test(item.referrer) ? item.referrer : null,
+    name: nameOf(item) || null,
+    size: item.totalBytes > 0 ? item.totalBytes : null,
+    mime: item.mime || null,
+    cookie: (await cookieFor(url, storeId)) ?? null,
+    ua: navigator.userAgent,
+    ctype: form.ctype,
+    body: b64(form.body!),
+  };
+  form.body!.fill(0);
+  const r = await send(msg, Math.max(1000, end - Date.now()));
+  if (!r) {
+    void send({ t: "dup", hid }, 10_000);
+    return leave(item, "noanswer", true);
+  }
+  if (!r.ok) return leave(item, r.error === "rejected" ? "post" : "refused", true); // a GDM without form downloads
+  let st = r.state;
+  while (st === "waiting" && Date.now() < end) {
+    await new Promise((ok) => setTimeout(ok, 400));
+    const s = await send({ t: "poststate", hid }, 3000);
+    if (s?.ok) st = s.state;
+  }
+  if (st !== "taken") {
+    void send({ t: "dup", hid }, 10_000); // too slow: GDM's copy goes, the browser's stays
+    return leave(item, st === "refused" ? "post-refused" : "noanswer", true);
+  }
+  return handOver(item, hid);
+}
+
+/** GDM has the download: the browser's copy is cancelled, unless the browser had really finished it already */
+async function handOver(item: chrome.downloads.DownloadItem, hid: string) {
   let cancelled = true;
   try {
     await chrome.downloads.cancel(item.id);

@@ -23,3 +23,5 @@ li { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; }
 .streams .btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-block: .2em; }
 li .meta { flex: none; } /* a long file name is cut, never its state or time */
+li.col { flex-direction: column; gap: 4px; }
+.meta.wrap { white-space: normal; }

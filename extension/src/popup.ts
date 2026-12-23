@@ -93,7 +93,27 @@ void (async () => {
   get.onclick = () => chrome.tabs.create({ url: "https://gdm.goldeniq.app/download" });
   // downloads the browser kept for a reason the user did not choose (never fail silently)
   const wl = $("went");
-  for (const w of (r?.went as { name: string; why: string; at: number }[] | undefined) ?? []) {
+  const forms: string[] = ((await chrome.storage.local.get("formSites")).formSites as string[] | undefined) ?? [];
+  const offered = new Set<string>();
+  const formButton = (h: string) => {
+    const li = document.createElement("li");
+    li.className = "col";
+    const b = document.createElement("button");
+    b.className = "btn";
+    b.textContent = chrome.i18n.getMessage("formsAllow", [h]);
+    const note = document.createElement("span");
+    note.className = "meta wrap";
+    note.textContent = msg("formsAllowS");
+    b.onclick = async () => {
+      const cur = ((await chrome.storage.local.get("formSites")).formSites as string[] | undefined) ?? [];
+      await chrome.storage.local.set({ formSites: [...cur.filter((x) => x !== h), h].slice(-200) });
+      b.disabled = true;
+      b.textContent = chrome.i18n.getMessage("formsAllowed", [h]);
+    };
+    li.append(b, note);
+    return li;
+  };
+  for (const w of (r?.went as { name: string; why: string; at: number; host?: string }[] | undefined) ?? []) {
     const li = document.createElement("li");
     const a = document.createElement("span");
     const why = msg("why_" + w.why.replace("-", "_")) || w.why;
@@ -104,8 +124,24 @@ void (async () => {
     b.textContent = new Date(w.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     li.append(a, b);
     wl.append(li);
+    // a form's download: GDM may take this site's form downloads from now on (it sends the form once more)
+    if (w.why === "post" && w.host && !forms.includes(w.host) && !offered.has(w.host)) {
+      offered.add(w.host);
+      wl.append(formButton(w.host));
+    }
   }
   wl.hidden = !wl.childElementCount;
+  if (host && forms.includes(host)) {
+    const stop = document.createElement("button");
+    stop.className = "btn";
+    stop.textContent = msg("formsOn");
+    stop.onclick = async () => {
+      const cur = ((await chrome.storage.local.get("formSites")).formSites as string[] | undefined) ?? [];
+      await chrome.storage.local.set({ formSites: cur.filter((x) => x !== host) });
+      stop.remove();
+    };
+    site.after(stop);
+  }
   // IDM's "get from browser": this browser's own proxy (a VPN extension's too) becomes GDM's after [Use it] in GDM
   const px = $("proxy") as HTMLButtonElement;
   const pm = $("proxyMsg");

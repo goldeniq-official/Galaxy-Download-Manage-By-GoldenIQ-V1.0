@@ -39,11 +39,21 @@ const until = async (f, ms = 10_000) => {
   return false;
 };
 
+const posts = []; // every form the server got: [path, body]
 const srv = http.createServer((q, r) => {
   const u = new URL(q.url, "http://x");
   if (u.pathname === "/") {
     r.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    return r.end(`<!doctype html><a id=a href="/f/one.bin">one</a> <a id=b href="/f/two.bin">two</a> <a id=c href="/f/bad%E0.bin">bad</a> <a id=f href="ftp://ftp.example.org/pub/a.iso">ftp</a>`);
+    return r.end(`<!doctype html><a id=a href="/f/one.bin">one</a> <a id=b href="/f/two.bin">two</a> <a id=c href="/f/bad%E0.bin">bad</a> <a id=f href="ftp://ftp.example.org/pub/a.iso">ftp</a>
+      <form id=p1 method=post action="/post/r1.bin"><input name=q value="a b&c"><input name=q value=2><button id=s1>1</button></form>
+      <form id=p2 method=post action="/post/r2.bin"><input name=q value=x><button id=s2>2</button></form>
+      <form id=p3 method=post action="/post/r3.bin"><input name=q value=y><button id=s3>3</button></form>
+      <form id=p4 method=post enctype="multipart/form-data" action="/post/r4.bin"><input name=t value=z><input type=file name=f id=ff><button id=s4>4</button></form>`);
+  }
+  if (q.method === "POST") {
+    let b = "";
+    q.on("data", (c) => (b += c));
+    q.on("end", () => posts.push([u.pathname, b.length > 200 ? "(file)" : b]));
   }
   // paced: GDM's (stubbed) answer arrives while the browser is still downloading
   r.writeHead(200, { "content-type": "application/octet-stream", "content-length": 4 * 1024 * 1024 });
@@ -71,10 +81,13 @@ try {
   const stub = (mode) =>
     sw.evaluate((mode) => {
       globalThis.__sent = [];
-      const pol = { ok: true, catch: { enabled: mode !== "off", exts: ["bin"], min_kb: 1, skip: [], force: "ctrl", bypass: "alt", video: false } };
+      const pol = { ok: true, catch: { enabled: mode !== "off", mode: mode.startsWith("post") ? "all" : "list", exts: ["bin"], min_kb: 1, skip: [], force: "ctrl", bypass: "alt", video: false } };
+      let polls = 0;
       chrome.runtime.sendNativeMessage = (_h, m) => {
         globalThis.__sent.push(m);
         if (m.t === "hello") return Promise.resolve(pol);
+        if (m.t === "handoffpost") return Promise.resolve({ ok: true, id: "jp", state: "waiting" });
+        if (m.t === "poststate") return Promise.resolve({ ok: true, ...(mode === "post-refuse" ? { state: "refused", why: "post-refused: http 403" } : { state: ++polls < 3 ? "waiting" : "taken" }) });
         if (m.t === "handoff" && mode === "silent") return new Promise(() => {});
         if (mode === "old" && "ua" in m) return Promise.resolve({ ok: false, error: "rejected" });
         if (mode === "refuse" && m.t === "links") return Promise.resolve({ ok: false, error: "rejected" });
@@ -155,6 +168,41 @@ try {
   check((await ftpClick("refuse")).length === 2, "a GDM that refuses ftp links (older): asked twice (with and without ua), not taken");
   check((await ftpClick("none")).length === 1, "GDM answered but added nothing (count 0, known 0): not taken");
   check((await ftpClick("ok", ["Alt"])).length === 0, "with the bypass key (Alt) an ftp link is not taken");
+
+  // 4c. a download that is a form's answer (IDM parity): the browser keeps it unless the user allowed the site; then
+  // GDM gets the form's bytes ONCE and the browser's copy is cancelled only after GDM says "taken"
+  const host = new URL(base).host;
+  const submit = async (mode, btn) => {
+    await stub(mode);
+    await page.goto(base);
+    await page.click(btn);
+    await sleep(500);
+  };
+  await submit("post", "#s1");
+  await until(async () => (await state("r1.bin")).includes("complete"), 15_000);
+  check(!(await sent()).some((m) => m.t === "handoffpost") && (await state("r1.bin")).includes("complete"), "a site not allowed: the browser keeps the form's file, nothing sent to GDM");
+  const went = await sw.evaluate(() => chrome.storage.session.get("went"));
+  check(went.went?.[0]?.why === "post" && went.went[0].host === host, `listed with its site for the popup's button (${JSON.stringify(went.went?.[0])})`);
+
+  await sw.evaluate((h) => chrome.storage.local.set({ formSites: [h] }), host);
+  await submit("post", "#s2");
+  await until(async () => (await sent()).some((m) => m.t === "poststate") && (await state("r2.bin")).length === 0, 15_000);
+  const hp = (await sent()).filter((m) => m.t === "handoffpost");
+  check(hp.length === 1 && Buffer.from(hp[0].body, "base64").toString() === "q=x" && hp[0].ctype === "application/x-www-form-urlencoded" && hp[0].cookie === "sid=S1", `allowed: GDM gets the form once, its bytes and type (${JSON.stringify(hp.map((m) => [m.ctype, m.body]))})`);
+  check((await state("r2.bin")).length === 0, "GDM said taken: the browser's copy is gone");
+
+  await submit("post-refuse", "#s3");
+  await until(async () => (await sent()).some((m) => m.t === "dup") && (await state("r3.bin")).includes("complete"), 20_000);
+  check((await state("r3.bin")).includes("complete") && (await sent()).filter((m) => m.t === "handoffpost").length === 1, "GDM's send refused: the browser's copy finishes, the form went to GDM once");
+
+  await stub("post");
+  await page.goto(base);
+  fs.writeFileSync(path.join(prof, "up.txt"), "x".repeat(300));
+  await page.setInputFiles("#ff", path.join(prof, "up.txt"));
+  await page.click("#s4");
+  await until(async () => (await state("r4.bin")).includes("complete"), 15_000);
+  check(!(await sent()).some((m) => m.t === "handoffpost") && (await state("r4.bin")).includes("complete"), "a form with a file: never leaves the browser, even on an allowed site");
+  check(posts.filter(([p]) => p === "/post/r2.bin").length === 1, `the server got the form once from the browser (GDM's own send is stubbed): ${JSON.stringify(posts)}`);
 
   // 5. an older GDM rejects the new fields: the message is sent again without them
   await stub("old");

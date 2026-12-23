@@ -132,5 +132,20 @@
   },
   "proxy_offline": {
     "message": "GDM is not running"
+  },
+  "formsAllow": {
+    "message": "Let GDM take form downloads from $1"
+  },
+  "formsAllowed": {
+    "message": "GDM takes form downloads from $1"
+  },
+  "formsAllowS": {
+    "message": "GDM sends the form once more to download the file. Only for forms where that is harmless (reports, exports), never for orders or payments."
+  },
+  "formsOn": {
+    "message": "GDM takes form downloads from this site: stop"
+  },
+  "why_post_refused": {
+    "message": "the site did not send the file to GDM again, so the browser kept it"
   }
 }

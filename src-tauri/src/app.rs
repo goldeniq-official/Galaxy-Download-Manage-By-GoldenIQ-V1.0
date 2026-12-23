@@ -1605,6 +1605,7 @@ impl App {
             let s = lock(&self.engine.store);
             (s.queue_of(id), s.rows(&[id.to_string()])?.pop().and_then(|r| r.description))
         };
+        let post = crate::post::is_post(&self.engine, id); // a form's row stays one: never fetched with a GET
         // only the letter case changes: the old row holds that very name, so it goes first (the folder is known good)
         let in_place = same_dir(&dir, &j.dir) && name.to_lowercase() == j.name.to_lowercase();
         if in_place {
@@ -1629,6 +1630,9 @@ impl App {
             }
             if about.is_some() {
                 s.set_description(&nid, about.as_deref())?;
+            }
+            if post {
+                s.conn.execute("UPDATE jobs SET flags = flags | ?2 WHERE id = ?1", (&nid, gdm_core::store::POST_ONCE)).map_err(|e| e.to_string())?;
             }
         }
         if !in_place {

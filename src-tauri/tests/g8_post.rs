@@ -155,6 +155,10 @@ async fn a_form_is_sent_once_never_again_and_never_kept() {
     assert_eq!(a.engine.job(&id).unwrap().state, "paused");
     assert!(a.engine.job(&id).unwrap().error_code.unwrap().starts_with("post-again"));
     assert_eq!(log.lock().unwrap().len(), 1, "never a second POST");
+    // moved to another folder (Change folder): still a form's row, still never fetched with a GET
+    std::fs::create_dir_all(d.join("other")).unwrap();
+    let moved = a.relocate(&id, d.join("other"), "moved.zip".into()).await.unwrap();
+    assert!(is_post(&a.engine, &moved));
 
     // the form's bytes are nowhere on disk (database, logs)
     drop(a);

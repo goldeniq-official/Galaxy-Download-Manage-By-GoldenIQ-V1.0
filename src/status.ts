@@ -63,6 +63,11 @@ export function view(r: Row, live?: Live): View {
       return { key: "ftpInsecure", tone: "err" };
     case "ftp-missing":
       return { key: "gone", tone: "err", action: "retry" };
+    // a form's download (POST): GDM sent the form once and never sends it again; the page sends it anew
+    case "post-again":
+      return { key: "postAgain", tone: "warn", action: "openBrowser" };
+    case "post-broken":
+      return { key: "postBroken", tone: "err", action: "openBrowser" };
     case "media-expired":
       return { key: "mediaExpired", tone: "warn", action: "openBrowser", bar, barTone: "warn" };
     case "media-manifest":

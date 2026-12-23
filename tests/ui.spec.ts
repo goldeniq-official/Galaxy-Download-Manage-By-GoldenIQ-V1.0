@@ -1275,6 +1275,10 @@ test("FTP (IDM parity): an ftp:// link is accepted, and an FTP row says what wen
   await expect(page.locator(".row", { hasText: "debian-13.iso" })).toContainText("no encryption, so your password is not sent");
   await expect(page.locator(".row", { hasText: "course-pack.zip" })).toContainText("The FTP server refused the login");
   await expect(page.locator(".row", { hasText: "old-driver.exe" })).toContainText("no longer on the server");
+  // a form's download (POST) is never sent twice by GDM: the row sends the user to the page
+  await expect(page.locator(".row", { hasText: "sales-export.csv" })).toContainText("came from a form");
+  await expect(page.locator(".row", { hasText: "statement-2026.pdf" })).toContainText("broke off");
+  await expect(page.locator(".row", { hasText: "sales-export.csv" }).getByRole("button", { name: "Open in browser" })).toBeVisible();
   await page.keyboard.press("Control+n");
   const dlg = page.getByRole("dialog");
   await expect(dlg).toContainText("Link (http, https or ftp)");

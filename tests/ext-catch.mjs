@@ -3,6 +3,9 @@
 // with a fake `chrome` (timers 100x faster). node tests/ext-catch.mjs
 import fs from "node:fs";
 import vm from "node:vm";
+import { URLSearchParams } from "node:url";
+import { TextEncoder } from "node:util";
+import { btoa } from "node:buffer";
 import { webcrypto } from "node:crypto";
 import ts from "typescript";
 
@@ -17,10 +20,11 @@ const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const POL = { enabled: true, exts: ["zip", "exe"], min_kb: 100, skip: [], force: "ctrl", bypass: "alt" };
 
 /** answer(msg, n) gives GDM's reply to the n-th message of that type (undefined = never answers) */
-function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false, resumeFails = false, resumeStuck = false, pol = POL, up = () => true } = {}) {
+function world({ answer = () => ({ ok: true }), session = {}, local = {}, pauseFails = false, resumeFails = false, resumeStuck = false, pol = POL, up = () => true } = {}) {
   const st = {}; // id -> state the fake browser reports
   const items = {};
   const log = [];
+  const msgs = [];
   const ev = () => ({ fns: [], addListener(f) { this.fns.push(f); } });
   const count = {};
   const ok = () => Promise.resolve();
@@ -30,6 +34,7 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
       getManifest: () => ({ version: "1" }),
       sendNativeMessage: (_h, m) => {
         log.push(m.t === "handoff" ? `handoff:${m.hid}` : m.quiet ? `${m.t}:quiet` : m.t);
+        msgs.push(m);
         count[m.t] = (count[m.t] ?? 0) + 1;
         const r = m.t === "hello" ? (up(m) ? { ok: true, catch: pol } : { ok: false, error: "offline" }) : answer(m, count[m.t]);
         return r === undefined ? new Promise(() => {}) : Promise.resolve(r);
@@ -37,13 +42,13 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
       onMessage: ev(), onInstalled: ev(), onStartup: ev(),
     },
     storage: {
-      local: { get: async () => ({}), set: ok },
+      local: { get: async () => ({ ...local }), set: async (v) => Object.assign(local, v) },
       session: { get: async () => ({ ...session }), set: async (v) => Object.assign(session, v) },
       onChanged: ev(),
     },
     action: { setBadgeText: (b) => (log.push(`badge:${b.text}`), ok()) },
     tabs: { query: async () => [], onRemoved: ev(), onUpdated: ev() },
-    webRequest: { onBeforeRequest: ev(), onHeadersReceived: ev() },
+    webRequest: { onBeforeRequest: ev(), onBeforeSendHeaders: ev(), onHeadersReceived: ev() },
     contextMenus: { onClicked: ev(), removeAll() {}, create() {} },
     cookies: { getAll: async () => [] },
     i18n: { getMessage: (k) => k },
@@ -58,14 +63,20 @@ function world({ answer = () => ({ ok: true }), session = {}, pauseFails = false
       erase: (q) => (log.push(`erase:${q.id}`), ok()),
     },
   };
-  const ctx = vm.createContext({ chrome, navigator: { userAgent: "UA" }, crypto: webcrypto, URL, console, setTimeout: (f, ms) => setTimeout(f, (ms ?? 0) / 100), BUILD: "chrome" });
+  const ctx = vm.createContext({ chrome, navigator: { userAgent: "UA" }, crypto: webcrypto, URL, URLSearchParams, TextEncoder, btoa, console, setTimeout: (f, ms) => setTimeout(f, (ms ?? 0) / 100), BUILD: "chrome" });
   vm.runInContext(js, ctx);
   const click = (url, key = null) => chrome.runtime.onMessage.fns[0]({ t: "click", url, key }, { id: "me" });
-  const net = (url, method) => chrome.webRequest.onBeforeRequest.fns[0]({ tabId: 1, url, method });
+  const net = (url, method) => chrome.webRequest.onBeforeRequest.fns[0]({ tabId: 1, url, method, type: "main_frame", requestId: "r" + Math.random() });
+  // a form sent by the page: its body as Chromium gives it (formData or raw), then its Content-Type
+  const form = (url, requestBody, ctype) => {
+    const requestId = "f" + Math.random();
+    chrome.webRequest.onBeforeRequest.fns[0]({ tabId: 1, url, method: "POST", type: "main_frame", requestId, requestBody });
+    chrome.webRequest.onBeforeSendHeaders.fns[0]({ tabId: 1, url, method: "POST", requestId, requestHeaders: [{ name: "Content-Type", value: ctype }] });
+  };
   const create = (it) => chrome.downloads.onCreated.fns[0]((items[it.id] = it));
   // Chromium's question "what name?": the download cannot finish before the answer
   const name = (it) => chrome.downloads.onDeterminingFilename.fns[0](it, () => log.push(`named:${it.id}`));
-  return { ctx, log, session, click, net, create, name, items, chrome };
+  return { ctx, log, msgs, session, local, click, net, form, create, name, items, chrome };
 }
 const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filename: "a.zip", referrer: "", mime: "application/zip", fileSize: 0, totalBytes: 0, state: "in_progress", incognito: false, ...o });
 
@@ -337,6 +348,66 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   check(r.streams.filter((s) => s.url === "https://cdn.test/play?id=7" && s.kind === "m3u8").length === 1, "V1: a playlist found when the list is full takes an old single file's place, once");
   check(r.streams.some((s) => s.url.endsWith("/MASTER.M3U8") && s.kind === "m3u8"), "V1: MASTER.M3U8 is a playlist (any case)");
   check(!r.streams.some((s) => /post\.m3u8|old\.m3u8x/.test(s.url)), "V1: a POST and a late answer to the page being left are not listed");
+}
+
+// ---- downloads that are a form's answer (IDM parity): GDM sends the form once, only on a site the user allowed ----
+{
+  const U = "https://h.test/export";
+  const fd = { q: ["a b&c", "2"], z: ["ខ្មែរ"] };
+  const urlenc = "application/x-www-form-urlencoded";
+  const postDl = (o) => dl({ url: U, finalUrl: U, filename: "r.zip", ...o });
+  const taken = (m, n) => (m.t === "handoffpost" ? { ok: true, state: "waiting" } : m.t === "poststate" ? { ok: true, state: n < 2 ? "waiting" : "taken" } : { ok: true });
+
+  let w = world({ answer: taken });
+  w.form(U, { formData: fd }, urlenc);
+  await w.create(postDl({}));
+  check(!w.log.includes("handoffpost") && !w.log.includes("pause:1") && w.session.went?.[0]?.why === "post" && w.session.went[0].host === "h.test", `a site not allowed: the browser keeps the form's file, named with its site for the popup (${w.log.join(" ")})`);
+
+  w = world({ answer: taken, local: { formSites: ["h.test"] } });
+  w.form(U, { formData: fd }, urlenc);
+  await w.create(postDl({}));
+  const hp = w.msgs.find((m) => m.t === "handoffpost");
+  check(!!hp && Buffer.from(hp.body, "base64").toString() === new URLSearchParams([["q", "a b&c"], ["q", "2"], ["z", "ខ្មែរ"]]).toString() && hp.ctype === urlenc, "allowed: the form's fields go to GDM as the browser encodes them");
+  check(w.log.filter((x) => x === "handoffpost").length === 1 && w.log.indexOf("cancel:1") > w.log.lastIndexOf("poststate"), `the browser's copy is cancelled only after GDM says "taken" (${w.log.join(" ")})`);
+
+  w = world({ answer: (m) => (m.t === "handoffpost" ? { ok: true, state: "waiting" } : m.t === "poststate" ? { ok: true, state: "refused", why: "post-refused: http 403" } : { ok: true }), local: { formSites: ["h.test"] } });
+  w.form(U, { formData: fd }, urlenc);
+  await w.create(postDl({}));
+  check(w.log.includes("resume:1") && !w.log.includes("cancel:1") && w.log.includes("dup") && w.session.went?.[0]?.why === "post-refused", `GDM's send refused (an expired token): the browser's copy goes on (${w.log.join(" ")})`);
+
+  w = world({ answer: (m) => (m.t === "handoffpost" ? undefined : { ok: true }), local: { formSites: ["h.test"] } });
+  w.form(U, { formData: fd }, urlenc);
+  await w.create(postDl({}));
+  check(w.log.filter((x) => x === "handoffpost").length === 1 && w.log.includes("resume:1") && w.log.includes("dup"), `no answer: never sent a second time, the browser keeps it (${w.log.join(" ")})`);
+
+  w = world({ answer: taken, local: { formSites: ["h.test"] } });
+  w.form(U, { raw: [{ bytes: new TextEncoder().encode("--b\r\n").buffer }, { file: "C:\\x\\secret.txt" }] }, "multipart/form-data; boundary=b");
+  await w.create(postDl({}));
+  check(!w.log.includes("handoffpost") && w.session.went?.[0]?.why === "post", "a form with a file (multipart): never leaves the browser");
+
+  w = world({ answer: taken, local: { formSites: ["h.test"] } });
+  w.form(U, { formData: fd }, urlenc);
+  w.net(U, "GET");
+  await w.create(postDl({}));
+  check(!w.log.includes("handoffpost") && !w.log.some((x) => x.startsWith("handoff:")) && w.session.went?.[0]?.why === "post", "a link to the same address after the form: neither sent as a form nor taken as a link");
+
+  w = world({ answer: taken, local: { formSites: ["h.test"] } });
+  w.form(U, { formData: fd }, urlenc);
+  w.form(U, { formData: { q: ["other"] } }, urlenc);
+  await w.create(postDl({}));
+  check(!w.log.includes("handoffpost") && w.session.went?.[0]?.why === "post", "two forms to one address: which one is this? the browser keeps it");
+
+  w = world({ answer: taken, local: { formSites: ["h.test"] } });
+  w.form(U, { raw: [{ bytes: new TextEncoder().encode("t=y\r\n").buffer }] }, "text/plain");
+  await w.create(postDl({}));
+  const tp = w.msgs.find((m) => m.t === "handoffpost");
+  check(!!tp && Buffer.from(tp.body, "base64").toString() === "t=y\r\n", "a text/plain form: its exact bytes");
+
+  w = world({ answer: taken, local: { formSites: ["h.test"] } });
+  w.form(U, { formData: fd }, urlenc);
+  await w.create(postDl({ id: 2 }));
+  await w.create(postDl({ id: 3 }));
+  check(w.log.filter((x) => x === "handoffpost").length === 1, "one form, one send: a second download of that address finds no form");
 }
 
 console.log(fails ? `${fails} FAILED` : "ALL PASS");

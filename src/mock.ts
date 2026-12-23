@@ -172,6 +172,8 @@ function scene(): Row[] {
         row("course-pack.zip", "paused", 40 * MB, 10 * MB, { url: "ftps://files.example.edu/course-pack.zip", error_code: "ftp-login: 530" }),
         row("old-driver.exe", "failed", null, 0, { url: "ftp://ftp.example.org/old-driver.exe", error_code: "ftp-missing" }),
         row("quarterly-figures.xlsx", "paused", null, 0, { url: "http://share.corp.example/finance/quarterly-figures.xlsx", error_code: "Auth: windows-login" }),
+        row("sales-export.csv", "paused", 9 * MB, 3 * MB, { url: "https://reports.example.com/export", error_code: "post-again: the form is not sent twice" }),
+        row("statement-2026.pdf", "failed", 2 * MB, MB, { url: "https://bank.example.com/statement", error_code: "post-broken: net: the answer ended at 1048576 of 2097152" }),
       ];
     case "big":
       return Array.from({ length: 10_000 }, (_, i) => row(i % 97 === 0 ? `មេរៀនគណិតវិទ្យា-${i}.pdf` : `setup-tool-${i}.zip`, "complete", 1_000_000 + i, 1_000_000 + i));
