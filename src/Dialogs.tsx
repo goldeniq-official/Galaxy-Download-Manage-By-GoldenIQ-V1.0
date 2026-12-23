@@ -61,7 +61,7 @@ export function G7Dialogs() {
   if (dlg.k === "import") return <ImportDialog pv={dlg.pv} />;
   if (dlg.k === "refresh") return <RefreshDialog id={dlg.id} />;
   if (dlg.k === "url") return <UrlDialog id={dlg.id} />;
-  if (dlg.k === "grab") return <GrabberDialog />;
+  if (dlg.k === "grab") return <GrabberDialog key={dlg.project ?? "new"} project={dlg.project} />;
   return <VideoDialog initial={dlg.url} auto={dlg.auto} />;
 }
 

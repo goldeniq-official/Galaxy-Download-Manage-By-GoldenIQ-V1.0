@@ -23,9 +23,29 @@
 - **ដែនកំណត់ (ការពារអន្ទាក់ crawler):** 1 000 ទំព័រ (អតិបរមា 5 000), 5 000 សំណើ, ទំព័រ 100 MB សរុប (2 MB ក្នុងមួយទំព័រ), 15 នាទី, 50 000 អាសយដ្ឋាន, 50 កំណែ query ក្នុងមួយ path, path ដែលដដែលម្ដងហើយម្ដងទៀត (≥ 3 ដង) ត្រូវរំលង, មួយទំព័រក្នុងមួយវិនាទីក្នុងមួយគេហទំព័រ (ឬយឺតជាងនេះ បើ robots.txt សុំ)។
 - **ថត:** ពេល "រក្សារចនាសម្ព័ន្ធ" ឈ្មោះថតនីមួយៗត្រូវបានសម្អាត (`..`, `:`, `\`, ឈ្មោះ CON ...) ហើយ junction/symbolic link ក្នុងថតត្រូវបដិសេធ ដូច្នេះគ្មានឯកសារណាត្រូវសរសេរក្រៅថតដែលអ្នកជ្រើសឡើយ។
 
+## ទំហំឯកសារ
+
+ជំហានទី ៤ មាន **ទំហំឯកសារតិចបំផុត (KB)** និង **ទំហំឯកសារធំបំផុត (MB)** (0 = គ្មាន)។ GDM សួរម៉ាស៊ីនមេពីទំហំ (សុំតែបៃទី ១) មុនរាយឯកសារ; ឯកសារដែលម៉ាស៊ីនមេមិនប្រាប់ទំហំ នៅតែត្រូវបានរាយ។ **«រកឯកសារតែលើគេហទំព័រនេះ»** រំលងឯកសារដែលនៅលើ host ផ្សេង។
+
+## Project (រក្សាទុក បើកម្ដងទៀត)
+
+- វាយ **ឈ្មោះគម្រោង** នៅជំហានទី ១ ⇒ ការកំណត់ និងបញ្ជីឯកសារ (ព្រមទាំងការធីក) ត្រូវបានរក្សាទុក។ Project បង្ហាញនៅរបារខាងឆ្វេង ក្រោម **គម្រោងចាប់ពីគេហទំព័រ**។
+- ចុចស្ដាំលើ project: **បើក** (បញ្ជីដដែល; **រុករកម្ដងទៀត** រកឯកសារថ្មី ដោយរក្សាការធីកចាស់), **កំណត់ពេល…**, **លុបគម្រោង** (ការទាញយករបស់វានៅដដែល)។
+- ឯកសារដែលបានបញ្ចូលរួច មិនត្រូវបានបញ្ចូលម្ដងទៀតទេ។
+- ពាក្យសម្ងាត់មិនត្រូវបានរក្សាក្នុង project ទេ: ធីក **ចងចាំ login នេះ** ⇒ វាត្រូវបានរក្សាក្នុង login គេហទំព័ររបស់ GDM (Windows Credential Manager)។
+
+## កាលវិភាគ (ដូច IDM)
+
+**កំណត់ពេល…** បង្កើតជួរផ្ទាល់របស់ project (សាកឯកសារនីមួយៗ ២ ដង ដូច IDM) ហើយបើកវាក្នុងកម្មវិធីកែជួរ: ម៉ោងចាប់ផ្ដើម/ឈប់ ថ្ងៃ ធ្វើសមកាលកម្មរៀងរាល់ N នាទី និងសកម្មភាពពេលចប់។ **«អ្វីដែលការចាប់ផ្ដើមជួរនេះធ្វើមុនគេ»**:
+- រុករកគេហទំព័រ រួចទាញយកឯកសារថ្មីផងដែរ (លំនាំដើម);
+- រុករកគេហទំព័រតែប៉ុណ្ណោះ (ឯកសារថ្មីត្រូវបានរាយ មិនទាញយក);
+- ទាញយកតែឯកសារដែលបានធីក (មិនរុករក)។
+
+ចុច **ឈប់ជួរ** ពេលកំពុងរុករក ⇒ ការរុករកឈប់។ បើរុករកមិនបាន (គេហទំព័រ login ឬថត) GDM ប្រាប់ ហើយឯកសារដែលបានធីកនៅតែទាញយក។
+
 ## អ្វីដែលមិនទាន់មាន (កំណែនេះ)
 
-រក្សា project ទុកបើកម្ដងទៀត, កាលវិភាគ/sync របស់ grabber, បម្លែង link ទៅជា local (មើលក្រៅបណ្ដាញ), តម្រងទំហំឯកសារ, ការ render JavaScript, login តាម cookie/Digest។ (កត់ក្នុង `docs/decisions.md`)
+បម្លែង link ទៅជា local (មើលក្រៅបណ្ដាញ), ការ render JavaScript, login តាម browser (cookie)/Digest។ (កត់ក្នុង `docs/decisions.md`)
 
 ---
 
@@ -53,6 +73,26 @@ GDM then shows its progress (press **Stop** at any time) and the files it found,
 - **Limits (crawler traps):** 1 000 pages (5 000 maximum), 5 000 requests, 100 MB of pages in total (2 MB per page), 15 minutes, 50 000 addresses, 50 query variants per path, repeated path segments (3 times or more) skipped, one page per second per site (slower if robots.txt asks).
 - **Folders:** with "Keep the site's folder structure" every folder name is cleaned (`..`, `:`, `\`, names like CON ...) and junctions or symbolic links in the tree are refused, so nothing is written outside the folder you chose.
 
+## File size
+
+Step 4 has **Minimum file size (KB)** and **Maximum file size (MB)** (0 = none). GDM asks the server for the size (only the first byte) before it lists a file; a file whose server gives no size is still listed. **Search files on this site only** skips files on other hosts.
+
+## Projects (save and reopen)
+
+- Type a **Project name** in step 1: the settings and the file list (with its ticks) are saved. The project shows in the left rail under **Grabber projects**.
+- Right-click a project: **Open** (the same list; **Explore again** finds new files and keeps your ticks), **Schedule…**, **Delete project** (its downloads stay).
+- A file already added is never added twice.
+- Passwords are never stored in a project: tick **Remember this login** to keep it in GDM's site logins (Windows Credential Manager).
+
+## Schedule (as in IDM)
+
+**Schedule…** makes the project's own queue (two tries per file, as in IDM) and opens it in the queue editor: start and stop time, days, synchronise every N minutes, and the action when done. **What a start of this queue does first**:
+- explore the site, then download the new files too (default);
+- explore the site only (new files are listed, not downloaded);
+- download the ticked files only (no exploring).
+
+**Stop queue** while it explores stops the exploring. If exploring fails (the site, its login or its folder), GDM says so and the ticked files still download.
+
 ## Not in this version
 
-Saved projects to reopen, grabber schedule/sync, converting links for offline browsing, file size filters, rendering JavaScript, cookie/Digest logins. (Recorded in `docs/decisions.md`.)
+Converting links for offline browsing, rendering JavaScript, browser (cookie) or Digest logins. (Recorded in `docs/decisions.md`.)

@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type RefObject, type KeyboardEvent as RKE, type MouseEvent as RME } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { api, droppedLinks, errText, fileName, type QueueView, type Row, type Sel } from "./api";
+import { api, droppedLinks, errText, fileName, type GrabSummary, type QueueView, type Row, type Sel } from "./api";
 import { errSay, findRow, indexOf, isSel, listQ, PAGE, rowAt, selCount, selection, sortModel, useStore } from "./store";
 import { bytes, eta, isActive, isDone, speed, view, type Action, type View } from "./status";
 import type { Live } from "./api";
@@ -14,6 +14,7 @@ import { catIcon, ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, type Me
 import { Onboarding, SettingsView, useBrowsers } from "./Settings";
 import { Countdown, G7Dialogs, qName, QueueSelect, rememberDir } from "./Dialogs";
 import { SmartFolders } from "./SmartFolders";
+import { newQueue } from "./Queues";
 import i18n from "./i18n";
 import { version as VERSION } from "../package.json";
 
@@ -82,7 +83,7 @@ export default function App() {
 
 function Shell() {
   const { t, i18n } = useTranslation();
-  const { nav, setNav, settings, queues } = useStore();
+  const { nav, setNav, settings, queues, grabProjects } = useStore();
   const c = useStore((s) => s.counts);
   const setOpen = useStore((s) => s.settingsOpen);
   const [why, setWhy] = useState<string | null>(null);
@@ -116,6 +117,22 @@ function Shell() {
         { items: [q.state.active ? { label: t("q.stop"), onClick: () => void api.queueStop(q.def.id).then(after) } : { label: t("q.start"), onClick: () => void api.queueStart(q.def.id).then(after) }] },
         // IDM queue menu "Edit queue": its schedule, files, delete and "New queue" live in Settings > Queues
         { items: [{ label: t("q.edit"), onClick: () => useStore.getState().openSettings("queues", q.def.id) }] },
+      ],
+    });
+  const gMenu = (p: GrabSummary, x: number, y: number) =>
+    setMenu({
+      x,
+      y,
+      label: p.name,
+      groups: [
+        {
+          items: [
+            { label: t("grab.open"), onClick: () => useStore.getState().setDlg({ k: "grab", project: p.id }) },
+            { label: t("grab.schedule"), onClick: () => void scheduleProject(p).catch((e) => useStore.getState().say(e)) },
+          ],
+        },
+        // the project's settings and list go; its downloads and files stay
+        { items: [{ label: t("grab.del"), onClick: () => void api.grabProjectDelete(p.id).then(() => useStore.getState().refreshGrab(), (e) => useStore.getState().say(e)) }] },
       ],
     });
   return (
@@ -157,6 +174,10 @@ function Shell() {
                 </button>
               </div>
             ))}
+            {grabProjects.length > 0 && <div className="grp">{t("nav.grab")}</div>}
+            {grabProjects.map((p) => (
+              <NavBtn key={p.id} ic="globe" label={p.name} n={p.on} sel={false} onClick={() => useStore.getState().setDlg({ k: "grab", project: p.id })} onMenu={(x, y) => gMenu(p, x, y)} />
+            ))}
             <div className="sp" />
             <NavBtn ic="gear-six" label={t("nav.settings")} sel={setOpen} onClick={() => useStore.setState({ settingsOpen: true })} />
           </nav>
@@ -172,6 +193,22 @@ function Shell() {
       <Toasts />
     </>
   );
+}
+
+/** IDM "Schedule" on a grabber project: its own queue (two tries per file, as IDM's grabber), edited where every
+ * queue is (start, stop, days, synchronise every N minutes, when done) */
+async function scheduleProject(p: GrabSummary) {
+  const st = useStore.getState();
+  const qs = st.settings!.queues;
+  let qid = p.queue && qs.some((q) => q.id === p.queue) ? p.queue : null;
+  if (!qid) {
+    const q = newQueue(qs, p.name, false, 1);
+    await st.saveSettings({ queues: [...qs, q] });
+    await api.grabProjectSet(p.id, q.id, null);
+    await Promise.all([st.refreshGrab(), st.refreshQueues()]);
+    qid = q.id;
+  }
+  st.openSettings("queues", qid);
 }
 
 function NavBtn({ ic, label, n, sel, sub, onClick, onMenu, onRows }: { ic: string; label: string; n?: number; sel: boolean; sub?: boolean; onClick: () => void; onMenu?: (x: number, y: number) => void; onRows?: () => void }) {

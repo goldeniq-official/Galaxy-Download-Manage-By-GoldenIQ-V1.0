@@ -73,6 +73,10 @@ export interface GrabConfig {
   min_size: number; max_size: number; files_site_only: boolean;
 }
 export interface GrabFound { url: string; referrer: string; name: string; size: number | null; dup: boolean }
+/** a saved grabber project (IDM "Grabber projects"); `job` = the download a file became */
+export interface GrabItem extends GrabFound { on: boolean; job?: string | null }
+export interface GrabProject { id: string; name: string; cfg: GrabConfig; dir: string; keep: boolean; hide_dup: boolean; start_now: boolean; files: GrabItem[]; queue: string | null; round: string }
+export interface GrabSummary { id: string; name: string; start: string; files: number; on: number; queue: string | null; round: string }
 export interface GrabReport { files: GrabFound[]; pages: number; requests: number; bytes: number; stop: string; skipped: { url: string; reason: string }[] }
 export interface GrabProgress { pages: number; requests: number; files: number; bytes: number; url: string }
 export interface BatchPreview { count: number; first: string[]; needs_confirm: boolean }
@@ -153,11 +157,17 @@ export const api = {
   exportPick: () => call<string | null>("export_pick"),
   batchPreview: (b: Batch) => call<BatchPreview>("batch_preview", { b }),
   batchAdd: (b: Batch, confirmed: boolean, queue: string | null) => call<number>("batch_add", { b, confirmed, queue }),
-  grabRun: (cfg: GrabConfig, user: string | null, password: string | null) => call<GrabReport>("grab_run", { cfg, user, password }),
+  grabRun: (cfg: GrabConfig, user: string | null, password: string | null, remember = false) => call<GrabReport>("grab_run", { cfg, user, password, remember }),
   grabProgress: () => call<GrabProgress | null>("grab_progress"),
   grabCancel: () => call<void>("grab_cancel"),
   grabPickDir: (pick: boolean) => call<string>("grab_pick_dir", { pick }),
-  grabAdd: (files: GrabFound[], startUrl: string, keep: boolean, start: boolean) => call<number>("grab_add", { files, startUrl, keep, start }),
+  grabAdd: (files: GrabFound[], startUrl: string, keep: boolean, start: boolean, project: string | null = null) => call<number>("grab_add", { files, startUrl, keep, start, project }),
+  grabProjects: () => call<GrabSummary[]>("grab_projects"),
+  grabProjectOpen: (id: string) => call<GrabProject>("grab_project_open", { id }),
+  grabProjectSave: (id: string | null, name: string, cfg: GrabConfig, keep: boolean, hideDup: boolean, startNow: boolean, files: GrabItem[]) =>
+    call<string>("grab_project_save", { id, name, cfg, keep, hideDup, startNow, files }),
+  grabProjectDelete: (id: string) => call<void>("grab_project_delete", { id }),
+  grabProjectSet: (id: string, queue: string | null, round: string | null) => call<void>("grab_project_set", { id, queue, round }),
   refreshStart: (id: string) => call<void>("refresh_start", { id }),
   refreshPaste: (id: string, url: string) => call<void>("refresh_paste", { id, url }),
   refreshCandidate: (id: string) => call<Candidate | null>("refresh_candidate", { id }),

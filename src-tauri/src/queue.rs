@@ -101,6 +101,8 @@ pub struct QState {
     /// failed file -> when the queue may try it again
     #[serde(skip)]
     pub retry_at: HashMap<String, Instant>,
+    /// a grabber project's queue explores its site first (grabproj): nothing starts or finishes meanwhile
+    pub preparing: bool,
 }
 
 pub const COUNTDOWN: Duration = Duration::from_secs(60);
@@ -212,6 +214,17 @@ impl App {
                 tauri::async_runtime::spawn(async move { me.sync_round(&qid).await });
             }
         }
+        if let Some(pid) = crate::grabproj::owner(self, id) {
+            let gen = {
+                let mut qs = lock(&self.qstate);
+                let s = qs.entry(id.to_string()).or_default();
+                s.preparing = true;
+                s.gen
+            };
+            let me = self.clone();
+            let qid = id.to_string();
+            tauri::async_runtime::spawn(async move { me.grab_round(&qid, &pid, gen).await });
+        }
         self.bump();
         Ok(())
     }
@@ -236,6 +249,9 @@ impl App {
             s.deadline = None;
             s.action = None;
             s.next_round = None;
+            if std::mem::take(&mut s.preparing) {
+                crate::grab_cancel_crawl(); // a project's exploration stops with its queue
+            }
         }
         let ids = lock(&self.engine.store).queue_jobs(id).unwrap_or_default();
         for j in ids {
@@ -293,6 +309,9 @@ impl App {
                 lock(&self.qstate).entry(def.id.clone()).or_default().manual_stop = false;
                 return;
             }
+        }
+        if st.preparing {
+            return; // a grabber project explores first: its new files are not in the queue yet
         }
         if let Some(t) = st.next_round {
             if Instant::now() >= t {

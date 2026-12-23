@@ -24,7 +24,7 @@ ROWS = [
     ("Network", "Auth Basic/Digest/NTLM/Negotiate/Kerberos", "✓", "Basic/Digest/NTLM", "SSPI", "keep", "P2"),
     ("Network", "Site logins តាមថត", "✓", "—", "Credential Manager", "better", "P2"),
     ("Network", "Proxy: system, PAC, manual, SOCKS, bypass", "✓", "HTTP/SOCKS", "WinHTTP PAC + manual + SOCKS5", "keep", "P2"),
-    ("Network", "Proxy ពី browser ដែលចាប់", "✓", "—", "ឥឡូវ: proxy របស់ Windows (WinHTTP/PAC, sysproxy.rs) ដែល Chrome/Edge ប្រើតាមលំនាំដើម។ ការអាន proxy ផ្ទាល់របស់ browser (<code>proxy.settings.get</code>) ផ្លាស់ទៅ P3 (decisions 2026-11-13)", "partial", "P3"),
+    ("Network", "Proxy ពី browser ដែលចាប់", "✓", "—", "proxy របស់ Windows (WinHTTP/PAC, sysproxy.rs) ដែល Chrome/Edge ប្រើតាមលំនាំដើម + ប៊ូតុងក្នុង popup អាន proxy ផ្ទាល់របស់ browser (<code>proxy.settings.get</code>, ឧ. VPN extension) ⇒ ប្ដូរតែពេលអ្នកប្រើចុច [ប្រើវា] (decisions 2026-12-23)", "better", "P3"),
     ("Network", "Dial-up/RAS redial", "✓", "—", "រង់ចាំបណ្ដាញ + rasdial VPN (D4)", "owner", "P3"),
     ("Browser", "Chrome, Edge, Firefox, Opera, Brave, Vivaldi, fork", "✓", "✓ (ខ្វះ fork)", "Host manifest គ្រប់ទីតាំង (B-07)", "better", "P1"),
     ("Browser", "IE, MSN, AOL, Avant, Maxthon + IE click monitor", "✓", "—", "Browser ស្លាប់ហើយ (D3)", "owner", "—"),
@@ -35,14 +35,14 @@ ROWS = [
     ("Browser", "Context menu: ទាញ / ទាញ link ទាំងអស់", "✓", "ទាញ", "ទាំងពីរ + preview បញ្ជី", "keep", "P1"),
     ("Browser", "ផ្ទាំងវីដេអូលើទំព័រ", "✓", "✓ (រំខាន)", "ប៊ូតុង 'ទាញយកវីដេអូ' ពេល mouse នៅលើវីដេអូ និង 'ទាញយកសំឡេង' លើ &lt;audio&gt; ដែលបង្ហាញ; បើកលំនាំដើម, បិទតាមគេហទំព័រក្នុង popup ឬក្នុង GDM; badge លើ icon extension (2026-12-14, ជំនួស D5)", "keep", "P2"),
     ("Browser", "ផ្ទាំងលើ link ដែលជ្រើស", "✓", "—", "ប៊ូតុង 'ទាញយកតំណ (N)' ក្បែរ mouse ពេលជ្រើសអត្ថបទដែលមាន link; GDM បង្ហាញបញ្ជីឲ្យបញ្ជាក់; មិនបង្ហាញពេលផ្អាក ឬបិទការចាប់លើគេហទំព័រនោះ (2026-12-14)", "keep", "P2"),
-    ("Browser", "ផ្ញើ cookie/referrer/POST", "✓", "✓", "Cookie តាម origin និង referrer: ✓។ POST: ទុកឱ្យ browser ទាញ (extension ឃើញ method ≠ GET ⇒ មិនចាប់, background.ts) ព្រោះ POST អាចធ្វើសកម្មភាពម្ដងទៀត (C-02); POST replay ផ្លាស់ទៅ P3 (decisions 2026-11-13)", "partial", "P3"),
+    ("Browser", "ផ្ញើ cookie/referrer/POST", "✓", "✓", "Cookie តាម origin និង referrer: ✓។ POST: form ដែលម្ចាស់ site អនុញ្ញាតម្ដងក្នុង popup ⇒ GDM ផ្ញើ POST ម្ដងតែប៉ុណ្ណោះ (POST_ONCE: មិន resume/retry ស្ងាត់ ព្រោះ POST អាចធ្វើសកម្មភាពម្ដងទៀត, C-02); form ផ្សេង ⇒ browser ទាញដូចមុន (decisions 2026-12-24)", "better", "P3"),
     ("Browser", "Incognito", "✓", "?", "មិនរក្សាប្រវត្តិ (C-05)", "better", "P1"),
     ("Browser", "Toggle ចាប់លើ icon extension", "—", "✓ (លាក់)", "Popup: ស្ថានភាព, បិទការចាប់, ថ្មីៗ, គេហទំព័រនេះ", "better", "P1"),
     ("Browser", "ប៊ូតុង 'Browsers' ដំឡើង extension", "—", "✓", "ក្នុង onboarding + Settings ជាមួយស្ថានភាព", "better", "P1"),
     ("Media", "HLS/DASH, mux MP4/MKV, ជ្រើសគុណភាព, subtitle", "✓", "HLS→.ts", "Component yt-dlp + ffmpeg", "better", "P2"),
     ("Media", "YouTube", "✓ (ខូចញឹក)", "—", "ក្នុង app តាម component; clipboard monitor ចាប់ URL YouTube ដែលអ្នកប្រើចម្លង ហើយស្នើទាញ (មួយជំហានបន្ថែម)។ <em>ចន្លោះដែលយើងកែមិនបាន:</em> extension ក្នុង Chrome Web Store មិនអាចមានប៊ូតុងលើទំព័រ YouTube បានទេ ព្រោះ Program Policies ហាម 'unauthorized ... download ... of copyrighted content' (M-07)", "partial", "P2"),
     ("Media", "DRM", "—", "—", "មិនគាំទ្រ, សារច្បាស់", "keep", "—"),
-    ("Grabber", "Wizard 4 ជំហាន, template, depth, filter, ទំហំ, ស្ទួន, link local, project, sync", "✓", "—", "+ trap limits, robots.txt", "better", "P3"),
+    ("Grabber", "Wizard 4 ជំហាន, template, depth, filter, ទំហំ, ស្ទួន, link local, project, sync", "✓", "—", "+ trap limits, robots.txt; project រក្សាការធីក និងមិនបញ្ចូលស្ទួន; កាលវិភាគ/sync តាមជួរដែលមានស្រាប់ (decisions 2026-12-24)", "better", "P3"),
     ("Grabber", "Login + ទំព័រជៀស, JS parsing", "✓", "—", "Login/ទំព័រជៀស: រក្សា។ JS: (1) static regex លំនាំដើម (2) ជម្រើស 'render JavaScript' (បិទលំនាំដើម, ដូច IDM 'use with caution'): ផ្ទុកទំព័រក្នុង WebView ដាច់ដែលលាក់ ហើយយក link ពី DOM។ Window នោះផ្ទុក URL ខាងក្រៅ ដូច្នេះហៅ IPC មិនបាន (Tauri: 'By default the API is only accessible to bundled code'; មិនដាក់ <code>remote</code>), គ្មាន download/popup, timeout, និងគោលការណ៍ W-02 (G-05)", "better", "P3"),
     ("Queue", "Download queue, sync queue, queue គ្មានកំណត់", "✓", "—", "Sync ប្រើ conditional request (Q-05); column ជួរទាញយក (Q) និងអូសឯកសារទៅជួរ (2026-12-15)", "better", "P2"),
     ("Queue", "N ឯកសារព្រមគ្នា, retry, ម៉ោងចាប់ផ្ដើម/ឈប់, ថ្ងៃ, periodic", "✓", "—", "DST-safe (Q-03)", "keep", "P2"),
@@ -90,6 +90,6 @@ for r in ROWS:
 
 PARITY_HTML = ('<p>សរុប %d: រក្សា %d · ល្អជាង %d · ថ្មី %d · សមមូល %d · ម្ចាស់សម្រេច %d។</p>'
                % (len(ROWS), counts.get("keep", 0), counts.get("better", 0), counts.get("new", 0), counts.get("swap", 0), counts.get("owner", 0))
-               + '<p>ផ្នែកខ្លះ (មានចន្លោះសមត្ថភាពដែលសរសេរច្បាស់: YouTube និងភាសា ម្ចាស់ទទួលយក 2026-11-09, D14; proxy ពី browser និង POST replay ផ្លាស់ទៅ P3 ក្នុង decisions 2026-11-13): %d។ ក្រុមដែលរួមក្នុងជួរតែមួយ នៅតែមាន acceptance test ដាច់ៗសម្រាប់មុខងាររងនីមួយៗ។</p>' % counts.get("partial", 0)
+               + '<p>ផ្នែកខ្លះ (មានចន្លោះសមត្ថភាពដែលសរសេរច្បាស់: YouTube និងភាសា ម្ចាស់ទទួលយក 2026-11-09, D14; proxy ពី browser និង POST បានធ្វើរួច decisions 2026-12-23/24): %d។ ក្រុមដែលរួមក្នុងជួរតែមួយ នៅតែមាន acceptance test ដាច់ៗសម្រាប់មុខងាររងនីមួយៗ។</p>' % counts.get("partial", 0)
                + '<div class="tw"><table><thead><tr><th>ក្រុម</th><th>មុខងារ</th><th>IDM</th><th>NDM</th><th>GDM</th><th>ស្ថានភាព</th><th>ដំណាក់</th></tr></thead><tbody>'
                + "".join(_row(r) for r in ROWS) + "</tbody></table></div>")

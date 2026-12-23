@@ -5,12 +5,12 @@
 // window's own job, a dialog's job, a queue's file names) are kept in `rowsById`.
 import { useEffect } from "react";
 import { create } from "zustand";
-import { api, errText, type Counts, type ImportPreview, type ListQ, type Live, type QueueView, type Row, type Sel, type Settings, type Tick, type Toast } from "./api";
+import { api, errText, type Counts, type GrabSummary, type ImportPreview, type ListQ, type Live, type QueueView, type Row, type Sel, type Settings, type Tick, type Toast } from "./api";
 import i18n from "./i18n";
 
 export type Nav = "all" | "unfinished" | "done" | "smart" | `cat:${string}` | `q:${string}`;
 /** the one G7 dialog open at a time */
-export type Dlg = { k: "batch" } | { k: "video"; url?: string; auto?: boolean } | { k: "import"; pv: ImportPreview } | { k: "refresh"; id: string } | { k: "url"; id: string } | { k: "grab" };
+export type Dlg = { k: "batch" } | { k: "video"; url?: string; auto?: boolean } | { k: "import"; pv: ImportPreview } | { k: "refresh"; id: string } | { k: "url"; id: string } | { k: "grab"; project?: string };
 
 export const PAGE = 200;
 /** the list on screen: pages by number, each with the list generation it was fetched at */
@@ -41,6 +41,7 @@ interface S {
   dropped: string[];
   infoClosed: string[];
   queues: QueueView[];
+  grabProjects: GrabSummary[];
   dlg: Dlg | null;
   /** a queue's "when done" countdown (toast kind "countdown"): queue id + action */
   countdown: { id: string; action: string } | null;
@@ -65,6 +66,7 @@ interface S {
   /** the list changed (rev): pages, numbers and rowsById are fetched again */
   refresh: () => Promise<void>;
   refreshQueues: () => Promise<void>;
+  refreshGrab: () => Promise<void>;
   setDlg: (d: Dlg | null) => void;
   openSettings: (sec: string, qEdit?: string) => void;
   /** local notices (export saved, ...) use negative numbers so they never collide with backend toasts */
@@ -96,6 +98,7 @@ export const useStore = create<S>((set, get) => ({
   dropped: [],
   infoClosed: [],
   queues: [],
+  grabProjects: [],
   dlg: null,
   countdown: null,
   settingsOpen: false,
@@ -193,6 +196,7 @@ export const useStore = create<S>((set, get) => ({
     await get().fill();
   },
   refreshQueues: async () => set({ queues: await api.queueList() }),
+  refreshGrab: async () => set({ grabProjects: await api.grabProjects().catch(() => []) }),
   setDlg: (dlg) => set({ dlg }),
   openSettings: (sec, qEdit = "main") => set({ settingsOpen: true, sec, qEdit }),
   notify: (kind, name, id = "") => set({ toasts: [...get().toasts, { n: -Date.now(), kind, id, name, dangerous: false }].slice(-4) }),
@@ -231,6 +235,7 @@ export async function boot() {
   });
   const main = new URLSearchParams(location.search).get("w") !== "dl";
   if (main) await useStore.getState().refreshQueues();
+  if (main) await useStore.getState().refreshGrab();
   let n = 0;
   let countsAt = 0;
   let countsRev = -1;

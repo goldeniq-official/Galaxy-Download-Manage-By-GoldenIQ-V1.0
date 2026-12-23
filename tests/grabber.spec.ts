@@ -73,7 +73,7 @@ for (const [name, go] of Object.entries(STEPS))
 test("g9 grabber: ticked files only, duplicates hidden, no path from the WebView, login stays a plain value", async ({ page }) => {
   await open(page, "scene=states&lang=en&theme=dark");
   await wizard(page);
-  await page.locator(".modal input").nth(1).fill("alice");
+  await page.getByLabel("Login name").fill("alice");
   await page.locator(".modal input[type=password]").fill("s3cret");
   for (let i = 0; i < 4; i++) await next(page);
   await page.waitForSelector(".modal .grab-list .check");
@@ -89,7 +89,8 @@ test("g9 grabber: ticked files only, duplicates hidden, no path from the WebView
   expect(add).toHaveLength(1);
   const files = add[0].files as { name: string }[];
   expect(files.map((f) => f.name)).toEqual(["photo-1.jpg", "album.zip"]);
-  expect(Object.keys(add[0]).sort()).toEqual(["files", "keep", "start", "startUrl"]);
+  expect(Object.keys(add[0]).sort()).toEqual(["files", "keep", "project", "start", "startUrl"]);
+  expect(add[0].project, "an unnamed grabber is no project").toBeNull();
   expect(add[0].start, "added paused unless 'start right away' is ticked").toBe(false);
 });
 
@@ -120,4 +121,68 @@ test("g9 grabber: size limits (IDM step 4 Advanced) go to the crawl in bytes; a 
   const cfg = (await calls(page, "grab_run"))[0].cfg as Record<string, unknown>;
   expect([cfg.min_size, cfg.max_size, cfg.files_site_only]).toEqual([2048 * 1024, 50 * 1048576, true]);
   await expect(page.locator(".modal .grab-list")).toContainText("50 MB · https://example.com/gallery/album.zip");
+});
+
+test("g9 grabber projects (IDM parity): a named grabber is saved with its ticks and downloads, opens again from the rail without a request, and can be deleted", async ({ page }) => {
+  await open(page, "scene=states&lang=en&theme=dark");
+  await wizard(page);
+  await page.getByLabel("Project name").fill("Holiday photos");
+  for (let i = 0; i < 4; i++) await next(page);
+  await page.waitForSelector(".modal .grab-list .check");
+  let saves = await calls(page, "grab_project_save");
+  expect(saves).toHaveLength(1);
+  expect(saves[0].name).toBe("Holiday photos");
+  expect((saves[0].cfg as Record<string, unknown>).creds).toBeUndefined();
+  // untick photo-2, add: saved again (with the untick) before the add, and the add names the project
+  await page.locator(".modal .grab-list .check").nth(1).click();
+  await page.locator(".modal .mfoot .btn-p").click();
+  await expect.poll(async () => (await calls(page, "grab_add")).length).toBe(1);
+  saves = await calls(page, "grab_project_save");
+  expect(saves).toHaveLength(2);
+  expect((saves[1].files as { name: string; on: boolean }[]).filter((f) => !f.on).map((f) => f.name)).toEqual(["photo-2.jpg"]);
+  expect((await calls(page, "grab_add"))[0].project).toBe("g-1");
+  // the rail lists it; opening it shows what it found, with the untick, and runs nothing
+  const nav = page.locator("nav.rail").getByRole("button", { name: /Holiday photos/ });
+  await expect(page.locator("nav.rail")).toContainText("Grabber projects");
+  await nav.click();
+  await expect(page.locator(".modal")).toContainText("Holiday photos");
+  await expect(page.locator(".modal .grab-list .check")).toHaveCount(3);
+  await expect(page.locator(".modal .grab-list .check").nth(1)).toHaveAttribute("aria-checked", "false");
+  expect(await calls(page, "grab_run")).toHaveLength(1);
+  // explore again: the untick stays
+  await page.getByRole("button", { name: "Explore again" }).click();
+  await expect(page.locator(".modal .mfoot .btn-p"), "the exploration ended").toContainText("Add");
+  await expect(page.getByRole("button", { name: "Explore again" }), "a fresh result, no longer the saved one").toHaveCount(0);
+  await expect(page.locator(".modal .grab-list .check").nth(1)).toHaveAttribute("aria-checked", "false");
+  expect(await calls(page, "grab_run")).toHaveLength(2);
+  await expect(page.locator(".modal .mfoot .btn-p"), "focus is back in the dialog after exploring").toBeFocused();
+  await page.keyboard.press("Escape");
+  // delete from its menu: the rail group goes
+  await nav.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Delete project/ }).click();
+  await expect(page.locator("nav.rail")).not.toContainText("Grabber projects");
+});
+
+test("g9 grabber project schedule (IDM parity): its own queue, two tries per file, and what each start does first", async ({ page }) => {
+  await open(page, "scene=states&lang=en&theme=dark");
+  await wizard(page);
+  await page.getByLabel("Project name").fill("Manuals");
+  for (let i = 0; i < 4; i++) await next(page);
+  await expect(page.locator(".modal .mfoot .btn-p")).toContainText("Add");
+  await page.keyboard.press("Escape");
+  await page.locator("nav.rail").getByRole("button", { name: /Manuals/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Schedule…" }).click();
+  const sets = await calls(page, "settings_set");
+  const q = (sets.at(-1)!.patch as { queues: { id: string; name: string; retries: number; sync: boolean }[] }).queues.at(-1)!;
+  expect([q.name, q.retries, q.sync]).toEqual(["Manuals", 1, false]);
+  await expect.poll(async () => (await calls(page, "grab_project_set"))[0]).toEqual({ id: "g-1", queue: q.id, round: null });
+  const round = page.getByLabel("Grabber project “Manuals”");
+  await expect(round).toHaveValue("explore-add");
+  await round.selectOption("checked");
+  await expect.poll(async () => (await calls(page, "grab_project_set")).at(-1)).toEqual({ id: "g-1", queue: null, round: "checked" });
+  await expect(page.getByLabel("Grabber project “Manuals”")).toHaveValue("checked");
+  await page.screenshot({ path: path.join(SHOTS, "project-queue-en-dark.png") });
+  await page.keyboard.press("Escape");
+  await expect(page.locator("nav.rail")).toContainText("Grabber projects");
+  await page.screenshot({ path: path.join(SHOTS, "project-rail-en-dark.png") });
 });

@@ -6,7 +6,8 @@
     "done": "Finished",
     "cats": "Categories",
     "settings": "Settings",
-    "queues": "Queues"
+    "queues": "Queues",
+    "grab": "Grabber projects"
   },
   "title": {
     "all": "All downloads",
@@ -156,7 +157,8 @@
     "infoMsg": {
       "sync-metered": "Synchronization waits: the connection is metered",
       "quota-reached": "Download quota reached: downloads are paused until the period ends",
-      "action-skipped": "The shutdown or sleep was cancelled because downloads are still running"
+      "action-skipped": "The shutdown or sleep was cancelled because downloads are still running",
+      "grab-round-failed": "A grabber project could not explore its site this time (the site, its login or its folder); its ticked files still download"
     },
     "chooseQuality": "Choose quality",
     "dismiss": "Dismiss",
@@ -551,6 +553,13 @@
       "batch-metachar": "An argument for a .bat cannot contain & | < > ^ %",
       "bad-args": "Arguments are too long or contain control characters",
       "no-program": "Choose a program first"
+    },
+    "grab": "Grabber project “{{name}}”",
+    "grabS": "What a start of this queue (by hand, on schedule or each synchronisation) does first",
+    "round": {
+      "explore-add": "Explore the site, then download the new files too",
+      "explore-list": "Explore the site only (new files are listed, not downloaded)",
+      "checked": "Download the ticked files only (no exploring)"
     }
   },
   "od": {
@@ -652,8 +661,19 @@
       "busy": "The grabber is already running",
       "bad-login": "The login name cannot contain : or control characters",
       "too-many": "Too many files at once (100 000 maximum)",
-      "size": "The minimum size is larger than the maximum: no file can match"
-    }
+      "size": "The minimum size is larger than the maximum: no file can match",
+      "bad-name": "Give the project a name (at most 120 characters)",
+      "no-project": "This project is no longer saved"
+    },
+    "name": "Project name",
+    "namePh": "Optional: with a name it is saved, to open or explore again later",
+    "saved": "Project “{{name}}”: the files it found before. Explore again to look at the site now.",
+    "again": "Explore again",
+    "remember": "Remember this login",
+    "rememberS": "Kept as a site login for this site (Windows Credential Manager), so the project can explore again later",
+    "open": "Open",
+    "del": "Delete project (its downloads stay)",
+    "schedule": "Schedule…"
   },
   "win": {
     "min": "Minimise",

@@ -37,6 +37,16 @@ function TextIn({ label, value, ph, re, onSave }: { label: string; value: string
   );
 }
 
+/** a new user queue ("q-<n>"): saved by the caller with settings_set */
+export function newQueue(queues: Queue[], name: string, sync: boolean, retries = 10): Queue {
+  const n = Math.max(0, ...queues.map((x) => Number(x.id.slice(2)) || 0)) + 1;
+  return {
+    id: `q-${n}`, name: name.slice(0, 64) || `${n}`, sync, max_active: 1, retries,
+    schedule: { enabled: false, start: null, stop: null, days: 0, date: null, every_min: null },
+    on_done: "none", force: false, run_hook: false, speed_kbps: 0, quota_mb: 0, quota_hours: 1, wake: false, sync_metered: false,
+  };
+}
+
 export function QueuesSection() {
   const { t } = useTranslation();
   const s = useStore((x) => x.settings)!;
@@ -53,6 +63,7 @@ export function QueuesSection() {
   const q = s.queues.find((x) => x.id === qid) ?? s.queues[0];
   const v = views.find((x) => x.def.id === q.id);
   const user = q.id !== "main" && q.id !== "sync";
+  const proj = useStore((x) => x.grabProjects.find((p) => p.queue === q.id));
   const refresh = () => void useStore.getState().refreshQueues();
   const put = async (p: Partial<Queue>) => {
     await save({ queues: useStore.getState().settings!.queues.map((x) => (x.id === q.id ? { ...x, ...p } : x)) });
@@ -61,12 +72,8 @@ export function QueuesSection() {
   const sch = (p: Partial<Schedule>) => void put({ schedule: { ...q.schedule, ...p } });
   const create = async () => {
     const n = Math.max(0, ...s.queues.map((x) => Number(x.id.slice(2)) || 0)) + 1;
-    const id = `q-${n}`;
-    const def: Queue = {
-      id, name: newName.trim() || t("qs.new") + " " + n, sync: newSync, max_active: 1, retries: 10,
-      schedule: { enabled: false, start: null, stop: null, days: 0, date: null, every_min: null },
-      on_done: "none", force: false, run_hook: false, speed_kbps: 0, quota_mb: 0, quota_hours: 1, wake: false, sync_metered: false,
-    };
+    const def = newQueue(s.queues, newName.trim() || t("qs.new") + " " + n, newSync);
+    const id = def.id;
     await save({ queues: [...s.queues, def] });
     refresh();
     setQid(id);
@@ -196,6 +203,22 @@ export function QueuesSection() {
                 </span>
               </label>
             </div>
+          )}
+          {proj && (
+            <Opt title={t("qs.grab", { name: proj.name })} sub={t("qs.grabS")}>
+              <select
+                className="fx sel"
+                aria-label={t("qs.grab", { name: proj.name })}
+                value={proj.round}
+                onChange={(e) => void api.grabProjectSet(proj.id, null, e.target.value).then(() => useStore.getState().refreshGrab(), (err) => setHookErr(errText(err)))}
+              >
+                {["explore-add", "explore-list", "checked"].map((r) => (
+                  <option key={r} value={r}>
+                    {t(`qs.round.${r}`)}
+                  </option>
+                ))}
+              </select>
+            </Opt>
           )}
           <Opt title={t("qs.sched")} sub={t("qs.schedS")}>
             <Toggle on={q.schedule.enabled} label={t("qs.sched")} onChange={(x) => sch({ enabled: x })} />

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-grab-project-set"
+description = "Enables the grab_project_set command without any pre-configured scope."
+commands.allow = ["grab_project_set"]
+
+[[permission]]
+identifier = "deny-grab-project-set"
+description = "Denies the grab_project_set command without any pre-configured scope."
+commands.deny = ["grab_project_set"]

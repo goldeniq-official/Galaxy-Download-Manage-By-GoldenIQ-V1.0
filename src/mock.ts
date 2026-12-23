@@ -248,6 +248,8 @@ function batchUrls(b: B, n: number): string[] {
 }
 const pending: string[] = POP.startsWith("a") ? [jobs[0].id] : P.get("scene") === "info" || P.get("info") === "1" ? [jobs[0].id] : P.get("scene") === "batch" ? jobs.slice(0, 5).map((j) => j.id) : [];
 let rev = 1;
+/** saved grabber projects (empty at start: the scenes and their screenshots stay as they are) */
+let grabProjects: { id: string; name: string; cfg: Record<string, unknown>; keep: boolean; hide_dup: boolean; start_now: boolean; files: { url: string; on: boolean }[]; queue: string | null; round: string }[] = [];
 const calls: [string, unknown][] = [];
 
 const HUGE = P.get("scene") === "huge" ? Number(P.get("n") ?? 1_000_000) : 0;
@@ -487,6 +489,30 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       const f = (name: string, dup = false, size: number | null = null) => ({ url: new URL(name, start).href, referrer: start, name: name.split("/").pop()!, size, dup });
       return { files: [f("photo-1.jpg"), f("photo-2.jpg"), f("sub/photo-1.jpg", true), f("album.zip", false, 52_428_800)], pages: 3, requests: 4, bytes: 20480, stop: "done", skipped: [{ url: start + "logout", reason: "avoid" }] };
     }
+    case "grab_projects":
+      return grabProjects.map((p) => ({ id: p.id, name: p.name, start: (p.cfg as { start: string }).start, files: p.files.length, on: p.files.filter((f) => f.on).length, queue: p.queue, round: p.round }));
+    case "grab_project_open": {
+      const p = grabProjects.find((x) => x.id === args.id);
+      return p ? { ...p, dir: "C:\\Users\\user\\Downloads\\Grabber" } : fail("no-project");
+    }
+    case "grab_project_save": {
+      const name = String(args.name).trim();
+      if (!name) return fail("bad-name");
+      const old = grabProjects.find((x) => x.id === args.id);
+      const p = { id: old?.id ?? `g-${grabProjects.length + 1}`, name, cfg: args.cfg as Record<string, unknown>, keep: !!args.keep, hide_dup: !!args.hideDup, start_now: !!args.startNow, files: args.files as { url: string; on: boolean }[], queue: old?.queue ?? null, round: old?.round ?? "explore-add" };
+      grabProjects = [...grabProjects.filter((x) => x.id !== p.id), p];
+      return p.id;
+    }
+    case "grab_project_set": {
+      const p = grabProjects.find((x) => x.id === args.id);
+      if (!p) return fail("no-project");
+      if (args.queue) p.queue = String(args.queue);
+      if (args.round) p.round = String(args.round);
+      return null;
+    }
+    case "grab_project_delete":
+      grabProjects = grabProjects.filter((x) => x.id !== args.id);
+      return null;
     case "grab_add": {
       const files = args.files as { url: string; name: string }[];
       for (const x of files) jobs.push(row(x.name, args.start ? "queued" : "paused", null, 0, { url: x.url }));

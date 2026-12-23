@@ -75,9 +75,13 @@ function Num({ label, value, set, min, max }: { label: string; value: number; se
   );
 }
 
-export function GrabberDialog() {
+/** `project` = a saved project to open (its settings and the files it found; nothing is requested) */
+export function GrabberDialog({ project }: { project?: string }) {
   const { t, i18n } = useTranslation();
   const [step, setStep] = useState(1);
+  const [name, setName] = useState("");
+  const [pid, setPid] = useState<string | null>(null);
+  const [remember, setRemember] = useState(false);
   const [c, setC] = useState<GrabConfig>(DEFAULTS);
   const [tpl, setTpl] = useState("all");
   const [user, setUser] = useState("");
@@ -93,7 +97,31 @@ export function GrabberDialog() {
   const [err, setErr] = useState("");
   const set = <K extends keyof GrabConfig>(k: K) => (v: GrabConfig[K]) => setC({ ...c, [k]: v });
 
-  useEffect(() => void api.grabPickDir(false).then(setDir, () => {}), []);
+  useEffect(() => {
+    if (!project) return void api.grabPickDir(false).then(setDir, () => {});
+    void api.grabProjectOpen(project).then(
+      (p) => {
+        setPid(p.id);
+        setName(p.name);
+        setC({ ...DEFAULTS, ...p.cfg });
+        setKeep(p.keep);
+        setHideDup(p.hide_dup);
+        setStartNow(p.start_now);
+        setOff(new Set(p.files.filter((f) => !f.on).map((f) => f.url)));
+        if (p.files.length) setRep({ files: p.files, pages: 0, requests: 0, bytes: 0, stop: "saved", skipped: [] });
+        void api.grabPickDir(false).then(setDir, () => {});
+      },
+      (e) => setErr(errText(e)),
+    );
+  }, [project]);
+  /** a named grabber is a project: saved after each exploration and before Add (no "save?" question) */
+  const persist = async (files: GrabFound[], unticked: Set<string>): Promise<string | null> => {
+    if (!name.trim()) return pid;
+    const id = await api.grabProjectSave(pid, name.trim(), { ...c, start: c.start.trim() }, keep, hideDup, startNow, files.map((f) => ({ ...f, on: !unticked.has(f.url) })));
+    setPid(id);
+    void useStore.getState().refreshGrab();
+    return id;
+  };
   useEffect(() => {
     if (!busy) return;
     const h = setInterval(() => void api.grabProgress().then((p) => p && setProg(p), () => {}), 500);
@@ -107,9 +135,14 @@ export function GrabberDialog() {
     setBusy(true);
     setProg(null);
     try {
-      const r = await api.grabRun({ ...c, start: c.start.trim() }, user.trim() || null, pass || null);
-      setRep(r);
-      setOff(new Set());
+      const r = await api.grabRun({ ...c, start: c.start.trim() }, user.trim() || null, pass || null, remember);
+      // exploring again: what was found before and not this time stays listed; the user's unticks stay
+      const urls = new Set(r.files.map((f) => f.url));
+      const files = [...r.files, ...(rep?.files ?? []).filter((f) => !urls.has(f.url))];
+      const unticked = new Set([...off].filter((u) => files.some((f) => f.url === u)));
+      setRep({ ...r, files });
+      setOff(unticked);
+      await persist(files, unticked);
     } catch (e) {
       setErr(errText(e));
     } finally {
@@ -120,11 +153,18 @@ export function GrabberDialog() {
   const chosen = shown.filter((f) => !off.has(f.url));
   // a second click while the first add is still running would add every file twice (add_many does not dedupe)
   const sending = useRef(false);
+  // the button pressed (Run, Explore again) is gone while it explores: focus comes back to the dialog, so the
+  // keyboard (Escape, Enter) keeps working there
+  const addBtn = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!busy && rep) addBtn.current?.focus();
+  }, [busy, rep]);
   const add = async () => {
     if (!chosen.length || sending.current) return;
     sending.current = true;
     try {
-      const n = await api.grabAdd(chosen, c.start.trim(), keep, startNow);
+      const id = rep ? await persist(rep.files, off) : pid;
+      const n = await api.grabAdd(chosen, c.start.trim(), keep, startNow, id);
       useStore.getState().notify("grabbed", String(n));
       close();
     } catch (e) {
@@ -152,7 +192,7 @@ export function GrabberDialog() {
         {rep && (
           <>
             <span className="lab">{t("grab.summary", { files: rep.files.length, pages: rep.pages, requests: rep.requests })}</span>
-            <p className="meta">{t(`grab.stop.${rep.stop}`, { defaultValue: rep.stop })}</p>
+            <p className="meta">{rep.stop === "saved" ? t("grab.saved", { name }) : t(`grab.stop.${rep.stop}`, { defaultValue: rep.stop })}</p>
             <Check on={hideDup} set={setHideDup} label={t("grab.hideDup")} />
             <div className="row-btns">
               <button type="button" className="fx btn btn-g" onClick={() => setOff(new Set())}>
@@ -196,7 +236,12 @@ export function GrabberDialog() {
               <button type="button" className="fx btn btn-g" onClick={() => (setRep(null), setStep(4))}>
                 {t("grab.back")}
               </button>
-              <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!chosen.length} onClick={() => void add()}>
+              {rep?.stop === "saved" && (
+                <button type="button" className="fx btn btn-g" onClick={() => void run()}>
+                  {t("grab.again")}
+                </button>
+              )}
+              <button ref={addBtn} type="button" className="fx btn btn-p fx-strong" aria-disabled={!chosen.length} onClick={() => void add()}>
                 {t("grab.add", { n: chosen.length })}
               </button>
             </>
@@ -213,6 +258,7 @@ export function GrabberDialog() {
       {step === 1 && (
         <>
           <Text label={t("grab.start")} value={c.start} set={set("start")} ph="https://example.com/gallery/" mono />
+          <Text label={t("grab.name")} value={name} set={setName} ph={t("grab.namePh")} />
           <label className="fld">
             <span>{t("grab.template")}</span>
             <select
@@ -239,6 +285,7 @@ export function GrabberDialog() {
               </span>
             </label>
           </div>
+          {user.trim() && <Check on={remember} set={setRemember} label={t("grab.remember")} sub={t("grab.rememberS")} />}
           <Text label={t("grab.avoid")} value={c.avoid} set={set("avoid")} ph="*/cart/empty*, /account/close" mono />
           <p className="meta">{t("grab.avoidS")}</p>
         </>

@@ -9,6 +9,7 @@ pub mod components;
 pub mod creds;
 pub mod droptarget;
 pub mod ftp;
+pub mod grabproj;
 pub mod hook;
 pub mod import;
 pub mod media;
@@ -629,22 +630,52 @@ fn grab_dir() -> std::path::PathBuf {
     lock(&GRAB_DIR).clone().unwrap_or_else(|| app::downloads_dir().join("Grabber"))
 }
 
-/// explore the site; `user`/`password` = optional login, sent as Basic to the start page's origin only (W-01)
+/// explore the site; `user`/`password` = optional login, sent as Basic to the start page's origin only (W-01).
+/// `remember` keeps that login as a site login for the start page's folder (a project explored again later, by
+/// hand or on its schedule, uses it); with no login typed, a site login for the start page is used.
 #[tauri::command]
-async fn grab_run(cfg: gdm_core::grab::Config, user: Option<String>, password: Option<String>) -> R<gdm_core::grab::Report> {
-    use std::sync::atomic::Ordering::SeqCst;
+async fn grab_run(
+    app: A<'_>,
+    cfg: gdm_core::grab::Config,
+    user: Option<String>,
+    password: Option<String>,
+    remember: Option<bool>,
+) -> R<gdm_core::grab::Report> {
     let mut cfg = cfg;
     if cfg.start.len() > gdm_bridge::MAX_URL || [&cfg.avoid, &cfg.domains, &cfg.include, &cfg.exclude, &cfg.types].iter().any(|s| s.len() > 4096) {
         return Err("bad-url".into());
     }
     cfg.typed = true; // the wizard's start page is always typed or pasted by the user
-    cfg.creds = match (user.as_deref().map(str::trim).filter(|u| !u.is_empty()), password) {
-        (Some(u), p) if u.len() <= 256 && !u.contains(':') && !u.chars().any(char::is_control) => {
-            vec![("Authorization".into(), creds::basic(u, &p.unwrap_or_default()))]
+    let user = user.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
+    if let (Some(u), true) = (&user, remember.unwrap_or(false)) {
+        let folder = url::Url::parse(cfg.start.trim()).and_then(|s| s.join("./")).map_err(|_| "bad-url".to_string())?;
+        app.login_set(folder.as_str(), u, password.as_deref().unwrap_or(""))?;
+    }
+    cfg.creds = grab_login(&app, &cfg.start, user, password)?;
+    grab_crawl(cfg).await
+}
+
+/// the Basic login for a crawl: the one typed, else a saved site login for the start page (W-01: its origin only)
+pub fn grab_login(app: &App, start: &str, user: Option<String>, password: Option<String>) -> R<Vec<(String, String)>> {
+    let (user, password) = match user {
+        Some(u) => (u, password.unwrap_or_default()),
+        None => {
+            let l = creds::matching(&lock(&app.settings).site_logins, start).cloned();
+            match l.and_then(|l| creds::load(&l.id)) {
+                Some(up) => up,
+                None => return Ok(vec![]),
+            }
         }
-        (Some(_), _) => return Err("bad-login".into()),
-        _ => vec![],
     };
+    if user.len() > 256 || user.contains(':') || user.chars().any(char::is_control) {
+        return Err("bad-login".into());
+    }
+    Ok(vec![("Authorization".into(), creds::basic(&user, &password))])
+}
+
+/// one crawl at a time (the wizard's or a project round's), with its progress for the UI
+pub async fn grab_crawl(cfg: gdm_core::grab::Config) -> R<gdm_core::grab::Report> {
+    use std::sync::atomic::Ordering::SeqCst;
     if GRAB_BUSY.swap(true, SeqCst) {
         return Err("busy".into());
     }
@@ -670,6 +701,10 @@ fn grab_progress() -> Option<gdm_core::grab::Progress> {
 
 #[tauri::command]
 fn grab_cancel() {
+    grab_cancel_crawl();
+}
+
+pub fn grab_cancel_crawl() {
     GRAB_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
@@ -686,9 +721,10 @@ async fn grab_pick_dir(pick: bool) -> R<String> {
 }
 
 /// the ticked files become jobs (paused, like IDM's "add checked files"; `start` = put them in the main
-/// queue and start it). `keep` = mirror the site's folders (G-03).
+/// queue and start it). `keep` = mirror the site's folders (G-03). With a project: a file it already
+/// downloads is not added again, and the new downloads are recorded in it.
 #[tauri::command]
-fn grab_add(app: A, files: Vec<gdm_core::grab::Found>, start_url: String, keep: bool, start: bool) -> R<usize> {
+fn grab_add(app: A, files: Vec<gdm_core::grab::Found>, start_url: String, keep: bool, start: bool, project: Option<String>) -> R<usize> {
     if files.len() > import::MAX_ITEMS || files.iter().any(|f| f.url.len() > gdm_bridge::MAX_URL || f.referrer.len() > gdm_bridge::MAX_URL) {
         return Err("too-many".into());
     }
@@ -699,15 +735,109 @@ fn grab_add(app: A, files: Vec<gdm_core::grab::Found>, start_url: String, keep: 
         let (Some(parent), Some(leaf)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str())) else { return Err("dir".into()) };
         gdm_core::fsx::Dir::open(parent).and_then(|p| p.subdir(leaf)).map_err(|e| e.to_string())?;
     }
+    let mut proj = project.map(|id| grabproj::load(&app, &id)).transpose()?;
+    let mut files = files;
+    if let Some(p) = &proj {
+        let have: std::collections::HashSet<&str> =
+            p.files.iter().filter(|i| i.job.as_deref().is_some_and(|j| app.engine.job(j).is_ok())).map(|i| i.f.url.as_str()).collect();
+        files.retain(|f| !have.contains(f.url.as_str()));
+    }
     let (jobs, held) = gdm_core::grab::jobs(&files, &dir, keep, host.as_deref()).map_err(|e| e.code())?;
     let ids = app.engine.add_many(jobs, true).map_err(|e| e.code())?;
     drop(held);
+    if let Some(p) = &mut proj {
+        let made: std::collections::HashMap<&str, &String> = files.iter().map(|f| f.url.as_str()).zip(&ids).collect();
+        for i in p.files.iter_mut() {
+            if let Some(j) = made.get(i.f.url.as_str()) {
+                i.job = Some((*j).clone());
+            }
+        }
+        grabproj::save(&app, p)?;
+    }
     app.bump();
     if start && !ids.is_empty() {
         app.queue_put(&ids, Some("main"))?;
         app.inner().queue_start("main", None)?;
     }
     Ok(ids.len())
+}
+
+#[tauri::command]
+fn grab_projects(app: A) -> Vec<grabproj::Summary> {
+    grabproj::list(&app)
+}
+
+/// a saved project, and its folder becomes the grabber's again (it came from the picker; still no junction)
+#[tauri::command]
+fn grab_project_open(app: A, id: String) -> R<grabproj::Project> {
+    let p = grabproj::load(&app, &id)?;
+    if !p.dir.as_os_str().is_empty() && gdm_core::fsx::Dir::open(&p.dir).is_ok() {
+        *lock(&GRAB_DIR) = Some(p.dir.clone());
+    }
+    Ok(p)
+}
+
+/// save the wizard as a project (a new one when `id` is None): settings, the files found and their ticks; the
+/// downloads it made, its queue and schedule are kept from the saved copy, the folder is the picker's
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // one per part of the wizard
+fn grab_project_save(
+    app: A,
+    id: Option<String>,
+    name: String,
+    cfg: gdm_core::grab::Config,
+    keep: bool,
+    hide_dup: bool,
+    start_now: bool,
+    files: Vec<grabproj::Item>,
+) -> R<String> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err("bad-name".into());
+    }
+    if files.len() > import::MAX_ITEMS || files.iter().any(|f| f.f.url.len() > gdm_bridge::MAX_URL || f.f.referrer.len() > gdm_bridge::MAX_URL) {
+        return Err("too-many".into());
+    }
+    let mut p = match &id {
+        Some(id) => grabproj::load(&app, id)?,
+        None => grabproj::Project::default(),
+    };
+    let jobs: std::collections::HashMap<String, String> = p.files.iter().filter_map(|i| Some((i.f.url.clone(), i.job.clone()?))).collect();
+    p.files = files.into_iter().map(|i| grabproj::Item { job: jobs.get(&i.f.url).cloned(), ..i }).collect();
+    let mut cfg = cfg;
+    cfg.creds = vec![]; // never a header in the file
+    p.name = name;
+    p.cfg = cfg;
+    p.keep = keep;
+    p.hide_dup = hide_dup;
+    p.start_now = start_now;
+    p.dir = grab_dir();
+    grabproj::save(&app, &mut p)?;
+    Ok(p.id)
+}
+
+#[tauri::command]
+fn grab_project_delete(app: A, id: String) -> R<()> {
+    grabproj::delete(&app, &id)
+}
+
+/// a project's schedule: its own queue (made by the queue editor) and what a round of it does first
+#[tauri::command]
+fn grab_project_set(app: A, id: String, queue: Option<String>, round: Option<String>) -> R<()> {
+    let mut p = grabproj::load(&app, &id)?;
+    if let Some(q) = queue {
+        if !app.queue_defs().iter().any(|d| d.id == q && d.id != "main" && d.id != "sync") {
+            return Err("no-queue".into());
+        }
+        p.queue = Some(q);
+    }
+    if let Some(r) = round {
+        if !matches!(r.as_str(), "explore-add" | "explore-list" | "checked") {
+            return Err("bad-round".into());
+        }
+        p.round = r;
+    }
+    grabproj::save(&app, &mut p)
 }
 
 #[tauri::command]
@@ -1753,6 +1883,11 @@ GDM cannot open its data and will close.
             grab_cancel,
             grab_pick_dir,
             grab_add,
+            grab_projects,
+            grab_project_open,
+            grab_project_save,
+            grab_project_delete,
+            grab_project_set,
             refresh_start,
             refresh_paste,
             refresh_candidate,
