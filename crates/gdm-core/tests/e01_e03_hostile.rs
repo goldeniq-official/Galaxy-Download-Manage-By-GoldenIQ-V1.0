@@ -35,7 +35,7 @@ async fn control_ranged_ramp_probe_headers() {
         .collect();
     starts.sort();
     assert!(starts.windows(2).all(|w| w[1] - w[0] >= MIB), "splits never below 1 MiB");
-    assert_eq!(t.files(), vec![format!("file")], "only the final file remains (no .part, no sidecar)");
+    assert_eq!(t.files(), vec!["file".to_string()], "only the final file remains (no .part, no sidecar)");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -126,7 +126,7 @@ pub fn parse_file(name: &str, bytes: &[u8]) -> Result<(Vec<Item>, Option<serde_j
         return Err("too-large".into());
     }
     // .ef2 from IDM is often UTF-16 LE with a BOM; BE with a BOM is read too
-    let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<u16>>());
+    let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| f(*c)).collect::<Vec<u16>>());
     let text = if let Some(b) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         utf16(b, u16::from_le_bytes)
     } else if let Some(b) = bytes.strip_prefix(&[0xFE, 0xFF]) {
