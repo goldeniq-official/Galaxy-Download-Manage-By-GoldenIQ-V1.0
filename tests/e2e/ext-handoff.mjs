@@ -78,7 +78,8 @@ try {
         if (m.t === "handoff" && mode === "silent") return new Promise(() => {});
         if (mode === "old" && "ua" in m) return Promise.resolve({ ok: false, error: "rejected" });
         if (mode === "refuse" && m.t === "links") return Promise.resolve({ ok: false, error: "rejected" });
-        return Promise.resolve({ ok: true, id: "j1", started: true });
+        if (mode === "none" && m.t === "links") return Promise.resolve({ ok: true, count: 0, known: 0 });
+        return Promise.resolve({ ok: true, id: "j1", started: true, count: m.urls?.length ?? 0, known: 0 });
       };
       lastHello = 0; // eslint-disable-line no-undef -- the worker's own let
     }, mode);
@@ -152,6 +153,7 @@ try {
   check(fl.length === 1 && fl[0].urls[0] === "ftp://ftp.example.org/pub/a.iso" && fl[0].cookie === null && fl[0].referrer === `${base}/`, `an ftp link click goes to GDM, no cookie (${JSON.stringify(fl)})`);
   check((await ftpClick("off")).length === 0, "catching turned off: an ftp link click is the browser's");
   check((await ftpClick("refuse")).length === 2, "a GDM that refuses ftp links (older): asked twice (with and without ua), not taken");
+  check((await ftpClick("none")).length === 1, "GDM answered but added nothing (count 0, known 0): not taken");
   check((await ftpClick("ok", ["Alt"])).length === 0, "with the bypass key (Alt) an ftp link is not taken");
 
   // 5. an older GDM rejects the new fields: the message is sent again without them

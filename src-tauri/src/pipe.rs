@@ -351,9 +351,10 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             if lock(&app.pending).len() + urls.len() > 600 {
                 return json!({"ok": false, "error": "busy"});
             }
-            let mut ids = vec![];
+            let (mut ids, mut known) = (vec![], 0);
             for (u, creds) in link_creds(urls, cookie, ua) {
                 if app.unfinished_job(&u).is_some() {
+                    known += 1;
                     continue; // already in the list: never put an existing job in Download Info (Cancel would remove it)
                 }
                 if let Ok(id) = app.add_and_start(&u, None, referrer.clone(), creds, false, false) {
@@ -362,7 +363,8 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             }
             lock(&app.pending).extend(ids.iter().cloned());
             crate::show_main(app, true);
-            json!({"ok": true, "count": ids.len()})
+            // count = new rows, known = already in the list: a click GDM took neither way goes back to the browser
+            json!({"ok": true, "count": ids.len(), "known": known})
         }
     }
 }

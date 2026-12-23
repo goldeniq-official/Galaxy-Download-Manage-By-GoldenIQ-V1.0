@@ -274,4 +274,80 @@ async fn w05_proxy_gets_only_checked_ips_ntlm_on_one_socket_private_refused() {
     relay::set_required(false);
     assert_eq!(r.unwrap_err(), gdm_core::Fail::Proxy("proxy-unavailable".into()));
     assert!(fx.log().is_empty(), "nothing reached the server directly");
+
+    // 8. FTP goes through the proxy too (W-05): control AND data connection through SOCKS5, by IP; a blocked route
+    //    or a relay that is not running is refused, never direct
+    let ftp_port = ftp_server(b"ftp-through-socks".to_vec()).await;
+    let u = url::Url::parse(&format!("ftp://localhost:{ftp_port}/f.bin")).unwrap();
+    let pol = gdm_core::net::Policy { allow_private: vec!["localhost".into()] };
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let p = socks_proxy(seen.clone()).await;
+    relay::set_global(Some(Relay::start(Arc::new(move |_| vec![Route::Socks5(p.clone(), None)])).await.unwrap()));
+    let got = async {
+        let mut s = gdm_core::ftp::Session::open(&u, &pol, None, std::time::Duration::from_secs(10)).await?;
+        let (mut d, _) = s.retr("f.bin", 0).await?;
+        let mut v = vec![];
+        d.read_to_end(&mut v).await.map_err(|e| e.to_string())?;
+        s.done(d).await?;
+        Ok::<_, String>(v)
+    }
+    .await;
+    relay::set_global(None);
+    assert_eq!(got.unwrap(), b"ftp-through-socks");
+    let socks = seen.lock().unwrap().socks.clone();
+    let via_socks: Vec<_> = socks.iter().filter(|s| s.starts_with("127.0.0.1:")).collect();
+    assert!(via_socks.len() == 2 && via_socks[0] == &format!("127.0.0.1:{ftp_port}"), "control then data through SOCKS: {socks:?}");
+    relay::set_global(Some(Relay::start(Arc::new(|_| vec![Route::Block("pac".into())])).await.unwrap()));
+    let e = gdm_core::ftp::Session::open(&u, &pol, None, std::time::Duration::from_secs(10)).await.err();
+    relay::set_global(None);
+    assert!(e.as_deref().is_some_and(|e| e.contains("no safe route")), "{e:?}");
+    relay::set_required(true);
+    let e = gdm_core::ftp::Session::open(&u, &pol, None, std::time::Duration::from_secs(10)).await.err();
+    relay::set_required(false);
+    assert_eq!(e.as_deref(), Some("Proxy: proxy-unavailable"));
+}
+
+/// a one-file anonymous FTP server (any number of sessions), EPSV only
+async fn ftp_server(body: Vec<u8>) -> u16 {
+    use tokio::io::AsyncBufReadExt;
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            let body = body.clone();
+            tokio::spawn(async move {
+                let (r, mut w) = s.into_split();
+                let mut r = tokio::io::BufReader::new(r);
+                let mut data = None;
+                let _ = w.write_all(b"220 ready\r\n").await;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let reply = match line.split_whitespace().next().unwrap_or("") {
+                        "USER" => "230 in".to_string(),
+                        "TYPE" => "200 ok".into(),
+                        "EPSV" => {
+                            let d = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                            let p = d.local_addr().unwrap().port();
+                            data = Some(d);
+                            format!("229 x (|||{p}|)")
+                        }
+                        "RETR" => {
+                            let _ = w.write_all(b"150 go\r\n").await;
+                            let Some(l) = data.take() else { return };
+                            let (mut d, _) = l.accept().await.unwrap();
+                            let _ = d.write_all(&body).await;
+                            drop(d);
+                            "226 done".into()
+                        }
+                        _ => "502 no".into(),
+                    };
+                    let _ = w.write_all(format!("{reply}\r\n").as_bytes()).await;
+                }
+            });
+        }
+    });
+    port
 }

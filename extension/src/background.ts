@@ -679,7 +679,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         // taken = GDM said yes (an older GDM refuses ftp links: the browser keeps the click). No cookie for FTP.
         const ref = sender.url && /^https?:/i.test(sender.url) ? sender.url : page;
         const r = on ? await sendCompat({ t: "links", urls: [m.url], referrer: ref, cookie: null, ua: navigator.userAgent }) : null;
-        reply({ taken: !!r?.ok });
+        reply({ taken: !!r?.ok && Number(r.count ?? 0) + Number(r.known ?? 0) > 0 });
       })
       .catch(() => reply({ taken: false }));
     return true;

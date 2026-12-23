@@ -345,6 +345,30 @@ Connection: close
         Ok(())
     }
 
+    /// a connection to an address the caller already checked (W-02), over the routes the user's proxy setting
+    /// gives `dest` (FTP's control and data sockets): through the proxy, or direct only where the setting says so
+    pub async fn connect(&self, dest: &url::Url, ip: SocketAddr) -> Result<TcpStream, String> {
+        if BLOCKED_PORTS.contains(&ip.port()) {
+            return Err("Forbidden: port".into());
+        }
+        let routes = (self.router.lock().unwrap_or_else(|p| p.into_inner()))(dest);
+        let routes = if routes.is_empty() { vec![Route::Direct] } else { routes };
+        let mut last = String::from("no route");
+        for r in &routes {
+            match tokio::time::timeout(OPEN_TIMEOUT, self.open(r, ip)).await.unwrap_or_else(|_| Err("proxy timeout".into())) {
+                Ok(t) => return Ok(t),
+                Err(e) => last = e,
+            }
+        }
+        Err(match proxy_failure(&last) {
+            Some(code) => {
+                *self.refusal.lock().unwrap_or_else(|p| p.into_inner()) = Some((std::time::Instant::now(), code));
+                format!("Proxy: {code}")
+            }
+            None => format!("net: {last}"),
+        })
+    }
+
     /// a byte stream to `ip` over one route
     async fn open(&self, r: &Route, ip: SocketAddr) -> Result<TcpStream, String> {
         let conn = |a: String| async move {

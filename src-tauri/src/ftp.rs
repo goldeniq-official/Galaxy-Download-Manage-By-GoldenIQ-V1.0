@@ -28,16 +28,21 @@ pub fn forget(engine: &gdm_core::Engine, id: &str) {
     }
 }
 
+/// what the kept bytes were fetched from: the address, the login name (never the password) and the server's size
+/// and time for the file
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
 struct Seen {
+    url: String,
+    user: Option<String>,
     size: Option<u64>,
     mdtm: Option<String>,
 }
 
-/// the bytes kept belong to the file the server has now: same size and time, both known. An unknown time or size
-/// cannot prove it, so the download starts over (a wrong seam is worse than a second download).
-fn same_file(old: &Seen, now: &Remote) -> bool {
-    old.size.is_some() && old.mdtm.is_some() && old.size == now.size && old.mdtm == now.mdtm
+/// the bytes kept belong to the file the server has now: same address and login, same size and time, both known.
+/// An unknown time or size cannot prove it, so the download starts over (a wrong seam is worse than a second
+/// download). SIZE + MDTM stay a weak proof: the same size written in the same second is not told apart.
+fn same_file(old: &Seen, now: &Seen) -> bool {
+    old.size.is_some() && old.mdtm.is_some() && old == now
 }
 
 impl App {
@@ -78,6 +83,7 @@ impl App {
         let path = ftp::path_of(&u)?;
         let policy = gdm_core::net::Policy { allow_private: job.allow_private.iter().filter(|h| !h.is_empty()).cloned().collect() };
         let login = crate::creds::matching(&lock(&self.settings).site_logins, &job.url).cloned();
+        let user = login.as_ref().map(|l| l.user.clone());
         let login = match login {
             Some(l) => Some(crate::creds::load(&l.id).ok_or("ftp-login: the saved password is missing")?),
             None => None,
@@ -87,14 +93,19 @@ impl App {
         let (data, seen_at) = (work.join("data"), work.join("seen.json"));
 
         let mut s = Session::open(&u, &policy, login, TIMEOUT).await?;
-        let now = s.stat(&path).await?;
+        let now: Remote = s.stat(&path).await?;
+        let seen = Seen { url: job.url.clone(), user, size: now.size, mdtm: now.mdtm.clone() };
         let old: Option<Seen> = std::fs::read(&seen_at).ok().and_then(|b| serde_json::from_slice(&b).ok());
         let mut have = std::fs::metadata(&data).map(|m| m.len()).unwrap_or(0);
-        if have > 0 && (!old.as_ref().is_some_and(|o| same_file(o, &now)) || now.size.is_some_and(|n| have > n)) {
-            have = 0; // another file now, or no proof it is the same one
+        if have > 0 && (!old.as_ref().is_some_and(|o| same_file(o, &seen)) || now.size.is_some_and(|n| have > n)) {
+            // another file now, or no proof it is the same one: the old bytes go BEFORE the new record is written,
+            // so a failure in between never leaves old bytes under a matching record
+            std::fs::remove_file(&data).map_err(|e| format!("Io: {e}"))?;
+            have = 0;
         }
-        std::fs::write(&seen_at, serde_json::to_vec(&Seen { size: now.size, mdtm: now.mdtm.clone() }).unwrap_or_default())
-            .map_err(|e| format!("Io: {e}"))?;
+        let tmp = work.join("seen.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&seen).unwrap_or_default()).map_err(|e| format!("Io: {e}"))?;
+        std::fs::rename(&tmp, &seen_at).map_err(|e| format!("Io: {e}"))?;
         live.total.store(now.size.unwrap_or(0), Relaxed);
         self.save_size(id, now.size, have);
 
@@ -111,9 +122,9 @@ impl App {
         loop {
             let n = match tokio::time::timeout(TIMEOUT, r.read(&mut buf)).await.map_err(|_| "Timeout: ftp data".to_string())? {
                 Ok(n) => n,
-                // an FTPS server that closes the data channel without close_notify (common): the end is still
-                // checked by the 226 reply and by SIZE below
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => 0,
+                // an FTPS server that closes the data channel without close_notify (common): taken as the end only
+                // when SIZE is known, which the byte count below must then match (no proof of a whole file else)
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && now.size.is_some() => 0,
                 Err(e) => return Err(format!("net: {e}")),
             };
             if n == 0 {
@@ -145,6 +156,15 @@ impl App {
             return Err(format!("net: ftp file ended at {at} of {}", now.size.unwrap_or(0)));
         }
         self.save_size(id, Some(at), at);
+        // the hash the user gave (Download window, import, batch): checked like the HTTP engine does; a wrong file
+        // is dropped so Restart fetches it again
+        if let Some(want) = &job.sha256_expected {
+            let got = std::fs::File::open(&data).and_then(|f| gdm_core::finalize::sha_handle(&f)).map_err(|e| format!("Io: {e}"))?;
+            if !got.eq_ignore_ascii_case(want) {
+                let _ = std::fs::remove_file(&data);
+                return Err("HashMismatch: HashMismatch".into());
+            }
+        }
         let out = work.join(&job.name);
         std::fs::rename(&data, &out).map_err(|e| format!("Io: {e}"))?;
         let o = self.publish(id, &out, &gdm_core::finalize::clean_url(&job.url))?;
@@ -164,8 +184,10 @@ mod tests {
 
     #[test]
     fn resume_only_with_proof_of_the_same_file() {
-        let seen = |s: Option<u64>, m: Option<&str>| Seen { size: s, mdtm: m.map(Into::into) };
-        let now = |s: Option<u64>, m: Option<&str>| Remote { size: s, mdtm: m.map(Into::into) };
+        let seen = |s: Option<u64>, m: Option<&str>| Seen { url: "ftp://h/a".into(), user: None, size: s, mdtm: m.map(Into::into) };
+        let now = seen;
+        assert!(!same_file(&seen(Some(9), Some("2026")), &Seen { url: "ftp://h/b".into(), ..seen(Some(9), Some("2026")) }), "another address");
+        assert!(!same_file(&seen(Some(9), Some("2026")), &Seen { user: Some("u".into()), ..seen(Some(9), Some("2026")) }), "another login");
         assert!(same_file(&seen(Some(9), Some("2026")), &now(Some(9), Some("2026"))));
         assert!(!same_file(&seen(Some(9), Some("2026")), &now(Some(9), Some("2027"))));
         assert!(!same_file(&seen(Some(9), Some("2026")), &now(Some(10), Some("2026"))));
@@ -262,7 +284,11 @@ mod tests {
         let w = work_dir(&dl, &id);
         std::fs::create_dir_all(&w).unwrap();
         std::fs::write(w.join("data"), &body[..100_000]).unwrap();
-        std::fs::write(w.join("seen.json"), br#"{"size":300000,"mdtm":"20261223000000"}"#).unwrap();
+        std::fs::write(
+            w.join("seen.json"),
+            format!(r#"{{"url":"ftp://127.0.0.1:{port}/pub/a.bin","user":null,"size":300000,"mdtm":"20261223000000"}}"#),
+        )
+        .unwrap();
         let o = a.ftp_run(&id, None, Arc::default()).await.unwrap();
         assert_eq!(std::fs::read(&o.path).unwrap(), body);
         assert!(h.await.unwrap().contains(&"REST 100000".to_string()));
@@ -273,10 +299,23 @@ mod tests {
         let w = work_dir(&dl, &id);
         std::fs::create_dir_all(&w).unwrap();
         std::fs::write(w.join("data"), vec![0xEEu8; 100_000]).unwrap();
-        std::fs::write(w.join("seen.json"), br#"{"size":300000,"mdtm":"20261223000000"}"#).unwrap();
+        std::fs::write(
+            w.join("seen.json"),
+            format!(r#"{{"url":"ftp://127.0.0.1:{port}/pub/a.bin","user":null,"size":300000,"mdtm":"20261223000000"}}"#),
+        )
+        .unwrap();
         let o = a.ftp_run(&id, None, Arc::default()).await.unwrap();
         assert_eq!(std::fs::read(&o.path).unwrap(), body);
         assert!(!h.await.unwrap().iter().any(|c| c.starts_with("REST")));
+
+        // a hash given with the link: a wrong file is not published
+        let (port, _h) = server(body.clone(), "20261223000000").await;
+        let url = format!("ftp://127.0.0.1:{port}/pub/a.bin");
+        let id = a.engine.add(gdm_core::NewJob { url, dir: dl.clone(), typed: true, sha256: Some("00".repeat(32)), ..Default::default() }).unwrap();
+        a.ftp_run(&id, None, Arc::default()).await.unwrap_err();
+        let j = a.engine.job(&id).unwrap();
+        assert_eq!((j.state.as_str(), j.error_code.as_deref()), ("failed", Some("HashMismatch: HashMismatch")));
+        assert!(!work_dir(&dl, &id).join("data").exists());
 
         drop(a);
         let _ = std::fs::remove_dir_all(&d);

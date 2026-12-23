@@ -5,6 +5,8 @@
 //! - W-02: the control host passes the same policy as HTTP (one lookup, every address checked, the connection goes
 //!   to a checked address only). The data connection goes to that same server address whatever PASV/EPSV name:
 //!   a server never steers GDM to another host (FTP bounce, a LAN port scan).
+//! - W-05: with a proxy set, both connections go through it like every download (the relay's routes, to the
+//!   checked IP); never direct instead.
 //! - The path comes from the URL, percent-decoded; CR, LF and NUL are refused (no command injection).
 use crate::net::Policy;
 use std::net::{IpAddr, SocketAddr};
@@ -17,12 +19,17 @@ use url::Url;
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
-/// the file to fetch, as the server should read it: relative to the login folder (RFC 1738), decoded
+/// the file to fetch, as the server should read it: relative to the login folder (RFC 1738), decoded. Only a
+/// final `;type=a|i` is the transfer type (always binary here); `;type=d` (a listing) is no file.
 pub fn path_of(u: &Url) -> Result<String, String> {
     if !matches!(u.scheme(), "ftp" | "ftps") {
         return Err(format!("scheme {}", u.scheme()));
     }
-    let raw = u.path().split(";type=").next().unwrap_or("");
+    let raw = match u.path().rsplit_once(";type=") {
+        Some((p, t)) if t.eq_ignore_ascii_case("a") || t.eq_ignore_ascii_case("i") => p,
+        Some((_, t)) if t.eq_ignore_ascii_case("d") => return Err("ftp-path".into()),
+        _ => u.path(),
+    };
     let decoded = percent_decode(raw.trim_start_matches('/'));
     let s = String::from_utf8(decoded).map_err(|_| "ftp-path".to_string())?;
     if s.is_empty() || s.ends_with('/') || s.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
@@ -50,6 +57,11 @@ fn percent_decode(s: &str) -> Vec<u8> {
     out
 }
 
+/// the server's default port: 990 for implicit FTPS, 21 for FTP
+pub fn port_of(u: &Url) -> u16 {
+    u.port().unwrap_or(if u.scheme() == "ftps" { 990 } else { 21 })
+}
+
 /// what the server says about the file before it is fetched: its size and modification time (MDTM), the pair a
 /// resume is checked against
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -58,10 +70,20 @@ pub struct Remote {
     pub mdtm: Option<String>,
 }
 
+/// RFC 3659 time-val: YYYYMMDDHHMMSS[.sss]; anything else is no time (it cannot prove two files are the same)
+fn mdtm_of(t: &str) -> Option<String> {
+    let v = t.lines().next()?.get(4..)?.trim();
+    let (whole, frac) = v.split_once('.').map_or((v, None), |(a, b)| (a, Some(b)));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (whole.len() == 14 && digits(whole) && frac.is_none_or(|f| f.len() <= 9 && digits(f))).then(|| v.to_string())
+}
+
 pub struct Session {
     ctrl: BufReader<Box<dyn Io>>,
     peer: IpAddr,
     host: String,
+    /// the relay of the user's proxy (None = direct) and the address its routes are chosen for
+    via: Option<(Arc<crate::relay::Relay>, Url)>,
     /// Some = the data channel is TLS too (PROT P)
     tls: Option<Arc<rustls::ClientConfig>>,
     timeout: Duration,
@@ -70,15 +92,35 @@ pub struct Session {
 const MAX_LINE: usize = 8 * 1024;
 const MAX_LINES: usize = 200;
 
-async fn tls_wrap(cfg: &Arc<rustls::ClientConfig>, host: &str, s: Box<dyn Io>) -> Result<Box<dyn Io>, String> {
+async fn tls_wrap(cfg: &Arc<rustls::ClientConfig>, host: &str, s: Box<dyn Io>, timeout: Duration) -> Result<Box<dyn Io>, String> {
     let name = rustls::pki_types::ServerName::try_from(host.trim_start_matches('[').trim_end_matches(']').to_string())
         .map_err(|_| "ftp-tls: bad name".to_string())?;
-    let t = tokio_rustls::TlsConnector::from(cfg.clone()).connect(name, s).await.map_err(|e| format!("Tls: {e}"))?;
+    let t = tokio::time::timeout(timeout, tokio_rustls::TlsConnector::from(cfg.clone()).connect(name, s))
+        .await
+        .map_err(|_| "Timeout: ftp tls".to_string())?
+        .map_err(|e| format!("Tls: {e}"))?;
     Ok(Box::new(t))
 }
 
+/// a connection to a checked address: through the user's proxy when one is set (never direct instead), else direct
+async fn connect(via: &Option<(Arc<crate::relay::Relay>, Url)>, a: SocketAddr, timeout: Duration) -> Result<TcpStream, String> {
+    match via {
+        Some((relay, dest)) => relay.connect(dest, a).await,
+        None => tokio::time::timeout(timeout, TcpStream::connect(a))
+            .await
+            .map_err(|_| "net: connect timeout".to_string())?
+            .map_err(|e| format!("net: {e}")),
+    }
+}
+
 /// one lookup, every answer checked (W-02), then a connection to a checked address only
-async fn dial(policy: &Policy, host: &str, port: u16, timeout: Duration) -> Result<(TcpStream, IpAddr), String> {
+async fn dial(
+    policy: &Policy,
+    host: &str,
+    port: u16,
+    via: &Option<(Arc<crate::relay::Relay>, Url)>,
+    timeout: Duration,
+) -> Result<(TcpStream, IpAddr), String> {
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     let addrs: Vec<SocketAddr> = match bare.parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
@@ -90,11 +132,11 @@ async fn dial(policy: &Policy, host: &str, port: u16, timeout: Duration) -> Resu
     };
     policy.check(bare, &addrs).map_err(|e| format!("Forbidden: {e:?}"))?;
     let mut last = "net: no address".to_string();
-    for a in addrs {
-        match tokio::time::timeout(timeout, TcpStream::connect(a)).await {
-            Ok(Ok(s)) => return Ok((s, a.ip())),
-            Ok(Err(e)) => last = format!("net: {e}"),
-            Err(_) => last = "net: connect timeout".into(),
+    for a in addrs.into_iter().take(8) {
+        match connect(via, a, timeout).await {
+            Ok(s) => return Ok((s, a.ip())),
+            Err(e) if e.starts_with("Proxy:") => return Err(e), // the proxy itself failed: no other address helps
+            Err(e) => last = e,
         }
     }
     Err(last)
@@ -106,12 +148,17 @@ impl Session {
     pub async fn open(u: &Url, policy: &Policy, login: Option<(String, String)>, timeout: Duration) -> Result<Session, String> {
         let host = u.host_str().ok_or("ftp-path")?.to_string();
         let implicit = u.scheme() == "ftps";
-        let port = u.port().unwrap_or(if implicit { 990 } else { 21 });
-        let (tcp, peer) = dial(policy, &host, port, timeout).await?;
+        let port = port_of(u);
+        let via = match crate::relay::global() {
+            Some(r) => Some((r, Url::parse(&format!("{}://{}:{port}/", u.scheme(), u.host_str().unwrap_or(""))).map_err(|_| "ftp-path")?)),
+            None if crate::relay::required() => return Err(format!("Proxy: {}", crate::relay::UNAVAILABLE)),
+            None => None,
+        };
+        let (tcp, peer) = dial(policy, &host, port, &via, timeout).await?;
         let cfg = Arc::new(crate::net::tls_config(&[]).map_err(|e| format!("Tls: {e}"))?);
         let mut s: Box<dyn Io> = Box::new(tcp);
         if implicit {
-            s = tls_wrap(&cfg, &host, s).await?;
+            s = tls_wrap(&cfg, &host, s, timeout).await?;
         }
         let mut r = BufReader::new(s);
         expect(&mut r, None, &[220], timeout).await?;
@@ -119,10 +166,10 @@ impl Session {
         if !implicit && login.is_some() {
             expect(&mut r, Some("AUTH TLS"), &[234], timeout).await.map_err(|_| "ftp-insecure-login".to_string())?;
             // nothing may follow 234 in plain text: the TLS handshake starts on the bare socket
-            r = BufReader::new(tls_wrap(&cfg, &host, r.into_inner()).await?);
+            r = BufReader::new(tls_wrap(&cfg, &host, r.into_inner(), timeout).await?);
             tls = Some(cfg);
         }
-        let mut me = Session { ctrl: r, peer, host: host.clone(), tls, timeout };
+        let mut me = Session { ctrl: r, peer, host: host.clone(), via, tls, timeout };
         if me.tls.is_some() {
             me.expect(Some("PBSZ 0"), &[200]).await?;
             me.expect(Some("PROT P"), &[200]).await?;
@@ -131,16 +178,11 @@ impl Session {
         if [&user, &pass].iter().any(|s| s.chars().any(|c| c == '\r' || c == '\n' || c == '\0')) {
             return Err("ftp-login".into());
         }
-        let (code, _) = me.cmd(Some(&format!("USER {user}"))).await?;
-        match code {
+        // RFC 959: 230 = in; 331 = PASS next; 332 (an account) and anything else = no login GDM can complete
+        match me.cmd(Some(&format!("USER {user}"))).await?.0 {
             230 => {}
-            331 | 332 => {
-                let (c, _) = me.cmd(Some(&format!("PASS {pass}"))).await?;
-                if c != 230 && c != 202 {
-                    return Err("ftp-login".into());
-                }
-            }
-            _ => return Err("ftp-login".into()),
+            331 if me.cmd(Some(&format!("PASS {pass}"))).await?.0 == 230 => {}
+            c => return Err(format!("ftp-login: {c}")),
         }
         me.expect(Some("TYPE I"), &[200]).await?;
         Ok(me)
@@ -154,15 +196,13 @@ impl Session {
         expect(&mut self.ctrl, line, ok, self.timeout).await
     }
 
-    /// SIZE and MDTM (either may be missing on old servers)
+    /// SIZE and MDTM, either may be unknown. A 550 to SIZE does not mean the file is missing (RFC 3659 §4.1):
+    /// RETR says that.
     pub async fn stat(&mut self, path: &str) -> Result<Remote, String> {
         let (c, t) = self.cmd(Some(&format!("SIZE {path}"))).await?;
-        if c == 550 {
-            return Err("ftp-missing".into());
-        }
-        let size = (c == 213).then(|| t.split_whitespace().nth(1).and_then(|n| n.parse().ok())).flatten();
+        let size = (c == 213).then(|| t.lines().next().and_then(|l| l.get(4..)).and_then(|n| n.trim().parse().ok())).flatten();
         let (c, t) = self.cmd(Some(&format!("MDTM {path}"))).await?;
-        let mdtm = (c == 213).then(|| t.split_whitespace().nth(1).map(|s| s.chars().filter(char::is_ascii_digit).take(20).collect())).flatten();
+        let mdtm = (c == 213).then(|| mdtm_of(&t)).flatten();
         Ok(Remote { size, mdtm })
     }
 
@@ -176,11 +216,7 @@ impl Session {
             },
         }
         .ok_or("net: ftp bad passive answer")?;
-        let s = tokio::time::timeout(self.timeout, TcpStream::connect(SocketAddr::new(self.peer, port)))
-            .await
-            .map_err(|_| "net: ftp data timeout".to_string())?
-            .map_err(|e| format!("net: {e}"))?;
-        Ok(Box::new(s))
+        Ok(Box::new(connect(&self.via, SocketAddr::new(self.peer, port), self.timeout).await?))
     }
 
     /// RETR from `offset` (REST); returns the stream and where it really starts (0 when the server has no REST).
@@ -199,7 +235,7 @@ impl Session {
             c => return Err(format!("net: ftp {c} on RETR")),
         }
         let d = match &self.tls {
-            Some(cfg) => tls_wrap(&cfg.clone(), &self.host.clone(), d).await?,
+            Some(cfg) => tls_wrap(&cfg.clone(), &self.host.clone(), d, self.timeout).await?,
             None => d,
         };
         Ok((d, from))
@@ -212,46 +248,51 @@ impl Session {
         drop(data);
         self.expect(None, &[226, 250]).await.map(|_| ())
     }
+
+    /// whether the data channel is TLS (an end without close_notify is then only accepted with a known size)
+    pub fn tls(&self) -> bool {
+        self.tls.is_some()
+    }
 }
 
-/// one command (None = only read the next reply): the final code and the reply text (multi-line replies joined;
-/// at most MAX_LINES lines of MAX_LINE bytes: a server is not trusted to stop)
+/// one command (None = only read the next reply): the final code and the reply text (multi-line replies joined).
+/// One deadline for the whole reply, at most MAX_LINES lines of MAX_LINE bytes, each ended by a newline: a server
+/// is not trusted to stop, and a cut line is never read as a reply.
 async fn cmd(r: &mut BufReader<Box<dyn Io>>, line: Option<&str>, timeout: Duration) -> Result<(u16, String), String> {
-    if let Some(l) = line {
-        let w = r.get_mut();
-        tokio::time::timeout(timeout, async {
-            w.write_all(l.as_bytes()).await?;
-            w.write_all(b"\r\n").await?;
-            w.flush().await
-        })
-        .await
-        .map_err(|_| "net: ftp timeout".to_string())?
-        .map_err(|e| format!("net: {e}"))?;
-    }
-    let mut text = String::new();
-    let mut first: Option<String> = None;
-    for _ in 0..MAX_LINES {
-        let mut buf = Vec::new();
-        let n = tokio::time::timeout(timeout, (&mut *r).take(MAX_LINE as u64).read_until(b'\n', &mut buf))
-            .await
-            .map_err(|_| "net: ftp timeout".to_string())?
-            .map_err(|e| format!("net: {e}"))?;
-        if n == 0 {
-            return Err("net: ftp connection closed".into());
+    tokio::time::timeout(timeout, async {
+        if let Some(l) = line {
+            let w = r.get_mut();
+            w.write_all(l.as_bytes()).await.map_err(|e| format!("net: {e}"))?;
+            w.write_all(b"\r\n").await.map_err(|e| format!("net: {e}"))?;
+            w.flush().await.map_err(|e| format!("net: {e}"))?;
         }
-        let l = String::from_utf8_lossy(&buf).trim_end().to_string();
-        text.push_str(&l);
-        text.push('\n');
-        let code = l.get(..3).filter(|c| c.bytes().all(|b| b.is_ascii_digit()));
-        match (&first, code, l.as_bytes().get(3)) {
-            (None, Some(c), Some(b'-')) => first = Some(c.to_string()),
-            (None, Some(c), _) => return Ok((c.parse().unwrap_or(0), text)),
-            (Some(f), Some(c), Some(b' ') | None) if f == c => return Ok((c.parse().unwrap_or(0), text)),
-            (None, None, _) => return Err("net: ftp bad reply".into()),
-            _ => {}
+        let mut text = String::new();
+        let mut first: Option<String> = None;
+        for _ in 0..MAX_LINES {
+            let mut buf = Vec::new();
+            let n = (&mut *r).take(MAX_LINE as u64).read_until(b'\n', &mut buf).await.map_err(|e| format!("net: {e}"))?;
+            if n == 0 {
+                return Err("net: ftp connection closed".to_string());
+            }
+            if buf.last() != Some(&b'\n') {
+                return Err("net: ftp bad reply".to_string()); // too long, or the connection ended mid-line
+            }
+            let l = String::from_utf8_lossy(&buf).trim_end().to_string();
+            text.push_str(&l);
+            text.push('\n');
+            let code = l.get(..3).filter(|c| c.bytes().all(|b| b.is_ascii_digit()));
+            match (&first, code, l.as_bytes().get(3)) {
+                (None, Some(c), Some(b'-')) => first = Some(c.to_string()),
+                (None, Some(c), Some(b' ') | None) => return Ok((c.parse().unwrap_or(0), text)),
+                (Some(f), Some(c), Some(b' ') | None) if f == c => return Ok((c.parse().unwrap_or(0), text)),
+                (None, _, _) => return Err("net: ftp bad reply".to_string()),
+                _ => {}
+            }
         }
-    }
-    Err("net: ftp reply too long".into())
+        Err("net: ftp reply too long".to_string())
+    })
+    .await
+    .map_err(|_| "Timeout: ftp".to_string())?
 }
 
 async fn expect(r: &mut BufReader<Box<dyn Io>>, line: Option<&str>, ok: &[u16], timeout: Duration) -> Result<String, String> {
@@ -294,10 +335,39 @@ mod tests {
         assert_eq!(p("ftp://h/pub/a%20b.iso").unwrap(), "pub/a b.iso");
         assert_eq!(p("ftp://h//etc/x").unwrap(), "etc/x");
         assert_eq!(p("ftp://h/f.bin;type=i").unwrap(), "f.bin");
+        assert_eq!(p("ftp://h/a;type=x/f.bin").unwrap(), "a;type=x/f.bin", "only a final ;type= is the type");
+        assert!(p("ftp://h/pub;type=d").is_err(), "a listing is no file");
         assert_eq!(p("ftps://h/%E1%9E%80.zip").unwrap(), "\u{1780}.zip");
         for bad in ["ftp://h/a%0d%0aDELE%20x", "ftp://h/a%0Ab", "ftp://h/a%00", "ftp://h/", "ftp://h/dir/", "http://h/a"] {
             assert!(p(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_a_real_time_proves_the_same_file() {
+        assert_eq!(mdtm_of("213 20261223010203\r\n").as_deref(), Some("20261223010203"));
+        assert_eq!(mdtm_of("213 20261223010203.125").as_deref(), Some("20261223010203.125"));
+        for bad in ["213 unknown", "213 ", "213 2026", "213 2026122301020x", "213 20261223010203.", "213 20261223010203.1x"] {
+            assert_eq!(mdtm_of(bad), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_or_endless_reply_is_no_reply() {
+        let read = |bytes: Vec<u8>| async move {
+            let (a, mut b) = tokio::io::duplex(64 * 1024);
+            b.write_all(&bytes).await.unwrap();
+            drop(b);
+            let mut r = BufReader::new(Box::new(a) as Box<dyn Io>);
+            cmd(&mut r, None, Duration::from_secs(5)).await
+        };
+        assert_eq!(read(b"226-a\r\n226 ok\r\n".to_vec()).await.unwrap().0, 226);
+        assert!(read(b"226 do".to_vec()).await.is_err(), "the connection ended mid-line");
+        let mut long = b"226 ".to_vec();
+        long.extend(vec![b'x'; MAX_LINE + 10]);
+        long.extend(b"\r\n");
+        assert!(read(long).await.is_err(), "an endless line");
+        assert!(read(b"2260 x\r\n".to_vec()).await.is_err(), "no separator after the code");
     }
 
     #[test]
@@ -406,7 +476,7 @@ mod tests {
         let (_, v, _) = fetch(port, "pub/f.bin", 0).await.unwrap();
         assert_eq!(v, b"abc");
         let (port, _h) = server(b"abc", false).await;
-        assert_eq!(fetch(port, "pub/none", 0).await.unwrap_err(), "ftp-missing");
+        assert_eq!(fetch(port, "pub/none", 0).await.unwrap_err(), "ftp-missing", "RETR 550, not SIZE 550, says it");
     }
 
     #[tokio::test]

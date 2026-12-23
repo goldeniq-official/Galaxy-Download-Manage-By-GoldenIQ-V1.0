@@ -52,9 +52,13 @@ pub fn norm_prefix(p: &str) -> Option<String> {
 /// `/private/` does not match `/private-other/`)
 pub fn matching<'a>(logins: &'a [SiteLogin], url: &str) -> Option<&'a SiteLogin> {
     let u = url::Url::parse(url).ok()?;
+    // scheme, host and port compared as such: the url crate gives ftps:// an opaque origin that equals nothing
+    let site = |u: &url::Url| {
+        (u.scheme().to_string(), u.host_str().map(str::to_ascii_lowercase), u.port_or_known_default().or((u.scheme() == "ftps").then_some(990)))
+    };
     logins
         .iter()
-        .filter(|l| url::Url::parse(&l.prefix).is_ok_and(|p| p.origin() == u.origin() && u.path().starts_with(p.path())))
+        .filter(|l| url::Url::parse(&l.prefix).is_ok_and(|p| site(&p) == site(&u) && u.path().starts_with(p.path())))
         .max_by_key(|l| l.prefix.len())
 }
 
@@ -155,6 +159,10 @@ mod tests {
         assert_eq!(matching(&l, "https://e.com/private-other/x.zip").unwrap().id, "l-1", "/private/ is not /private-other/");
         assert!(matching(&l, "http://e.com/private/x.zip").is_none(), "other scheme = other origin");
         assert!(matching(&l, "https://e.com.evil.net/private/x.zip").is_none());
+        let f = vec![SiteLogin { id: "l-3".into(), prefix: "ftps://files.e.com/pub/".into(), user: "c".into() }];
+        assert_eq!(matching(&f, "ftps://files.e.com/pub/a.iso").unwrap().id, "l-3", "an FTPS login matches its server");
+        assert!(matching(&f, "ftps://files.e.com:2121/pub/a.iso").is_none() && matching(&f, "ftp://files.e.com/pub/a.iso").is_none());
+        assert!(matching(&f, "ftps://files.e.com:990/pub/a.iso").is_some(), "990 is the FTPS default");
         assert_eq!(basic("Aladdin", "open sesame"), "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==", "RFC 7617 example");
     }
 
