@@ -492,3 +492,66 @@ fn filters() {
     let c = Config { types: "*.jpg ,*.png".into(), ..Config::default() };
     assert!(c.wants("x.PNG") && !c.wants("x.zip"));
 }
+
+// ---------------- G-06: size limits and files from this site only (IDM step 4 Advanced) ----------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn g06_size_limits_ask_each_matching_file_for_its_first_byte_only() {
+    let f = fx().await;
+    let page = r#"<a href="small.zip">s</a> <a href="mid.zip">m</a> <a href="big.zip">b</a> <a href="gone.zip">g</a>
+<a href="page.zip">p</a> <a href="pic.jpg">j</a>"#;
+    f.add_blob("s/index.html", page.as_bytes().to_vec());
+    f.add_blob("s/small.zip", vec![1; 100]);
+    f.add_blob("s/mid.zip", vec![2; 5_000]);
+    f.add_blob("s/big.zip", vec![3; 50_000]);
+    f.add_blob("s/pic.jpg", vec![4; 5_000]);
+    f.add_blob("s/page.zip.html", b"<p>login</p>".to_vec());
+    let mut c = cfg(f.url("/static/s/index.html"));
+    c.types = "*.zip".into();
+
+    // no limit: file links are listed, never requested
+    let r = run(&c).await;
+    assert_eq!(names(&r), ["big.zip", "gone.zip", "mid.zip", "page.zip", "small.zip"]);
+    assert!(!paths(&f).iter().any(|p| p.ends_with(".zip")), "{:?}", paths(&f));
+
+    // 1 000 .. 10 000 bytes: each matching file is asked once, for one byte; the .jpg (not a match) never
+    let f2 = fx().await;
+    for (n, b) in
+        [("s/index.html", page.as_bytes().to_vec()), ("s/small.zip", vec![1; 100]), ("s/mid.zip", vec![2; 5_000]), ("s/big.zip", vec![3; 50_000])]
+    {
+        f2.add_blob(n, b);
+    }
+    let mut c = cfg(f2.url("/static/s/index.html"));
+    c.types = "*.zip".into();
+    c.min_size = 1_000;
+    c.max_size = 10_000;
+    let r = run(&c).await;
+    assert_eq!(names(&r), ["mid.zip"]);
+    assert_eq!(r.files[0].size, Some(5_000));
+    let why = |u: &str| r.skipped.iter().find(|s| s.url.ends_with(u)).map(|s| s.reason.clone());
+    assert_eq!(why("small.zip").as_deref(), Some("small"));
+    assert_eq!(why("big.zip").as_deref(), Some("large"));
+    assert_eq!(why("gone.zip").as_deref(), Some("http-404"));
+    let log = f2.log();
+    for n in ["small.zip", "mid.zip", "big.zip"] {
+        let q: Vec<_> = log.iter().filter(|q| q.target.ends_with(n)).collect();
+        assert_eq!(q.len(), 1, "{n} asked once");
+        assert!(q[0].headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("range") && v == "bytes=0-0"), "{n}: first byte only");
+        assert_eq!(q[0].method, "GET");
+    }
+    assert!(!log.iter().any(|q| q.target.ends_with(".jpg")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn g06_files_from_this_site_only() {
+    let f = fx().await;
+    f.add_blob("s/index.html", br#"<a href="here.zip">h</a> <a href="https://cdn.example.net/there.zip">t</a>"#.to_vec());
+    let mut c = cfg(f.url("/static/s/index.html"));
+    c.types = "*.zip".into();
+    c.domains = "cdn.example.net".into();
+    assert_eq!(names(&run(&c).await), ["here.zip", "there.zip"], "the domains filter lets the other site's file in");
+    c.files_site_only = true;
+    let r = run(&c).await;
+    assert_eq!(names(&r), ["here.zip"]);
+    assert!(r.skipped.iter().any(|s| s.url.ends_with("there.zip") && s.reason == "other-site-file"));
+}

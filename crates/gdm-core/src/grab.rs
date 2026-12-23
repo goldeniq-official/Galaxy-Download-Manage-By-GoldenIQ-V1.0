@@ -6,7 +6,8 @@
 //! the W-02 network policy and other domains only through the project's filter (G-04). Pages are scanned as
 //! text, never rendered; script text is scanned for quoted URL literals only when the user turns JS parsing
 //! on, nothing is executed (G-05). Mirror folders are created by handle and refuse junctions (G-03).
-//! File links are listed, not fetched: their size is known only when downloaded.
+//! File links are listed, not fetched; only with a size limit set (IDM step 4 "minimum / maximum size") is each
+//! matching file asked for its size, with one GET of its first byte (Range: bytes=0-0) under the same rules.
 use crate::fsx::{Dir, FsError};
 use crate::net::{self, Creds, Policy};
 use crate::{name, Fail, NewJob};
@@ -79,8 +80,12 @@ pub struct Config {
     pub robots: bool,
     pub js: bool,
     pub delay_ms: u64,
-    /// step 4: file types
+    /// step 4: file types; sizes in bytes (0 = no limit); files from the start site only (IDM "search files on
+    /// this site only": other sites may still be explored for pages)
     pub types: String,
+    pub min_size: u64,
+    pub max_size: u64,
+    pub files_site_only: bool,
     pub limits: Limits,
 }
 
@@ -102,6 +107,9 @@ impl Default for Config {
             js: false,
             delay_ms: 1_000,
             types: "*".into(),
+            min_size: 0,
+            max_size: 0,
+            files_site_only: false,
             limits: Limits::default(),
         }
     }
@@ -132,7 +140,8 @@ pub struct Found {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Skip {
     pub url: String,
-    /// avoid | robots | private | other-domain | filter | parent | loop | query-variants | depth | http-<code> | error
+    /// avoid | robots | private | other-domain | other-site-file | filter | small | large | not-a-file | parent | loop |
+    /// query-variants | depth | http-<code> | error
     pub reason: String,
 }
 
@@ -733,8 +742,22 @@ impl Run<'_> {
         }
     }
 
-    /// one GET (no redirect following), spaced per host; Err = the crawl must stop
-    async fn get(&mut self, u: &Url) -> Result<Result<reqwest::Response, String>, &'static str> {
+    /// a size limit is set: matching files are asked for their size
+    fn sized(&self) -> bool {
+        self.c.min_size > 0 || self.c.max_size > 0
+    }
+
+    /// the size limits (IDM step 4); an unknown size passes (listed as unknown)
+    fn size_rule(&self, size: Option<u64>) -> Option<&'static str> {
+        match size {
+            Some(s) if self.c.min_size > 0 && s < self.c.min_size => Some("small"),
+            Some(s) if self.c.max_size > 0 && s > self.c.max_size => Some("large"),
+            _ => None,
+        }
+    }
+
+    /// one GET (no redirect following), spaced per host; Err = the crawl must stop. `probe` = only the first byte
+    async fn get(&mut self, u: &Url, probe: bool) -> Result<Result<reqwest::Response, String>, &'static str> {
         if let Some(why) = self.budget() {
             return Err(why);
         }
@@ -748,6 +771,9 @@ impl Run<'_> {
         self.last.insert(host.clone(), Instant::now());
         self.r.requests += 1;
         let mut req = self.client.get(u.clone());
+        if probe {
+            req = req.header("range", "bytes=0-0").header("accept-encoding", "identity");
+        }
         for (k, v) in self.creds.headers_for(u) {
             req = req.header(k, v);
         }
@@ -799,7 +825,7 @@ impl Run<'_> {
             return Ok(());
         }
         let rb = loop {
-            let resp = match self.get(&at).await? {
+            let resp = match self.get(&at, false).await? {
                 Ok(r) => r,
                 Err(_) => break Robots::unreachable(),
             };
@@ -849,8 +875,9 @@ impl Run<'_> {
     }
 
     /// a page: robots, then GET with redirects followed by hand (each hop: W-02, avoid, scope, depth on
-    /// other sites, path rules, robots). `other` = pages since leaving the start site.
-    async fn fetch(&mut self, start: &Url, other: u32) -> Result<Fetched, &'static str> {
+    /// other sites, path rules, robots). `other` = pages since leaving the start site. `probe` = a file's size:
+    /// its first byte only, and a web page there is not the file
+    async fn fetch(&mut self, start: &Url, other: u32, probe: bool) -> Result<Fetched, &'static str> {
         let mut u = start.clone();
         let mut prev: Vec<Url> = vec![];
         loop {
@@ -858,7 +885,7 @@ impl Run<'_> {
             if self.c.robots && !self.robots[&net::origin(&u)].allowed(&u) {
                 return Ok(Fetched::Skip(Skip { url: u.to_string(), reason: "robots".into() }));
             }
-            let resp = match self.get(&u).await? {
+            let resp = match self.get(&u, probe).await? {
                 Ok(r) => r,
                 Err(why) => return Ok(Fetched::Skip(Skip { url: u.to_string(), reason: why })),
             };
@@ -877,8 +904,9 @@ impl Run<'_> {
                 } else {
                     match self.scope(&next) {
                         None => Some("other-domain"),
-                        Some(false) if other.max(1) > self.c.other_depth => Some("depth"),
-                        Some(home) => self.path_rule(&next, home, true),
+                        Some(false) if probe && self.c.files_site_only => Some("other-site-file"),
+                        Some(false) if !probe && other.max(1) > self.c.other_depth => Some("depth"),
+                        Some(home) => self.path_rule(&next, home, !probe),
                     }
                 };
                 if let Some(why) = why {
@@ -891,7 +919,23 @@ impl Run<'_> {
                 return Ok(Fetched::Skip(Skip { url: u.to_string(), reason: format!("http-{st}") }));
             }
             let ct = crate::http::content_type(resp.headers());
-            if ct.starts_with("text/html") || ct.starts_with("application/xhtml+xml") {
+            let html = ct.starts_with("text/html") || ct.starts_with("application/xhtml+xml");
+            if probe {
+                // a login or error page where the file should be is not the file
+                if html {
+                    return Ok(Fetched::Skip(Skip { url: u.to_string(), reason: "not-a-file".into() }));
+                }
+                let h = resp.headers();
+                let size = if !crate::http::identity(h) {
+                    None
+                } else if st == 206 {
+                    crate::http::content_range(h).and_then(|(_, _, t)| t)
+                } else {
+                    resp.content_length()
+                };
+                return Ok(Fetched::File(u, crate::http::hv(h, "content-disposition"), size));
+            }
+            if html {
                 let (body, _) = self.body(resp, self.c.limits.page_bytes).await?; // a cut page still has links
                 return Ok(Fetched::Html(u, body));
             }
@@ -1001,7 +1045,7 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
             stop_why = "pages";
             break;
         }
-        let got = match run.fetch(&it.url, it.other).await {
+        let got = match run.fetch(&it.url, it.other, false).await {
             Ok(g) => g,
             Err(why) => {
                 stop_why = why;
@@ -1018,9 +1062,14 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
             }
             Fetched::File(u, cd, size) => {
                 let n = name::file_name(cd.as_deref(), &u);
-                if c.wants(&n) && seen.insert(format!("file:{u}")) {
-                    add_file(&mut run, &mut names, &u, &it.url, n, size);
+                if !c.wants(&n) || !seen.insert(format!("file:{u}")) {
+                    continue;
                 }
+                if let Some(why) = (c.files_site_only && run.scope(&u) != Some(true)).then_some("other-site-file").or(run.size_rule(size)) {
+                    run.skip(&u, why);
+                    continue;
+                }
+                add_file(&mut run, &mut names, &u, &it.url, n, size);
                 continue;
             }
             Fetched::Html(u, h) => (u, h),
@@ -1053,10 +1102,41 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
                 continue;
             }
             if !page_like(&l) {
-                let n = name::file_name(None, &l);
-                if c.wants(&n) {
-                    add_file(&mut run, &mut names, &l, &page, n, None);
+                let mut n = name::file_name(None, &l);
+                if !c.wants(&n) {
+                    continue;
                 }
+                if c.files_site_only && !home {
+                    run.skip(&l, "other-site-file");
+                    continue;
+                }
+                let mut size = None;
+                if run.sized() {
+                    match run.fetch(&l, 0, true).await {
+                        Ok(Fetched::File(_, cd, s)) => {
+                            size = s;
+                            if cd.is_some() {
+                                n = name::file_name(cd.as_deref(), &l);
+                            }
+                        }
+                        Ok(Fetched::Skip(s)) => {
+                            if run.r.skipped.len() < MAX_SKIPPED {
+                                run.r.skipped.push(s);
+                            }
+                            continue;
+                        }
+                        Ok(Fetched::Html(..)) => continue, // never: a probe answers File or Skip
+                        Err(why) => {
+                            stop_why = why;
+                            break;
+                        }
+                    }
+                    if let Some(why) = run.size_rule(size) {
+                        run.skip(&l, why);
+                        continue;
+                    }
+                }
+                add_file(&mut run, &mut names, &l, &page, n, size);
                 continue;
             }
             let (depth, other) = if home { (it.depth + 1, 0) } else { (it.depth + 1, here + 1) };
@@ -1079,8 +1159,8 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
             }
             queue.push_back(Item { url: l, depth, other });
         }
-        if stop_why == "urls" {
-            break;
+        if stop_why != "done" {
+            break; // the URL limit, or a budget that ran out while asking a file's size
         }
     }
     if stop_why == "done" && run.r.bytes >= c.limits.bytes {

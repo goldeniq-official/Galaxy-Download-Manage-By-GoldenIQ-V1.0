@@ -484,8 +484,8 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       const start = String((args.cfg as { start: string }).start);
       if (!/^https?:\/\//.test(start)) return fail("bad-url");
       await new Promise((r) => setTimeout(r, 600));
-      const f = (name: string, dup = false) => ({ url: new URL(name, start).href, referrer: start, name: name.split("/").pop()!, size: null, dup });
-      return { files: [f("photo-1.jpg"), f("photo-2.jpg"), f("sub/photo-1.jpg", true), f("album.zip")], pages: 3, requests: 4, bytes: 20480, stop: "done", skipped: [{ url: start + "logout", reason: "avoid" }] };
+      const f = (name: string, dup = false, size: number | null = null) => ({ url: new URL(name, start).href, referrer: start, name: name.split("/").pop()!, size, dup });
+      return { files: [f("photo-1.jpg"), f("photo-2.jpg"), f("sub/photo-1.jpg", true), f("album.zip", false, 52_428_800)], pages: 3, requests: 4, bytes: 20480, stop: "done", skipped: [{ url: start + "logout", reason: "avoid" }] };
     }
     case "grab_add": {
       const files = args.files as { url: string; name: string }[];

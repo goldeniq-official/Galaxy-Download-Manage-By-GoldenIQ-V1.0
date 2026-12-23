@@ -620,6 +620,11 @@
     "types": "File types to find (comma separated, * allowed)",
     "hideDup": "Hide duplicates",
     "hideDupS": "Files with the same name as one found earlier",
+    "minKb": "Minimum file size (KB, 0 = none)",
+    "maxMb": "Maximum file size (MB, 0 = none)",
+    "sizeS": "Each matching file is asked for its size (its first byte only), one request per file within the limits below.",
+    "siteOnly": "Search files on this site only",
+    "siteOnlyS": "Other sites may still be explored for pages; their files are not listed",
     "limits": "Limits: at most 1 000 pages (5 000 maximum), 100 MB of pages, 15 minutes; one page per second per site by default.",
     "next": "Next",
     "back": "Back",
@@ -646,7 +651,8 @@
       "bad-url": "Type an http or https address",
       "busy": "The grabber is already running",
       "bad-login": "The login name cannot contain : or control characters",
-      "too-many": "Too many files at once (100 000 maximum)"
+      "too-many": "Too many files at once (100 000 maximum)",
+      "size": "The minimum size is larger than the maximum: no file can match"
     }
   },
   "win": {

@@ -69,6 +69,8 @@ export interface Batch { pattern: string; from: string; to: string; width: numbe
 export interface GrabConfig {
   start: string; avoid: string; depth: number; other_depth: number; domains: string; subdomains: boolean; no_parent: boolean;
   include: string; exclude: string; robots: boolean; js: boolean; delay_ms: number; types: string;
+  /** bytes, 0 = no limit (IDM step 4 Advanced); files from the start site only */
+  min_size: number; max_size: number; files_site_only: boolean;
 }
 export interface GrabFound { url: string; referrer: string; name: string; size: number | null; dup: boolean }
 export interface GrabReport { files: GrabFound[]; pages: number; requests: number; bytes: number; stop: string; skipped: { url: string; reason: string }[] }

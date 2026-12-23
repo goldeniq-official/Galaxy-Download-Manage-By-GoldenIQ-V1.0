@@ -8,6 +8,7 @@ import { api, errText, type GrabConfig, type GrabFound, type GrabProgress, type 
 import { useStore } from "./store";
 import { Icon, Modal } from "./ui";
 import { Spinner } from "./Dialogs";
+import { bytes } from "./status";
 
 const close = () => useStore.getState().setDlg(null);
 
@@ -35,6 +36,9 @@ const DEFAULTS: GrabConfig = {
   js: false,
   delay_ms: 1000,
   types: "*",
+  min_size: 0,
+  max_size: 0,
+  files_site_only: false,
 };
 
 function Check({ on, set, label, sub }: { on: boolean; set: (v: boolean) => void; label: string; sub?: string }) {
@@ -97,6 +101,7 @@ export function GrabberDialog() {
   }, [busy]);
 
   const startOk = /^https?:\/\/[^\s/]+/i.test(c.start.trim());
+  const sizeBad = c.min_size > 0 && c.max_size > 0 && c.min_size > c.max_size;
   const run = async () => {
     setErr("");
     setBusy(true);
@@ -169,7 +174,7 @@ export function GrabberDialog() {
                     setOff(n);
                   }}
                   label={f.name}
-                  sub={f.url}
+                  sub={f.size != null ? `${bytes(f.size)} · ${f.url}` : f.url}
                 />
               ))}
               {shown.length > 2000 && <div className="meta">{t("grab.more", { n: shown.length - 2000 })}</div>}
@@ -275,11 +280,17 @@ export function GrabberDialog() {
         <>
           <Text label={t("grab.types")} value={c.types} set={set("types")} ph="*.jpg, *.png" mono />
           <Check on={hideDup} set={setHideDup} label={t("grab.hideDup")} sub={t("grab.hideDupS")} />
+          <div className="three">
+            <Num label={t("grab.minKb")} value={Math.round(c.min_size / 1024)} set={(v) => set("min_size")(v * 1024)} min={0} max={100_000_000} />
+            <Num label={t("grab.maxMb")} value={Math.round(c.max_size / 1048576)} set={(v) => set("max_size")(v * 1048576)} min={0} max={10_000_000} />
+          </div>
+          {(c.min_size > 0 || c.max_size > 0) && <p className="meta">{t("grab.sizeS")}</p>}
+          <Check on={c.files_site_only} set={set("files_site_only")} label={t("grab.siteOnly")} sub={t("grab.siteOnlyS")} />
           <p className="meta">{t("grab.limits")}</p>
         </>
       )}
       <p className="err-line" role="alert">
-        {err ? t(`grab.e.${err}`, { defaultValue: err }) : step === 1 && c.start && !startOk ? t("grab.e.bad-url") : ""}
+        {err ? t(`grab.e.${err}`, { defaultValue: err }) : step === 1 && c.start && !startOk ? t("grab.e.bad-url") : step === 4 && sizeBad ? t("grab.e.size") : ""}
       </p>
       <div className="mfoot">
         <span className="sp" />
@@ -291,7 +302,7 @@ export function GrabberDialog() {
             {t("grab.next")}
           </button>
         ) : (
-          <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!startOk || !c.types.trim()} onClick={() => startOk && c.types.trim() && void run()}>
+          <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!startOk || !c.types.trim() || sizeBad} onClick={() => startOk && c.types.trim() && !sizeBad && void run()}>
             {t("grab.run")}
           </button>
         )}

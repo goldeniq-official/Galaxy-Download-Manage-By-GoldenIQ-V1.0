@@ -102,3 +102,22 @@ test("g9 grabber: a non-http start address cannot go on", async ({ page }) => {
   await expect(page.locator(".modal .mfoot .btn-p")).toHaveAttribute("aria-disabled", "true");
   await expect(page.locator(".modal .err-line")).not.toBeEmpty();
 });
+
+test("g9 grabber: size limits (IDM step 4 Advanced) go to the crawl in bytes; a minimum above the maximum cannot run", async ({ page }) => {
+  await open(page, "scene=states&lang=en&theme=dark");
+  await wizard(page);
+  for (let i = 0; i < 3; i++) await next(page);
+  const min = page.getByLabel("Minimum file size (KB, 0 = none)");
+  const max = page.getByLabel("Maximum file size (MB, 0 = none)");
+  await min.fill("2048");
+  await max.fill("1");
+  await expect(page.locator(".modal .mfoot .btn-p")).toHaveAttribute("aria-disabled", "true");
+  await expect(page.locator(".modal .err-line")).toContainText("larger than the maximum");
+  await max.fill("50");
+  await page.getByRole("checkbox", { name: /Search files on this site only/ }).click();
+  await next(page);
+  await page.waitForSelector(".modal .grab-list .check");
+  const cfg = (await calls(page, "grab_run"))[0].cfg as Record<string, unknown>;
+  expect([cfg.min_size, cfg.max_size, cfg.files_site_only]).toEqual([2048 * 1024, 50 * 1048576, true]);
+  await expect(page.locator(".modal .grab-list")).toContainText("50 MB · https://example.com/gallery/album.zip");
+});
