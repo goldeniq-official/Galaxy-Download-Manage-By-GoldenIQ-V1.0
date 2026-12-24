@@ -113,7 +113,7 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   check((await d2({ url: "https://h.test/report", finalUrl: "https://h.test/report", filename: "r.zip" })) === "post", "the form's page opened again while its slow report is made: the report may be the form's, the browser keeps it");
   w2.net("https://cdn.test/r.zip", "GET");
   check((await d2({ url: "https://h.test/report", finalUrl: "https://cdn.test/r.zip", filename: "r.zip" })) === "", "a form that led to another address, asked for with GET: caught");
-  check(Object.keys(w.session.posts ?? {}).sort().join() === "https://h.test/p,https://h.test/report" && Object.values(w.session.posts).every((v) => typeof v === "number"), "only addresses and times are kept: " + JSON.stringify(w.session.posts));
+  check(Object.values(w.session.posts ?? {}).map((v) => v[0]).sort().join() === "https://h.test/p,https://h.test/report" && Object.values(w.session.posts).every((v) => v.length === 2 && typeof v[1] === "number"), "only addresses and times are kept: " + JSON.stringify(w.session.posts));
   check((await d({ filename: "blob", mime: "application/octet-stream" })) === "", "no extension + octet-stream, size unknown: caught");
   check((await d({ filename: "blob", mime: "application/octet-stream", totalBytes: 50 * 1024 })) === "small", "no extension + octet-stream below the minimum: not caught");
   check((await d({ filename: "page", mime: "text/html" })) === "type", "no extension + text/html: not caught");
@@ -274,7 +274,7 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   check(w.log.filter((x) => x.startsWith("download:")).join() === "download:https://h.test/f/a.zip" && w.log.includes("cancel:7") && !w.log.includes("cancel:8"), `a worker that died holding a name: that download starts again, a named one just goes on (${w.log.join(" ")})`);
 }
 {
-  const w = world({ session: { holding: [7], posts: { "https://h.test/f/a.zip": Date.now() } } });
+  const w = world({ session: { holding: [7], posts: { r1: ["https://h.test/f/a.zip", Date.now()] } } });
   w.items[7] = dl({ id: 7, filename: "" });
   await tick(60);
   check(!w.log.some((x) => x.startsWith("download:") || x === "cancel:7") && w.session.went?.[0]?.why === "lost-resume", `a worker that died holding a form's answer: never asked again with GET, the user is told (${w.log.join(" ")})`);
@@ -440,11 +440,15 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   check(!w.log.includes("handoffpost") && w.session.went?.[0]?.why === "post", "two forms to one address: which one is this? the browser keeps it");
 
   w = world({ answer: taken, local: { formSites: ["h.test"] } });
-  w.form(U, { formData: fd }, urlenc);
-  await tick(5);
   w.form(U, { formData: { q: ["other"] } }, urlenc, "https://h.test", "sub_frame");
+  w.form(U, { formData: fd }, urlenc);
   await w.create(postDl({}));
-  check(!w.log.includes("handoffpost") && w.session.went?.[0]?.why === "post", "a form in a frame to the same address since: the kept form (maybe a private window's) is not sent for it");
+  check(!w.log.includes("handoffpost") && w.session.went?.[0]?.why === "post", "a form in a frame to the same address: the kept form (maybe a private window's) is not sent for it");
+
+  w = world({ answer: taken, local: { formSites: ["h.test"] }, session: { posts: { old: [U, Date.now() - 60_000] } } });
+  w.form(U, { formData: fd }, urlenc);
+  await w.create(postDl({}));
+  check(!w.log.includes("handoffpost") && w.session.went?.[0]?.why === "post", "an older form to that address still waits for its file: the newer one is not sent for it");
 
   w = world({ answer: taken, local: { formSites: ["h.test"] } });
   w.form(U, { raw: [{ bytes: new TextEncoder().encode("t=y\r\n").buffer }] }, "text/plain");
@@ -464,6 +468,25 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
     await w.create(postDl({}));
     check(!w.log.includes("handoffpost") && w.session.went?.[0]?.why === "post", `a form ${what} posted to an allowed site: the browser keeps it (GDM would send cookies the browser may have kept back)`);
   }
+}
+
+// ---- a form answered with a page or a redirect is done: the same address asked for with GET is a link again ----
+for (const [what, statusCode, headers, caught] of [
+  ["a page", 200, { "Content-Type": "text/html; charset=utf-8" }, true],
+  ["a redirect", 303, {}, true],
+  ["a redirect that repeats the form", 307, { "content-type": "text/html" }, false],
+  ["an .html file to save", 200, { "content-type": "text/html", "content-disposition": "attachment; filename=r.html" }, false],
+  ["a file", 200, { "content-type": "application/zip" }, false],
+]) {
+  const w = world();
+  const F = "https://h.test/f/a.zip";
+  const d = { tabId: 1, url: F, method: "POST", type: "main_frame", requestId: "p1" };
+  w.chrome.webRequest.onBeforeRequest.fns[0](d);
+  const responseHeaders = Object.entries(headers).map(([name, value]) => ({ name, value }));
+  for (const f of w.chrome.webRequest.onHeadersReceived.fns) f({ ...d, statusCode, responseHeaders });
+  w.net(F, "GET");
+  const r = await w.ctx.decide(dl({}));
+  check(r === (caught ? "" : "post"), `a form answered with ${what}, then a GET of that address: ${caught ? "caught" : "the browser keeps it"} (${r})`);
 }
 
 // ---- "download all links": each link with the cookies the browser would send to it ----

@@ -723,11 +723,11 @@ impl Engine {
             let mut body = Vec::with_capacity(name::WORDS);
             let mut f: &std::fs::File = &file;
             f.rewind().and_then(|_| f.take(name::WORDS as u64).read_to_end(&mut body)).map_err(s)?;
-            // text at the end too: a self-extracting archive starts with a long script
+            // but a self-extracting archive starts with a long script: a zip has its end record
             let mut tail = Vec::with_capacity(name::WORDS);
             let end = f.metadata().map_err(s)?.len().saturating_sub(name::WORDS as u64);
             f.seek(std::io::SeekFrom::Start(end)).and_then(|_| f.take(name::WORDS as u64).read_to_end(&mut tail)).map_err(s)?;
-            if name::words_not_file(named.as_deref().unwrap_or(&job.name), &body) && (tail.is_empty() || name::words(&tail)) {
+            if name::words_not_file(named.as_deref().unwrap_or(&job.name), &body) && !tail.windows(4).any(|w| w == b"PK\x05\x06") {
                 let epoch = self.job(id)?.epoch + 1;
                 self.forget(id, &dir, &side, epoch)?;
                 return Err(Fail::Html);

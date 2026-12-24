@@ -389,10 +389,14 @@ Accept-Ranges: bytes
             "/unasked" if qp.contains_key("star") => {
                 let mut b = vec![0u8; num("cap", 1) as usize];
                 fill(seed, 0, &mut b);
-                // says: it claims to be the whole file of that size
+                // says: it claims to be the whole file of that size, and ends cleanly before it is
                 let range = qp.get("says").map_or(format!("0-{}/*", b.len() - 1), |n| format!("0-{}/{n}", num("says", 1) - 1));
-                s.write_all(format!("HTTP/1.1 206 X\r\nContent-Range: bytes {range}\r\nContent-Length: {}\r\n\r\n", b.len()).as_bytes()).await?;
+                s.write_all(
+                    format!("HTTP/1.1 206 X\r\nContent-Range: bytes {range}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", b.len()).as_bytes(),
+                )
+                .await?;
                 s.write_all(&b).await?;
+                s.write_all(b"\r\n0\r\n\r\n").await?;
                 Ok(true)
             }
             "/unasked" => self.ranged(s, size, seed, rate, trate, Some((0, Some(num("cap", 1) - 1))), None, head_only, "\"unasked\"").await,

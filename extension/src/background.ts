@@ -72,7 +72,7 @@ async function badges() {
 // ---- evidence that a URL is a plain GET (C-02) and which modifier the user held (C-04) ----
 // `method` comes only from the network (webRequest); a click on <a href> is weaker evidence of a GET and never
 // overrides an observed method (a click handler may submit a POST to the same URL)
-type Ev = { method?: string; click?: boolean; key?: string | null; at: number; post?: number; get?: number };
+type Ev = { method?: string; click?: boolean; key?: string | null; at: number; get?: number };
 const seen = new Map<string, Ev>();
 function note(url: string, v: Omit<Ev, "at">) {
   const now = Date.now();
@@ -83,28 +83,33 @@ function note(url: string, v: Omit<Ev, "at">) {
 // A form's answer can take longer than the 30 s above (a report made on the server), and the worker may be stopped
 // in between: memory is then empty and the download looked like a plain GET, so GDM took it and asked again with
 // GET (the user lost the file). Every non-GET request is also kept in storage.session (this browser session only,
-// URLs and times, nothing of the form) for 10 min; one queue so writes never overwrite each other (council 2026-12-23)
+// its id, URL and time, nothing of the form) for 10 min, or until its answer is seen to be a page or a redirect
+// (`answered`); one queue so writes never overwrite each other (council 2026-12-23, 2026-12-24)
 const POST_TTL = 10 * 60_000;
 let postQ: Promise<unknown> = Promise.resolve();
-function rememberPost(url: string) {
+type Posts = Record<string, [url: string, at: number]>;
+const openPosts = async (): Promise<Posts> => {
+  const got: unknown = (await chrome.storage.session.get("posts")).posts;
+  return Object.fromEntries(Object.entries(got ?? {}).filter(([, v]) => Array.isArray(v) && Date.now() - v[1] <= POST_TTL)) as Posts;
+};
+/** a non-GET request was sent to `url`, or (no url) its answer is known: no download of it will come */
+function rememberPost(rid: string, url?: string) {
   postQ = postQ.then(async () => {
-    const now = Date.now();
-    const got = (await chrome.storage.session.get("posts")).posts;
-    const posts = (got && typeof got === "object" ? got : {}) as Record<string, number>;
-    for (const [k, at] of Object.entries(posts)) if (typeof at !== "number" || now - at > POST_TTL) delete posts[k];
-    posts[url] = now;
-    const keep = Object.entries(posts).sort((a, b) => b[1] - a[1]).slice(0, 200);
+    const posts = await openPosts();
+    if (url) posts[rid] = [url, Date.now()];
+    else if (!(rid in posts)) return;
+    else delete posts[rid];
+    const keep = Object.entries(posts).sort((a, b) => b[1][1] - a[1][1]).slice(0, 1000);
     await chrome.storage.session.set({ posts: Object.fromEntries(keep) });
   }).catch(() => {});
 }
-// the time of the last non-GET and the last GET for an address: a GET after a form to the same address does not
-// make the form's download look like a link (fail closed: which request the file answers is then unknown)
+// the last GET for an address: a GET after a form to the same address does not make the form's download look like a
+// link (fail closed: which request the file answers is then unknown)
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
-    if (d.tabId >= 0) note(d.url, d.method === "GET" ? { method: d.method, get: Date.now() } : { method: d.method, post: Date.now() });
-    if (d.tabId >= 0 && d.method !== "GET") rememberPost(d.url);
-    // a page's own form only (main_frame): a form in a frame may be another site's page around it (SameSite)
-    if (d.tabId >= 0 && d.method === "POST" && d.type === "main_frame") keepForm(d);
+    if (d.tabId >= 0) note(d.url, d.method === "GET" ? { method: d.method, get: Date.now() } : { method: d.method });
+    if (d.tabId >= 0 && d.method !== "GET") rememberPost(d.requestId, d.url);
+    if (d.tabId >= 0 && d.method === "POST") keepForm(d);
     return undefined;
   },
   { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] },
@@ -138,7 +143,9 @@ function keepForm(d: chrome.webRequest.OnBeforeRequestDetails) {
     else forms.delete(k);
     total += keep.reduce((n, x) => n + (x.body?.length ?? 0), 0);
   }
-  const rb = d.requestBody;
+  // a page's own form only: a form in a frame may be another site's page around it (SameSite). It is kept without
+  // its bytes, as another form whose file may come from this address
+  const rb = d.type === "main_frame" ? d.requestBody : undefined;
   let body: Uint8Array | undefined;
   const fd = rb?.formData;
   if (fd && !rb.raw && Object.values(fd).every((vs) => vs.every((v) => typeof v === "string"))) {
@@ -179,8 +186,11 @@ async function formFor(item: chrome.downloads.DownloadItem): Promise<Form | null
   const now = Date.now();
   const l = (forms.get(item.url) ?? []).filter((x) => now - x.at <= FORM_TTL);
   const ev = seen.get(item.url);
-  // another request to that address since, a form in a frame too: which one the file answers is unknown
-  if (l.length !== 1 || (ev?.get ?? 0) >= l[0].at || (ev?.post ?? 0) > l[0].at || !l[0].body || !formType(l[0].ctype)) return null;
+  if (l.length !== 1 || (ev?.get && ev.get >= l[0].at) || !l[0].body || !formType(l[0].ctype)) return null;
+  // an older form to this address (in a frame, a slow report) may still wait for its file: this one may be that
+  await postQ;
+  const open = Object.entries(await openPosts().catch(() => ({}) as Posts)).filter(([, p]) => p[0] === item.url);
+  if (open.length !== 1 || open[0][0] !== l[0].rid) return null;
   // only a form the site's own page sent: GDM sends the site's cookies, which the browser may have kept from a form
   // another site posted here (SameSite); unknown sender = the browser keeps it
   const own = originOf(item.url);
@@ -241,13 +251,12 @@ const keyOf = (item: chrome.downloads.DownloadItem) => fresh(seen.get(item.url))
 // then a non-GET kept across a worker restart (rememberPost); nothing seen at all = a plain GET (a link)
 async function methodOf(item: chrome.downloads.DownloadItem): Promise<string> {
   const url = item.finalUrl || item.url;
-  const ev = fresh(seen.get(url)) ?? fresh(seen.get(item.url));
-  if (ev?.post && Date.now() - ev.post <= 30_000) return "POST";
   await postQ;
-  const posts = (await chrome.storage.session.get("posts").catch(() => ({}) as Record<string, unknown>)).posts as Record<string, number> | undefined;
-  const posted = (u: string) => typeof posts?.[u] === "number" && Date.now() - posts[u] <= POST_TTL;
+  const posts = Object.values(await openPosts().catch(() => ({}) as Posts));
+  const posted = (u: string) => posts.some((p) => p[0] === u);
   // a slow report: the page opened again (a GET of the same address) before its form's file came
   if (posted(url)) return "POST";
+  const ev = fresh(seen.get(url)) ?? fresh(seen.get(item.url));
   return ev?.method ?? (posted(item.url) ? "POST" : "GET");
 }
 
@@ -793,6 +802,21 @@ chrome.webRequest.onHeadersReceived.addListener(
     return undefined;
   },
   { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "other"] },
+  ["responseHeaders"],
+);
+// a form answered with a page, or sent on to another address with GET: no download is its answer any more
+chrome.webRequest.onHeadersReceived.addListener(
+  (d) => {
+    if (d.tabId < 0 || d.method === "GET") return undefined;
+    const h = (n: string) => d.responseHeaders?.find((x) => x.name.toLowerCase() === n)?.value ?? "";
+    const sentOn = d.statusCode >= 300 && d.statusCode < 400; // 307 and 308 send the form again: not done
+    const page = !sentOn && /^(text\/html|application\/xhtml\+xml)\b/i.test(h("content-type")) && !/attachment/i.test(h("content-disposition"));
+    if (!page && ![301, 302, 303].includes(d.statusCode)) return undefined;
+    rememberPost(d.requestId);
+    for (const [k, l] of forms) forms.set(k, l.filter((x) => x.rid !== d.requestId));
+    return undefined;
+  },
+  { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] },
   ["responseHeaders"],
 );
 chrome.tabs.onRemoved.addListener((id) => {

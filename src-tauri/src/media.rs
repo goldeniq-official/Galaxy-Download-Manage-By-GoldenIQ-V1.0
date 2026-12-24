@@ -373,11 +373,16 @@ fn status_err(st: gdm_core::reqwest::StatusCode) -> Option<String> {
     }
 }
 
-/// the answer to a request without a Range is all of the file: a "206" must say that it is, or it would leave a hole
-fn is_whole(r: &gdm_core::reqwest::Response) -> bool {
-    r.status().as_u16() != 206
-        || gdm_core::http::content_range(r.headers())
-            .is_some_and(|(a, b, total)| a == 0 && total == Some(b + 1) && r.content_length().is_none_or(|n| n == b + 1))
+/// the answer to a request without a Range is all of the file: a "206" must say that it is, and then be that long
+/// (the size returned), or it would leave a hole
+fn whole_size(r: &gdm_core::reqwest::Response) -> Result<Option<u64>, String> {
+    if r.status().as_u16() != 206 {
+        return Ok(None);
+    }
+    match gdm_core::http::content_range(r.headers()) {
+        Some((0, b, Some(total))) if total == b + 1 => Ok(Some(total)),
+        _ => Err("segment-range".into()),
+    }
 }
 
 /// a server's words where a stream's bytes belong: its address counts as expired (`status_err`)
@@ -1090,9 +1095,7 @@ impl App {
             if !r.status().is_success() {
                 return Err(format!("segment http {}", r.status()));
             }
-            if !is_whole(&r) {
-                return Err("segment-range".into());
-            }
+            let size = whole_size(&r)?;
             let (mut got, mut head) = (0u64, Vec::new());
             while let Some(ch) = r.chunk().await.map_err(|e| format!("net: {e}"))? {
                 got += ch.len() as u64;
@@ -1105,6 +1108,9 @@ impl App {
                 head.extend_from_slice(&ch[..ch.len().min(gdm_core::name::WORDS - head.len())]);
                 f.write_all(&ch).await.map_err(io)?;
                 progress(got);
+            }
+            if size.is_some_and(|n| n != got) {
+                return Err("segment-short".into());
             }
             if head.is_empty() || gdm_core::name::words(&head) {
                 return Err(WORDS_NOT_VIDEO.into());
@@ -1233,10 +1239,11 @@ impl App {
                 return Err(format!("segment http {st}"));
             }
             // a 200 is the whole file, a range elsewhere is other bytes: neither is this segment
-            let its_range = |o| st.as_u16() == 206 && gdm_core::http::content_range(r.headers()).map(|c| c.0) == Some(o);
-            if !seg.range.map_or(is_whole(&r), |(o, _)| its_range(o)) {
-                return Err("segment-range".into());
-            }
+            let size = match seg.range {
+                None => whole_size(&r)?,
+                Some((o, len)) if st.as_u16() == 206 && gdm_core::http::content_range(r.headers()).is_some_and(|c| c.0 == o) => Some(len),
+                Some(_) => return Err("segment-range".into()),
+            };
             while let Some(ch) = r.chunk().await.map_err(|e| format!("net: {e}"))? {
                 if (b.len() + ch.len()) as u64 > max {
                     return Err("too-large".into());
@@ -1250,7 +1257,7 @@ impl App {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
-            if seg.range.is_some_and(|(_, len)| b.len() as u64 != len) {
+            if size.is_some_and(|n| b.len() as u64 != n) {
                 return Err("segment-short".into()); // the connection ended before the range did
             }
             // an error text sent as "200 OK", or nothing, would be a hole in the middle of a "complete" video. Its type says
@@ -1573,7 +1580,8 @@ mod tests {
                 let d = tmp("unasked");
                 let part = Part { file: "video.ts".into(), format: "x".into(), est: None, headers: vec![], src };
                 let r = App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await;
-                assert_eq!(r, if whole { Ok(100_000) } else { Err("segment-range".into()) }, "{q}");
+                let why = if q.contains("says") { "segment-short" } else { "segment-range" };
+                assert_eq!(r, if whole { Ok(100_000) } else { Err(why.into()) }, "{q}");
                 let _ = std::fs::remove_dir_all(&d);
             }
         }
