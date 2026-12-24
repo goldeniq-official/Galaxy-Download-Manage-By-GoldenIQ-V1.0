@@ -110,7 +110,9 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   check((await d2({ url: "https://h.test/report", finalUrl: "https://h.test/report", filename: "r.zip" })) === "post", "POST seen before a worker restart: still left to the browser");
   check((await d2({ url: "https://h.test/f/b.zip", filename: "b.zip" })) === "", "nothing seen at all: still a GET link, caught");
   w2.net("https://h.test/report", "GET");
-  check((await d2({ url: "https://h.test/report", finalUrl: "https://h.test/report", filename: "r.zip" })) === "", "a GET seen now for that address wins over the old POST");
+  check((await d2({ url: "https://h.test/report", finalUrl: "https://h.test/report", filename: "r.zip" })) === "post", "the form's page opened again while its slow report is made: the report may be the form's, the browser keeps it");
+  w2.net("https://cdn.test/r.zip", "GET");
+  check((await d2({ url: "https://h.test/report", finalUrl: "https://cdn.test/r.zip", filename: "r.zip" })) === "", "a form that led to another address, asked for with GET: caught");
   check(Object.keys(w.session.posts ?? {}).sort().join() === "https://h.test/p,https://h.test/report" && Object.values(w.session.posts).every((v) => typeof v === "number"), "only addresses and times are kept: " + JSON.stringify(w.session.posts));
   check((await d({ filename: "blob", mime: "application/octet-stream" })) === "", "no extension + octet-stream, size unknown: caught");
   check((await d({ filename: "blob", mime: "application/octet-stream", totalBytes: 50 * 1024 })) === "small", "no extension + octet-stream below the minimum: not caught");
@@ -438,6 +440,13 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   check(!w.log.includes("handoffpost") && w.session.went?.[0]?.why === "post", "two forms to one address: which one is this? the browser keeps it");
 
   w = world({ answer: taken, local: { formSites: ["h.test"] } });
+  w.form(U, { formData: fd }, urlenc);
+  await tick(5);
+  w.form(U, { formData: { q: ["other"] } }, urlenc, "https://h.test", "sub_frame");
+  await w.create(postDl({}));
+  check(!w.log.includes("handoffpost") && w.session.went?.[0]?.why === "post", "a form in a frame to the same address since: the kept form (maybe a private window's) is not sent for it");
+
+  w = world({ answer: taken, local: { formSites: ["h.test"] } });
   w.form(U, { raw: [{ bytes: new TextEncoder().encode("t=y\r\n").buffer }] }, "text/plain");
   await w.create(postDl({}));
   const tp = w.msgs.find((m) => m.t === "handoffpost");
@@ -455,6 +464,17 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
     await w.create(postDl({}));
     check(!w.log.includes("handoffpost") && w.session.went?.[0]?.why === "post", `a form ${what} posted to an allowed site: the browser keeps it (GDM would send cookies the browser may have kept back)`);
   }
+}
+
+// ---- "download all links": each link with the cookies the browser would send to it ----
+{
+  const w = world({ answer: () => ({ ok: true }) });
+  w.chrome.cookies.getAll = async ({ url }) => (url.includes("/private/") ? [{ name: "k", value: "1" }] : []);
+  const urls = ["https://h.test/public/a.zip", "https://h.test/private/b.zip", "https://h.test/public/c.zip", ...Array.from({ length: 21 }, (_, i) => `https://h${i}.test/private/x.zip`)];
+  await w.ctx.sendLinks(urls, null);
+  const m = w.msgs.filter((x) => x.t === "links");
+  const of = (u) => m.filter((x) => x.urls.includes(u)).map((x) => x.cookie).join();
+  check(m.flatMap((x) => x.urls).length === urls.length && of(urls[0]) === "" && of(urls[2]) === "" && urls.filter((u) => u.includes("/private/")).every((u) => of(u) === "k=1"), `a folder's login goes with that folder's links only, however many sites (${JSON.stringify(m.slice(0, 2))})`);
 }
 
 console.log(fails ? `${fails} FAILED` : "ALL PASS");

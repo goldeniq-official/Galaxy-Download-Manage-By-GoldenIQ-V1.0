@@ -179,7 +179,8 @@ async function formFor(item: chrome.downloads.DownloadItem): Promise<Form | null
   const now = Date.now();
   const l = (forms.get(item.url) ?? []).filter((x) => now - x.at <= FORM_TTL);
   const ev = seen.get(item.url);
-  if (l.length !== 1 || (ev?.get && ev.get >= l[0].at) || !l[0].body || !formType(l[0].ctype)) return null;
+  // another request to that address since, a form in a frame too: which one the file answers is unknown
+  if (l.length !== 1 || (ev?.get ?? 0) >= l[0].at || (ev?.post ?? 0) > l[0].at || !l[0].body || !formType(l[0].ctype)) return null;
   // only a form the site's own page sent: GDM sends the site's cookies, which the browser may have kept from a form
   // another site posted here (SameSite); unknown sender = the browser keeps it
   const own = originOf(item.url);
@@ -239,12 +240,15 @@ const keyOf = (item: chrome.downloads.DownloadItem) => fresh(seen.get(item.url))
 // the final URL first: a POST form that redirects (303) to a GET file is a GET by the time the file comes;
 // then a non-GET kept across a worker restart (rememberPost); nothing seen at all = a plain GET (a link)
 async function methodOf(item: chrome.downloads.DownloadItem): Promise<string> {
-  const ev = fresh(seen.get(item.finalUrl || item.url)) ?? fresh(seen.get(item.url));
-  if (ev?.method) return ev.post && Date.now() - ev.post <= 30_000 ? "POST" : ev.method;
+  const url = item.finalUrl || item.url;
+  const ev = fresh(seen.get(url)) ?? fresh(seen.get(item.url));
+  if (ev?.post && Date.now() - ev.post <= 30_000) return "POST";
   await postQ;
   const posts = (await chrome.storage.session.get("posts").catch(() => ({}) as Record<string, unknown>)).posts as Record<string, number> | undefined;
-  const at = posts?.[item.finalUrl || item.url] ?? posts?.[item.url];
-  return typeof at === "number" && Date.now() - at <= POST_TTL ? "POST" : "GET";
+  const posted = (u: string) => typeof posts?.[u] === "number" && Date.now() - posts[u] <= POST_TTL;
+  // a slow report: the page opened again (a GET of the same address) before its form's file came
+  if (posted(url)) return "POST";
+  return ev?.method ?? (posted(item.url) ? "POST" : "GET");
 }
 
 /** why a download is left to the browser, from local facts only (no GDM round trip): "" = ask GDM.
@@ -589,16 +593,19 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 const pageLinks = (urls: unknown[]) => [...new Set(urls.filter((u): u is string => typeof u === "string" && /^(https?|ftps?):/i.test(u) && u.length <= 8192 && !onYouTube(u)))].slice(0, 500);
 
 /** links go with the browser's session like a caught download (IDM parity: a logged-in link must not give a
- * login page): one message per origin, each with that origin's cookie; split so no message nears MAX_MSG */
+ * login page): one message per origin and cookie (a cookie may be for one folder only); split so no message nears
+ * MAX_MSG */
 async function sendLinks(urls: string[], referrer: string | null, storeId?: string) {
-  const byOrigin = new Map<string, string[]>();
-  for (const u of urls) {
-    const o = new URL(u).origin;
-    byOrigin.set(o, [...(byOrigin.get(o) ?? []), u]);
-  }
-  for (const list of byOrigin.values()) {
-    // many hosts: no cookie lookups storm; an FTP server never gets the browser's cookies
-    const cookie = byOrigin.size <= 20 && /^https?:/i.test(list[0]) ? ((await cookieFor(list[0], storeId)) ?? null) : null;
+  const groups = new Map<string, { cookie: string | null; list: string[] }>();
+  // an FTP server never gets the browser's cookies
+  const cookies = await Promise.all(urls.map((u) => (/^https?:/i.test(u) ? cookieFor(u, storeId) : undefined)));
+  urls.forEach((u, i) => {
+    const cookie = cookies[i] ?? null;
+    const k = `${new URL(u).origin} ${cookie}`;
+    if (!groups.has(k)) groups.set(k, { cookie, list: [] });
+    groups.get(k)!.list.push(u);
+  });
+  for (const { cookie, list } of groups.values()) {
     let chunk: string[] = [];
     let bytes = 0;
     const flush = async () => {

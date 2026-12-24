@@ -56,8 +56,11 @@ async fn p1_08_user_agent_global_and_per_site() {
     assert!(ua_of(&fx).iter().all(|u| u == gdm_core::net::DEFAULT_UA), "{:?}", ua_of(&fx));
     fx.clear_log();
     t.engine.conns.lock().unwrap().user_agent = "Global/1".into();
+    t.engine.hash_sidecar.store(true, std::sync::atomic::Ordering::Relaxed); // its request says who asks, too
     t.get(&fx.url("/file?size=1000&seed=2")).await.1.unwrap();
-    assert!(ua_of(&fx).iter().all(|u| u == "Global/1"));
+    assert!(ua_of(&fx).iter().all(|u| u == "Global/1"), "{:?}", ua_of(&fx));
+    assert!(fx.log().iter().any(|r| r.target.contains(".sha256")));
+    t.engine.hash_sidecar.store(false, std::sync::atomic::Ordering::Relaxed);
     fx.clear_log();
     t.engine.conns.lock().unwrap().site_agents = vec![("127.0.0.1".into(), "Site/2".into())];
     let id = t.engine.add(t.job(&fx.url("/file?size=1000&seed=3"))).unwrap();

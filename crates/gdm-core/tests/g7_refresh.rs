@@ -32,6 +32,35 @@ async fn r01_same_size_other_bytes_is_not_resumed_same_file_is() {
     t.engine.refresh_apply(&id, &same, vec![]).unwrap();
     let o = t.engine.run(&id, Unverified::Ask, None).await.unwrap();
     assert_eq!(o.sha256, gdm_fixture::expected_sha256(61, size));
+    // a server that answers 4 KB asked for with bytes without end: refused at once, not kept in memory
+    let sink = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endless = format!("http://{}/x.bin", sink.local_addr().unwrap());
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let n = sent.clone();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut s, _)) = sink.accept().await {
+            let n = n.clone();
+            tokio::spawn(async move {
+                let mut b = [0u8; 4096];
+                while let Ok(1..) = s.read(&mut b).await {
+                    let one = String::from_utf8_lossy(&b).to_lowercase().contains("range: bytes=0-0\r");
+                    let len = if one { 1 } else { 1u64 << 40 };
+                    let _ =
+                        s.write_all(format!("HTTP/1.1 206 X\r\nContent-Range: bytes 0-0/{size}\r\nContent-Length: {len}\r\n\r\n").as_bytes()).await;
+                    let mut left = len;
+                    while left > 0 && s.write_all(&vec![0u8; left.min(65536) as usize]).await.is_ok() {
+                        left -= left.min(65536);
+                        n.fetch_add(65536, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    let id3 = partial(&t, &fx.url(&format!("/file?size={size}&seed=64&trate=3000000"))).await;
+    let c = tokio::time::timeout(Duration::from_secs(20), t.engine.refresh_check(&id3, &endless, &[])).await.expect("reads for ever").unwrap();
+    assert_eq!(c.seam, Some(false));
+    assert!(sent.load(std::sync::atomic::Ordering::Relaxed) < 64 << 20, "{sent:?}");
     // R-03: a login page instead of the file
     let id2 = partial(&t, &fx.url(&format!("/file?size={size}&seed=63&trate=3000000"))).await;
     assert_eq!(t.engine.refresh_check(&id2, &fx.url("/html"), &[]).await.unwrap_err(), gdm_core::Fail::Html);

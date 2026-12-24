@@ -213,7 +213,9 @@ impl Fixture {
             }
             "/digest" => {
                 // needs a Digest login (structure only; the hash maths is tested with the RFC 7616 vectors)
-                let ok = hdr("authorization").is_some_and(|a| a.starts_with("Digest ") && a.contains("username=\"alice\"") && a.contains("nc="));
+                let ok = hdr("authorization").is_some_and(|a| {
+                    a.starts_with("Digest ") && a.contains("username=\"alice\"") && a.contains("nc=") && a.contains(&format!("uri=\"{target}\""))
+                });
                 let life: u64 = num("life", 0);
                 let key = format!("dig-{seed}");
                 let n = self.st.counters.lock().unwrap().get(&key).copied().unwrap_or(0);
@@ -387,8 +389,9 @@ Accept-Ranges: bytes
             "/unasked" if qp.contains_key("star") => {
                 let mut b = vec![0u8; num("cap", 1) as usize];
                 fill(seed, 0, &mut b);
-                s.write_all(format!("HTTP/1.1 206 X\r\nContent-Range: bytes 0-{}/*\r\nContent-Length: {}\r\n\r\n", b.len() - 1, b.len()).as_bytes())
-                    .await?;
+                // says: it claims to be the whole file of that size
+                let range = qp.get("says").map_or(format!("0-{}/*", b.len() - 1), |n| format!("0-{}/{n}", num("says", 1) - 1));
+                s.write_all(format!("HTTP/1.1 206 X\r\nContent-Range: bytes {range}\r\nContent-Length: {}\r\n\r\n", b.len()).as_bytes()).await?;
                 s.write_all(&b).await?;
                 Ok(true)
             }

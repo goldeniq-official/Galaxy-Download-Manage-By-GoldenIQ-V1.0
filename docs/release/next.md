@@ -19,6 +19,8 @@
 - ពេល server ផ្ញើចម្លើយទទេ ឬសារកំហុស ("Not found") ជំនួសកម្មវិធី ឯកសារ .zip ឬវីដេអូ GDM លែងរាប់ថាទាញរួច។
 - វីដេអូពី Instagram, TED និងគេហទំព័រស្រដៀងគ្នា ចេញជា `.mp4` មិនមែន `.mkv`។
 - គេហទំព័រដែលពិនិត្យថា link មកពីទំព័រណា លែងបដិសេធ GDM។
+- ទាញ link ច្រើនម្ដង៖ link នីមួយៗទទួលការ login ដែលជារបស់វា ទោះមកពីច្រើន folder ឬច្រើនគេហទំព័រ។
+- ឯកសារដែលចេញពី form យឺតៗ (របាយការណ៍) លែងបាត់ ពេលអ្នកបើកទំព័រ form នោះម្ដងទៀតមុនវាមកដល់។
 - Edge លែងទាញឯកសារតូចៗខ្លួនឯងមុន GDM ពេល browser ទំនេរមួយរយៈ។
 - ផ្ទាំង terminal ខ្មៅលែងលោតឡើងពេលចុច ឬពេលពិនិត្យមេរោគ។
 - ផ្អាក បន្ត និងចាប់ផ្ដើមឡើងវិញ ធ្វើការត្រឹមត្រូវ ទោះ server ប្ដូរឯកសារ ឬឆ្លើយតែមួយផ្នែក។
@@ -56,6 +58,8 @@ Your downloads and settings from 1.0.0 are kept. If you loaded the extension by 
 - When a server sends nothing, or an error text ("Not found"), in place of a program, a .zip or a video, GDM no longer counts it as downloaded.
 - Videos from Instagram, TED and similar sites are saved as `.mp4`, not `.mkv`.
 - Sites that check which page a link came from no longer refuse GDM.
+- Downloading many links at once: each link gets the login that belongs to it, across folders and any number of sites.
+- A file made slowly by a form (a report) is no longer lost when you open the form's page again before it arrives.
 - Edge no longer finishes small files by itself before GDM can take them after the browser has been idle.
 - Black terminal windows no longer flash on clicks or virus scans.
 - Pause, resume and start over work correctly even when the server changes the file or answers with only a part of it.

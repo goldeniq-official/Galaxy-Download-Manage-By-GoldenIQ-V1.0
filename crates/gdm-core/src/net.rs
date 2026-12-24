@@ -294,7 +294,10 @@ pub async fn follow(c: &reqwest::Client, mut req: reqwest::Request, mut r: reqwe
     use reqwest::header::{HeaderName, HeaderValue, AUTHORIZATION, COOKIE, LOCATION, REFERER};
     for _ in 0..10 {
         let to = r.headers().get(LOCATION).filter(|_| matches!(r.status().as_u16(), 301 | 302 | 303 | 307 | 308));
-        let Some(next) = to.and_then(|l| r.url().join(std::str::from_utf8(l.as_bytes()).ok()?).ok()) else { break };
+        let next = to.and_then(|l| r.url().join(std::str::from_utf8(l.as_bytes()).ok()?).ok());
+        // a Digest login is signed for one address: redirected inside the site, it is signed anew for the last one
+        let moved = r.status().as_u16() == 401 && creds.digest.is_some() && r.url() != req.url();
+        let Some(next) = next.or_else(|| moved.then(|| r.url().clone())) else { break };
         *req.url_mut() = next.clone();
         let h = req.headers_mut();
         for k in [AUTHORIZATION, COOKIE, REFERER] {
@@ -309,6 +312,16 @@ pub async fn follow(c: &reqwest::Client, mut req: reqwest::Request, mut r: reqwe
         r = c.execute(rq).await?;
     }
     Ok(r)
+}
+
+/// an answer's body, at most one chunk past `max`: longer than `max` = more than was asked for
+pub async fn read_max(mut r: reqwest::Response, max: usize) -> reqwest::Result<Vec<u8>> {
+    let mut b = Vec::new();
+    while b.len() <= max {
+        let Some(c) = r.chunk().await? else { break };
+        b.extend_from_slice(&c);
+    }
+    Ok(b)
 }
 
 fn build(

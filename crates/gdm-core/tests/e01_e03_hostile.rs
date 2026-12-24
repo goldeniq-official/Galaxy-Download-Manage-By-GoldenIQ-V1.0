@@ -138,6 +138,7 @@ async fn e01_an_error_text_is_never_the_finished_file() {
         ("plain.pdf", b"%PDF-1.4\n1 0 obj\nendobj\n%%EOF\n"),
         ("tiny.zip", b"PK\x05\x06\0\0"),
         ("none.txt", b""),
+        ("selfextract.zip", &[&b"#!/bin/sh\n# unpacks itself\n".repeat(400)[..], b"PK\x05\x06\0\0\0\0"].concat()),
         ("old.gif", b"<svg/>"),
         ("boot.jar", b"#!/bin/bash\n# Spring Boot\n"),
     ] {

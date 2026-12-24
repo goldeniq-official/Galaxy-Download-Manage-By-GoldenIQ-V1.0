@@ -40,6 +40,23 @@ async fn digest_site_login_after_401() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// the login is signed for one address: a server that sends /get on to /digest gets it signed anew
+#[tokio::test(flavor = "multi_thread")]
+async fn digest_login_after_a_redirect_inside_the_site() {
+    let _one = ONE.lock().await;
+    let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+    let d = std::env::temp_dir().join(format!("gdm-dig3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let a = App::open(&d.join("data")).unwrap();
+    lock(&a.settings).download_dir = d.join("dl").display().to_string();
+    let l = a.login_set(&fx.url("/"), "alice", "wonderland").unwrap();
+    let id = a.add_and_start(&fx.url("/redirect?to=%2Fdigest%3Fsize%3D3000000%26seed%3D94"), Some("r.bin".into()), None, vec![], true, true).unwrap();
+    assert!(ends(&a, &id, "complete").await, "{:?}", a.engine.job(&id).unwrap().error_code);
+    assert_eq!(a.engine.job(&id).unwrap().sha256.as_deref(), Some(gdm_fixture::expected_sha256(94, 3_000_000).as_str()));
+    gdm_app::creds::delete(&l.id);
+    let _ = std::fs::remove_dir_all(d);
+}
+
 async fn ends(a: &std::sync::Arc<App>, id: &str, state: &str) -> bool {
     for _ in 0..300 {
         if a.engine.job(id).unwrap().state == state && !a.is_running(id) {

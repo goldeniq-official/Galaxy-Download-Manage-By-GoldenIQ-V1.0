@@ -723,7 +723,11 @@ impl Engine {
             let mut body = Vec::with_capacity(name::WORDS);
             let mut f: &std::fs::File = &file;
             f.rewind().and_then(|_| f.take(name::WORDS as u64).read_to_end(&mut body)).map_err(s)?;
-            if name::words_not_file(named.as_deref().unwrap_or(&job.name), &body) {
+            // text at the end too: a self-extracting archive starts with a long script
+            let mut tail = Vec::with_capacity(name::WORDS);
+            let end = f.metadata().map_err(s)?.len().saturating_sub(name::WORDS as u64);
+            f.seek(std::io::SeekFrom::Start(end)).and_then(|_| f.take(name::WORDS as u64).read_to_end(&mut tail)).map_err(s)?;
+            if name::words_not_file(named.as_deref().unwrap_or(&job.name), &body) && (tail.is_empty() || name::words(&tail)) {
                 let epoch = self.job(id)?.epoch + 1;
                 self.forget(id, &dir, &side, epoch)?;
                 return Err(Fail::Html);
@@ -779,7 +783,7 @@ impl Engine {
         policy.check_url(&url).map_err(|e| Fail::Forbidden(e.0))?;
         let creds = self.creds_for(&job);
         // the browser's UA and a Digest login too, as the download itself sends them (headers_for, not for_url)
-        let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref(), creds.jar()).map_err(Fail::Io)?;
+        let c = self.side_client(&url, policy, 30, &creds).map_err(Fail::Io)?;
         let mut rq = c.get(url.clone()).header("Range", "bytes=0-0");
         match job.validator.as_deref() {
             Some(v) if v.starts_with('"') => rq = rq.header("If-None-Match", v),
@@ -824,7 +828,7 @@ impl Engine {
         policy.check_url(&url).map_err(|e| Fail::Forbidden(e.0))?;
         let creds = self.creds_for(&job);
         // the browser's UA and a Digest login too, as the download itself sends them (headers_for, not for_url)
-        let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref(), creds.jar()).map_err(Fail::Io)?;
+        let c = self.side_client(&url, policy, 30, &creds).map_err(Fail::Io)?;
         let get = |range: String| {
             let mut rq = c.get(url.clone()).header("Range", range).header("Accept-Encoding", "identity");
             for (k, v) in creds.headers_for(&url) {
@@ -895,7 +899,7 @@ impl Engine {
         policy.check_url(&url).map_err(|e| Fail::Forbidden(e.0))?;
         let mut creds = net::Creds::new(net::origin(&url), creds.to_vec());
         creds.referrer = job.referrer.clone();
-        let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref(), None).map_err(Fail::Io)?;
+        let c = self.side_client(&url, policy, 30, &creds).map_err(Fail::Io)?;
         let hdrs = |mut rq: reqwest::RequestBuilder| {
             for (k, v) in creds.headers_for(&url) {
                 rq = rq.header(k, v);
@@ -955,7 +959,7 @@ impl Engine {
                     ok = false;
                     break;
                 }
-                let body = r.bytes().await.map_err(|e| Fail::Io(e.to_string()))?;
+                let body = net::read_max(r, 4096).await.map_err(|e| Fail::Io(e.to_string()))?;
                 let mut disk = vec![0u8; (b - a) as usize];
                 if body.len() != disk.len() || fsx::read_at(&part, &mut disk, a).ok() != Some(disk.len()) || body[..] != disk[..] {
                     ok = false;
@@ -1111,7 +1115,7 @@ impl Engine {
         policy.check_url(&u).ok()?; // IP literals never reach the resolver: check before sending (W-02)
                                     // the job's own credentials (cookie / site login) for the same origin: a protected folder needs them too
         let creds = self.creds_for(job);
-        let c = net::client_ua(policy, true, std::time::Duration::from_secs(5), None, creds.jar()).ok()?;
+        let c = self.side_client(&u, policy, 5, &creds).ok()?;
         let mut rq = c.get(u.clone());
         for (k, v) in creds.headers_for(&u) {
             rq = rq.header(k, v);
@@ -1120,11 +1124,18 @@ impl Engine {
         if r.status().as_u16() != 200 || net::origin(r.url()) != net::origin(&u) || r.content_length().is_some_and(|n| n > 4096) {
             return None;
         }
-        let b = tokio::time::timeout(std::time::Duration::from_secs(5), r.bytes()).await.ok()?.ok()?;
+        let b = tokio::time::timeout(std::time::Duration::from_secs(5), net::read_max(r, 4096)).await.ok()?.ok()?;
         if b.len() > 4096 {
             return None;
         }
         parse_sha256_file(&String::from_utf8_lossy(&b), &leaf)
+    }
+
+    /// the client for a job's side requests (its .sha256, a zip's list, a sync check, a new address): the same
+    /// User-Agent as its download, the user's own setting first
+    fn side_client(&self, url: &url::Url, policy: Arc<net::Policy>, secs: u64, creds: &net::Creds) -> Result<reqwest::Client, String> {
+        let cfg = self.conns.lock().unwrap_or_else(|p| p.into_inner()).for_host(url.host_str().unwrap_or(""), self.cfg.clone(), creds.ua.as_deref());
+        net::client_ua(policy, true, std::time::Duration::from_secs(secs), cfg.user_agent.as_deref(), creds.jar())
     }
 
     /// what every request of a job is sent with: its in-memory credentials and the page it was found on

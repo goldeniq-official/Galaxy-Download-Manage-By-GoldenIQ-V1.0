@@ -375,7 +375,9 @@ fn status_err(st: gdm_core::reqwest::StatusCode) -> Option<String> {
 
 /// the answer to a request without a Range is all of the file: a "206" must say that it is, or it would leave a hole
 fn is_whole(r: &gdm_core::reqwest::Response) -> bool {
-    r.status().as_u16() != 206 || gdm_core::http::content_range(r.headers()).is_some_and(|(a, b, total)| a == 0 && total == Some(b + 1))
+    r.status().as_u16() != 206
+        || gdm_core::http::content_range(r.headers())
+            .is_some_and(|(a, b, total)| a == 0 && total == Some(b + 1) && r.content_length().is_none_or(|n| n == b + 1))
 }
 
 /// a server's words where a stream's bytes belong: its address counts as expired (`status_err`)
@@ -1104,7 +1106,7 @@ impl App {
                 f.write_all(&ch).await.map_err(io)?;
                 progress(got);
             }
-            if gdm_core::name::words(&head) {
+            if head.is_empty() || gdm_core::name::words(&head) {
                 return Err(WORDS_NOT_VIDEO.into());
             }
             f.flush().await.map_err(io)?; // a write that failed late is reported here only
@@ -1251,9 +1253,9 @@ impl App {
             if seg.range.is_some_and(|(_, len)| b.len() as u64 != len) {
                 return Err("segment-short".into()); // the connection ended before the range did
             }
-            // an error text sent as "200 OK" would be a hole in the middle of a "complete" video. Its type says
+            // an error text sent as "200 OK", or nothing, would be a hole in the middle of a "complete" video. Its type says
             // nothing: some sites call their real segments text/html. (A range was checked above.)
-            if key.is_none() && seg.range.is_none() && gdm_core::name::words(&b[..b.len().min(gdm_core::name::WORDS)]) {
+            if key.is_none() && seg.range.is_none() && (b.is_empty() || gdm_core::name::words(&b[..b.len().min(gdm_core::name::WORDS)])) {
                 return Err(WORDS_NOT_VIDEO.into());
             }
             Ok(())
@@ -1508,7 +1510,7 @@ mod tests {
 
         // "200 OK" with an error's words instead of the third segment: they never go into the video, its address
         // counts as expired, and the segments already here stay
-        for words in ["Token expired\n".to_string(), format!("<html>{}</html>", "sign in ".repeat(5000))] {
+        for words in [String::new(), "Token expired\n".to_string(), format!("<html>{}</html>", "sign in ".repeat(5000))] {
             fx.add_blob("s2.ts", words.into_bytes());
             std::fs::write(d.join("video.ts.at"), format!("2 {two}")).unwrap();
             let e = App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await.unwrap_err();
@@ -1565,7 +1567,7 @@ mod tests {
         let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
         let net = Net::new(&fx.url("/"), true).unwrap();
         // a piece of a known size, of one it does not tell, and (the control) all of it
-        for (q, whole) in [("cap=1000", false), ("cap=1000&star=1", false), ("cap=100000", true)] {
+        for (q, whole) in [("cap=1000", false), ("cap=1000&star=1", false), ("cap=1000&star=1&says=100000", false), ("cap=100000", true)] {
             let url = fx.url(&format!("/unasked?size=100000&seed=1&{q}"));
             for src in [Src::Segs { segs: vec![Seg { url: url.clone(), key: None, range: None }] }, Src::Ranges { url: url.clone(), total: 0 }] {
                 let d = tmp("unasked");
