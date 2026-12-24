@@ -382,7 +382,7 @@ fn has(c: &Option<String>, prefixes: &[&str]) -> bool {
 fn is_none(c: &Option<String>) -> bool {
     c.as_deref() == Some("none")
 }
-/// 2 = H.264 (mp4), 1 = VP9/AV1 (mkv), 0 = anything else (mkv).
+/// 2 = H.264 (plays everywhere), 1 = VP9/AV1, 0 = anything else.
 fn family(f: &Format) -> u8 {
     if has(&f.vcodec, &["avc1", "h264"]) {
         2
@@ -429,22 +429,26 @@ pub fn choices(info: &Info) -> Vec<Choice> {
     let mut heights: Vec<u32> = video.iter().filter_map(|f| f.height).collect();
     heights.sort_unstable_by(|a, b| b.cmp(a));
     heights.dedup();
-    // the sound that goes with a picture, and the type of the file the two make
+    // one stream alone: a whole file keeps its type; HLS / DASH is written as one of the three, and as mkv (it takes
+    // any codec) when the page says nothing about it
+    let own = |v: &Format| {
+        let types = if whole(v) { VIDEO_EXTS } else { &["mp4", "webm", "mkv"] };
+        let known = whole(v) || v.height.is_some();
+        if known && types.contains(&v.ext.as_str()) {
+            v.ext.clone()
+        } else {
+            "mkv".into()
+        }
+    };
+    // the sound that goes with a picture, and the type of the file the two make: MP4 parts make an MP4, else mkv
     let pair = |v: &Format| -> (Option<&Format>, String) {
         if !is_none(&v.acodec) {
-            // its own sound: a whole file keeps its type; HLS / DASH is written as one of the three, and as mkv
-            // (it takes any codec) when the page says nothing about it
-            let own = if whole(v) { VIDEO_EXTS } else { &["mp4", "webm", "mkv"] };
-            let known = whole(v) || v.height.is_some();
-            (None, if known && own.contains(&v.ext.as_str()) { v.ext.clone() } else { "mkv".into() })
-        } else if family(v) == 2 {
-            match best_audio(AAC) {
-                Some(a) => (Some(a), "mp4".into()),
-                None => (best_audio(OPUS).or_else(any_audio), "mkv".into()),
-            }
-        } else {
-            (best_audio(OPUS).or_else(|| best_audio(AAC)).or_else(any_audio), "mkv".into())
+            return (None, own(v));
         }
+        let (first, then) = if family(v) == 2 { (AAC, OPUS) } else { (OPUS, AAC) };
+        let Some(a) = best_audio(first).or_else(|| best_audio(then)).or_else(any_audio) else { return (None, own(v)) };
+        let mp4 = (family(v) == 2 && has(&a.acodec, AAC)) || (v.ext == "mp4" && ["mp4", "m4a", "aac", "mp3"].contains(&a.ext.as_str()));
+        (Some(a), if mp4 { "mp4" } else { "mkv" }.into())
     };
     let est = |v: &Format, a: Option<&Format>| match a {
         Some(a) => v.filesize.zip(a.filesize).map(|(x, y)| x.saturating_add(y)),
@@ -610,6 +614,32 @@ mod tests {
         let tiktok = r#"{"format_id":"audio","ext":"mp3","url":"https://h/a","protocol":"https","vcodec":"none","acodec":"mp3"},
             {"format_id":"v","ext":"mp4","url":"https://h/v","protocol":"https","vcodec":"h264","acodec":"aac","width":576,"height":1024}"#;
         assert_eq!(offered(tiktok), [row("576p", "mp4", Some("v"), None), row("audio", "mp3", None, Some("audio"))]);
+    }
+
+    /// MP4 parts make an MP4, which plays everywhere: a picture without any sound (Instagram) and a sound whose codec
+    /// the page does not name (TED) were both saved as .mkv. A WebM sound still needs Matroska.
+    #[test]
+    fn mp4_parts_make_an_mp4() {
+        let made = |formats: &str| {
+            let c = choices(&parse_info(&format!(r#"{{"title":"t","formats":[{formats}]}}"#)).unwrap());
+            (c[0].container.clone(), c[0].audio_id.clone())
+        };
+        let v = r#"{"format_id":"v","url":"https://v.example/v.mp4","protocol":"https","ext":"mp4","height":640,"width":640,"vcodec":"avc1.42c01f","acodec":"none"}"#;
+        let hls = r#"{"format_id":"v","url":"https://v.example/v.m3u8","protocol":"m3u8_native","ext":"mp4","height":480,"vcodec":"avc1.64001f","acodec":"none"}"#;
+        let hevc = r#"{"format_id":"v","url":"https://v.example/h.mp4","protocol":"https","ext":"mp4","height":1080,"vcodec":"hvc1.1.6.L120","acodec":"none"}"#;
+        let vp9 =
+            r#"{"format_id":"v","url":"https://v.example/v.webm","protocol":"https","ext":"webm","height":1080,"vcodec":"vp9","acodec":"none"}"#;
+        let unnamed = r#"{"format_id":"a","url":"https://v.example/a.m3u8","protocol":"m3u8_native","ext":"mp4","vcodec":"none"}"#;
+        let m4a = r#"{"format_id":"a","url":"https://v.example/a.m4a","protocol":"https","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2"}"#;
+        let opus = r#"{"format_id":"a","url":"https://v.example/a.webm","protocol":"https","ext":"webm","vcodec":"none","acodec":"opus"}"#;
+        assert_eq!(made(v), ("mp4".into(), None));
+        assert_eq!(made(hls), ("mp4".into(), None));
+        assert_eq!(made(vp9), ("webm".into(), None));
+        for (pic, sound, want) in
+            [(hls, unnamed, "mp4"), (v, m4a, "mp4"), (hevc, m4a, "mp4"), (v, opus, "mkv"), (vp9, m4a, "mkv"), (vp9, opus, "mkv")]
+        {
+            assert_eq!(made(&format!("{pic},{sound}")), (want.into(), Some("a".into())), "{pic} {sound}");
+        }
     }
 
     /// a file that is taken as the site has it keeps its own type (Facebook's MP4 was saved as .mkv)
