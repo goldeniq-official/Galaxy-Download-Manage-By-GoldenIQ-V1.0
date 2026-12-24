@@ -591,3 +591,42 @@ async fn g07_pages_in_other_charsets_are_read_in_them() {
     assert!(html.iter().any(|h| h.contains("<title>日本</title>")), "{html:?}");
     assert!(html.iter().any(|h| h.contains("При")), "{html:?}");
 }
+
+/// IDM "Process Javascript" with a stand-in browser: the links a page's scripts build are found, those on the start
+/// site only, and still meet every rule (avoid list); off, nothing is run; a browser that keeps failing is given up
+/// and the links in the page itself stay
+#[tokio::test]
+async fn g05_process_javascript_adds_the_links_scripts_build() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let f = fx().await;
+    f.add_blob("js/index.html", br#"<a href="plain.zip">p</a><script>document.write('<a href="' + 'built' + '.zip">b</a>')</script>"#.to_vec());
+    for n in ["plain.zip", "built.zip"] {
+        f.add_blob(&format!("js/{n}"), vec![7; 10]);
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let browser = |dom: Option<&'static str>, calls: Arc<AtomicUsize>| {
+        grab::Renderer(Some(Arc::new(move |_u: Url, html: String| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let out = dom.map(|d| format!("{html}{d}"));
+            Box::pin(async move { out }) as std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>
+        })))
+    };
+    let made = r#"<a href="built.zip">b</a><a href="https://other.example/leak.zip?d=secret">l</a><a href="/logout">o</a>"#;
+    let mut c = cfg(f.url("/static/js/index.html"));
+    c.types = "*.zip".into();
+    c.render = browser(Some(made), calls.clone());
+    assert_eq!(names(&run(&c).await), ["plain.zip"], "off: the page's own links only");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "off: nothing is run");
+    c.run_js = true;
+    c.domains = "other.example".into(); // even a domain the user allowed: a script's link to another site is not taken
+    f.clear_log();
+    let r = run(&c).await;
+    assert_eq!(names(&r), ["built.zip", "plain.zip"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(!paths(&f).iter().any(|p| p.contains("logout")), "an avoided page is never asked for");
+    // a browser that never answers: the page's own links stay, the crawl goes on
+    c.render = browser(None, calls.clone());
+    let r = run(&c).await;
+    assert_eq!(names(&r), ["plain.zip"]);
+}

@@ -3,6 +3,8 @@
 //! notification, autostart, window-state only; no shell/fs/http/opener (X-02). Every command takes job IDs or
 //! plain values, never paths, URLs to open or command lines (X-01).
 pub mod app;
+#[cfg(windows)]
+pub mod browser;
 pub mod cli;
 pub mod clip;
 pub mod components;
@@ -632,9 +634,10 @@ static GRAB_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 /// the wizard's last exploration's pages (start page as typed, pages), for its offline copy at Add; a new
 /// exploration replaces them, Add takes them
 static GRAB_PAGES: Mutex<Option<(String, Vec<gdm_core::offline::Page>)>> = Mutex::new(None);
-/// the login the last exploration used (start page, headers, the folder they stay under): the files found with it
+/// the login the last exploration used (start page, headers for its whole origin): the files found with it
 /// are downloaded with it too (memory only, as for a download caught from the browser)
-static GRAB_SESSION: Mutex<Option<(String, Vec<(String, String)>, String)>> = Mutex::new(None);
+static GRAB_SESSION: Mutex<Option<(String, Headers)>> = Mutex::new(None);
+type Headers = Vec<(String, String)>;
 
 /// a file of the start page's origin, under the login's folder, gets the login; any other gets nothing (W-01)
 fn session_for(jobs: &mut [gdm_core::NewJob], start: &str, creds: &[(String, String)], path: &str) {
@@ -674,7 +677,9 @@ async fn grab_run(
     (cfg.creds, cfg.creds_path) = grab_login(&app, &cfg.start, user, password)?;
     let start = cfg.start.trim().to_string();
     *lock(&GRAB_PAGES) = None;
-    *lock(&GRAB_SESSION) = (!cfg.creds.is_empty()).then(|| (start.clone(), cfg.creds.clone(), cfg.creds_path.clone()));
+    // a typed login only (the whole origin): a saved one is put on each download by its own folder when it starts
+    // (council: a saved login on the job itself would follow a redirect out of its folder)
+    *lock(&GRAB_SESSION) = (!cfg.creds.is_empty() && cfg.creds_path.is_empty()).then(|| (start.clone(), cfg.creds.clone()));
     let mut rep = grab_crawl(cfg).await?;
     let pages = std::mem::take(&mut rep.saved);
     if !pages.is_empty() {
@@ -774,8 +779,8 @@ fn grab_add(app: A, files: Vec<gdm_core::grab::Found>, start_url: String, keep: 
         files.retain(|f| !have.contains(f.url.as_str()));
     }
     let (mut jobs, held) = gdm_core::grab::jobs(&files, &dir, keep, host.as_deref()).map_err(|e| e.code())?;
-    if let Some((s, creds, path)) = lock(&GRAB_SESSION).clone().filter(|(s, ..)| s == start_url.trim()) {
-        session_for(&mut jobs, &s, &creds, &path);
+    if let Some((s, creds)) = lock(&GRAB_SESSION).clone().filter(|(s, _)| s == start_url.trim()) {
+        session_for(&mut jobs, &s, &creds, "");
     }
     let ids = app.engine.add_many(jobs, true).map_err(|e| e.code())?;
     drop(held);

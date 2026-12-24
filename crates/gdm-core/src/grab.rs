@@ -58,6 +58,23 @@ impl Limits {
     }
 }
 
+/// runs one page (its final address, the HTML already fetched) and gives back the document its scripts made
+pub type RenderFn = dyn Fn(Url, String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>> + Send + Sync;
+
+#[derive(Clone, Default)]
+pub struct Renderer(pub Option<std::sync::Arc<RenderFn>>);
+
+impl std::fmt::Debug for Renderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "Renderer(on)" } else { "Renderer(off)" })
+    }
+}
+
+/// a page that takes longer than this to run gives no links of its own; three failures in a row and the rest of
+/// the crawl runs no scripts ("js-failed")
+const RENDER_TIME: Duration = Duration::from_secs(10);
+const RENDER_FAILS: u32 = 3;
+
 /// one project (the 4 wizard steps). Lists are comma separated, `*` is a wildcard.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -82,7 +99,15 @@ pub struct Config {
     pub include: String,
     pub exclude: String,
     pub robots: bool,
+    /// read the text of scripts for addresses (nothing is run)
     pub js: bool,
+    /// IDM "Process Javascript": each page is also run in a closed browser (`render`) and the links its scripts
+    /// build are added, those on the start site only. Off unless the user turns it on; separate from `js`, so a
+    /// project saved before never starts running scripts
+    pub run_js: bool,
+    /// the browser `run_js` uses (set by the app; none = scripts are not run)
+    #[serde(skip)]
+    pub render: Renderer,
     pub delay_ms: u64,
     /// step 4: file types; sizes in bytes (0 = no limit); files from the start site only (IDM "search files on
     /// this site only": other sites may still be explored for pages)
@@ -112,6 +137,8 @@ impl Default for Config {
             exclude: String::new(),
             robots: true,
             js: false,
+            run_js: false,
+            render: Renderer::default(),
             delay_ms: 1_000,
             types: "*".into(),
             min_size: 0,
@@ -790,6 +817,10 @@ impl Run<'_> {
             for (k, v) in self.creds.headers_for(u) {
                 req = req.header(k, v);
             }
+            // the browser's User-Agent of a browser login (a session may be bound to it), to its origin only
+            if let (Some(ua), true) = (&self.creds.ua, self.creds.origin.as_ref() == Some(&net::origin(u))) {
+                req = req.header("user-agent", ua.as_str());
+            }
         }
         let resp = guarded(self.stop, self.deadline, tokio::time::timeout(Duration::from_secs(30), req.send())).await?;
         // the request may have waited on the server: the time budget ends now
@@ -1054,6 +1085,7 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
         run.r.files.push(Found { url: u.to_string(), referrer: from.to_string(), name, size, dup });
     };
     let mut stop_why = "done";
+    let mut render_fails = 0u32;
     while let Some(it) = queue.pop_front() {
         if run.r.pages >= c.limits.pages {
             stop_why = "pages";
@@ -1094,7 +1126,28 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
         }
         // where the page really is after redirects: the start site resets the other-site count
         let here = if run.scope(&page) == Some(true) { 0 } else { it.other.max(1) };
-        for l in links(&html, &page, c.js) {
+        let mut found = links(&html, &page, c.js);
+        if let (true, Some(r)) = (c.run_js && render_fails < RENDER_FAILS, &c.render.0) {
+            match guarded(run.stop, run.deadline, tokio::time::timeout(RENDER_TIME, r(page.clone(), html.clone()))).await {
+                Ok(Ok(Some(dom))) => {
+                    render_fails = 0;
+                    // only the start site: a script cannot send what the page holds to another site by a link
+                    let have: HashSet<Url> = found.iter().cloned().collect();
+                    found.extend(links(&dom, &page, false).into_iter().filter(|l| !have.contains(l) && run.scope(l) == Some(true)));
+                }
+                Err(why) => {
+                    stop_why = why;
+                    break;
+                }
+                _ => {
+                    render_fails += 1;
+                    if render_fails == RENDER_FAILS {
+                        run.skip(&page, "js-failed");
+                    }
+                }
+            }
+        }
+        for l in found {
             if !seen.insert(l.to_string()) {
                 continue;
             }
