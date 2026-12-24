@@ -632,6 +632,19 @@ static GRAB_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 /// the wizard's last exploration's pages (start page as typed, pages), for its offline copy at Add; a new
 /// exploration replaces them, Add takes them
 static GRAB_PAGES: Mutex<Option<(String, Vec<gdm_core::offline::Page>)>> = Mutex::new(None);
+/// the login the last exploration used (start page, headers, the folder they stay under): the files found with it
+/// are downloaded with it too (memory only, as for a download caught from the browser)
+static GRAB_SESSION: Mutex<Option<(String, Vec<(String, String)>, String)>> = Mutex::new(None);
+
+/// a file of the start page's origin, under the login's folder, gets the login; any other gets nothing (W-01)
+fn session_for(jobs: &mut [gdm_core::NewJob], start: &str, creds: &[(String, String)], path: &str) {
+    let Ok(s) = url::Url::parse(start) else { return };
+    for j in jobs {
+        if url::Url::parse(&j.url).is_ok_and(|u| gdm_core::net::origin(&u) == gdm_core::net::origin(&s) && u.path().starts_with(path)) {
+            j.creds = creds.to_vec();
+        }
+    }
+}
 
 fn grab_dir() -> std::path::PathBuf {
     lock(&GRAB_DIR).clone().unwrap_or_else(|| app::downloads_dir().join("Grabber"))
@@ -661,6 +674,7 @@ async fn grab_run(
     (cfg.creds, cfg.creds_path) = grab_login(&app, &cfg.start, user, password)?;
     let start = cfg.start.trim().to_string();
     *lock(&GRAB_PAGES) = None;
+    *lock(&GRAB_SESSION) = (!cfg.creds.is_empty()).then(|| (start.clone(), cfg.creds.clone(), cfg.creds_path.clone()));
     let mut rep = grab_crawl(cfg).await?;
     let pages = std::mem::take(&mut rep.saved);
     if !pages.is_empty() {
@@ -759,7 +773,10 @@ fn grab_add(app: A, files: Vec<gdm_core::grab::Found>, start_url: String, keep: 
             p.files.iter().filter(|i| i.job.as_deref().is_some_and(|j| app.engine.job(j).is_ok())).map(|i| i.f.url.as_str()).collect();
         files.retain(|f| !have.contains(f.url.as_str()));
     }
-    let (jobs, held) = gdm_core::grab::jobs(&files, &dir, keep, host.as_deref()).map_err(|e| e.code())?;
+    let (mut jobs, held) = gdm_core::grab::jobs(&files, &dir, keep, host.as_deref()).map_err(|e| e.code())?;
+    if let Some((s, creds, path)) = lock(&GRAB_SESSION).clone().filter(|(s, ..)| s == start_url.trim()) {
+        session_for(&mut jobs, &s, &creds, &path);
+    }
     let ids = app.engine.add_many(jobs, true).map_err(|e| e.code())?;
     drop(held);
     // the offline copy: the pages of the exploration just made, with every download they may link to
@@ -2179,5 +2196,28 @@ mod crash_tests {
         assert_eq!(super::redact("Url { scheme: \"https\", query: Some(\"t=1\") }"), "<message withheld: may contain a secret>");
         assert_eq!(super::redact("bad token=xyz"), "<message withheld: may contain a secret>");
         assert_eq!(super::redact("plain text"), "plain text");
+    }
+}
+
+#[cfg(test)]
+mod grab_session_tests {
+    /// a login typed for an exploration reaches the files it found on that origin and folder only (W-01)
+    #[test]
+    fn the_explorations_login_goes_with_its_own_files_only() {
+        let job = |u: &str| gdm_core::NewJob { url: u.into(), ..Default::default() };
+        let mut jobs = vec![
+            job("https://e.com/members/a.zip"),
+            job("https://e.com/public/b.zip"),
+            job("http://e.com/members/c.zip"),
+            job("https://cdn.e.com/members/d.zip"),
+            job("https://e.com:8443/members/e.zip"),
+        ];
+        let creds = vec![("Authorization".to_string(), "Basic eDp5".to_string())];
+        super::session_for(&mut jobs, "https://e.com/members/", &creds, "/members/");
+        let got: Vec<bool> = jobs.iter().map(|j| !j.creds.is_empty()).collect();
+        assert_eq!(got, [true, false, false, false, false]);
+        let mut all = vec![job("https://e.com/public/b.zip")];
+        super::session_for(&mut all, "https://e.com/", &creds, "");
+        assert_eq!(all[0].creds, creds, "a typed login: the whole origin");
     }
 }
