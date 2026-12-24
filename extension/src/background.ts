@@ -664,6 +664,10 @@ async function caught(created: chrome.downloads.DownloadItem) {
   const p = policy && Date.now() - lastHello < 60_000 ? policy : null;
   const first = await early(created);
   const form = first === "post" ? await formFor(created) : null;
+  // no form waits for this address: the file answers one of its links, which then waits no more
+  const gets = seen.get(created.finalUrl || created.url)?.gets;
+  if (gets?.size && !(await openFor(created.finalUrl || created.url)).length)
+    gets.delete([...gets][0]);
   if (["post", "paused", "site", "bypass"].includes(first)) {
     // this is that form's file: the next form or link to the address is a new one (several forms open, or a GET
     // too: unknown which one it answers)
@@ -1235,8 +1239,9 @@ function answered(rid: string) {
 chrome.webRequest.onErrorOccurred.addListener(
   (d) => {
     // "aborted" is also what a browser may call a page load that became a download
-    if (d.tabId >= 0 && d.method !== "GET" && !/ABORT/i.test(d.error))
-      answered(d.requestId);
+    if (d.tabId < 0 || /ABORT/i.test(d.error)) return;
+    if (d.method === "GET") seen.get(d.url)?.gets?.delete(d.requestId);
+    else answered(d.requestId);
   },
   {
     urls: ["http://*/*", "https://*/*"],

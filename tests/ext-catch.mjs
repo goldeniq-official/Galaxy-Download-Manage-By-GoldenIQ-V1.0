@@ -1372,6 +1372,17 @@ const dl = (o) => ({
     `the browser's copy was removed from its list meanwhile: GDM's stays (${w.log.join(" ")})`,
   );
 
+  w = world({ answer: taken, local: { formSites: ["h.test"] } });
+  w.net(U, "GET");
+  await w.create(dl({ id: 1, url: U, finalUrl: U }));
+  await tick(2);
+  w.form(U, { formData: fd }, urlenc);
+  await w.create(postDl({ id: 2 }));
+  check(
+    w.log.includes("handoffpost"),
+    `a link's file came, then a form to the same address: the form's file goes to GDM (${w.log.join(" ")})`,
+  );
+
   // links to the form's address before the form, and how many of them a page has answered
   for (const [links, pages] of [
     [1, 0],
