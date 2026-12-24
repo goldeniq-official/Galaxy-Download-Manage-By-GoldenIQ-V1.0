@@ -119,7 +119,7 @@ type Ev = {
   click?: boolean;
   key?: string | null;
   at: number;
-  gets?: Set<string>;
+  gets?: Map<string, boolean>;
 };
 const seen = new Map<string, Ev>();
 function note(url: string, v: Omit<Ev, "at">) {
@@ -166,8 +166,8 @@ function rememberPost(rid: string, url?: string) {
     })
     .catch(() => {});
 }
-// `gets`: the GETs for an address that no page has answered yet (their ids): with a form to the same address, which of
-// them the file answers is then unknown (fail closed: the browser keeps it)
+// `gets`: the GETs for an address that no page has answered yet (their ids; true = a file answered it): with a form to
+// the same address, which of them the file answers is then unknown (fail closed: the browser keeps it)
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
     if (d.tabId >= 0)
@@ -176,7 +176,7 @@ chrome.webRequest.onBeforeRequest.addListener(
         d.method === "GET"
           ? {
               method: d.method,
-              gets: new Set(seen.get(d.url)?.gets).add(d.requestId),
+              gets: new Map(seen.get(d.url)?.gets).set(d.requestId, false),
             }
           : { method: d.method },
       );
@@ -664,10 +664,11 @@ async function caught(created: chrome.downloads.DownloadItem) {
   const p = policy && Date.now() - lastHello < 60_000 ? policy : null;
   const first = await early(created);
   const form = first === "post" ? await formFor(created) : null;
-  // no form waits for this address: the file answers one of its links, which then waits no more
+  // no form waits for this address: the file answers one of its links, which then waits no more (the one whose
+  // answer was a file; two links may be answered in any order)
   const gets = seen.get(created.finalUrl || created.url)?.gets;
   if (gets?.size && !(await openFor(created.finalUrl || created.url)).length)
-    gets.delete([...gets][0]);
+    gets.delete(([...gets].find(([, file]) => file) ?? [...gets][0])[0]);
   if (["post", "paused", "site", "bypass"].includes(first)) {
     // this is that form's file: the next form or link to the address is a new one (several forms open, or a GET
     // too: unknown which one it answers)
@@ -1259,7 +1260,9 @@ chrome.webRequest.onHeadersReceived.addListener(
       /^(text\/html|application\/xhtml\+xml)\b/i.test(h("content-type")) &&
       !/attachment/i.test(h("content-disposition"));
     if (d.method === "GET") {
-      if (page || sentOn) seen.get(d.url)?.gets?.delete(d.requestId);
+      const gets = seen.get(d.url)?.gets;
+      if (page || sentOn) gets?.delete(d.requestId);
+      else if (gets?.has(d.requestId)) gets.set(d.requestId, true);
       return undefined;
     }
     if (!page && ![301, 302, 303].includes(d.statusCode)) return undefined;

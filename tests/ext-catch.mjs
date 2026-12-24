@@ -1383,6 +1383,31 @@ const dl = (o) => ({
     `a link's file came, then a form to the same address: the form's file goes to GDM (${w.log.join(" ")})`,
   );
 
+  // two links to one address: the second one's file comes first, then the first fails (council 2026-12-25)
+  w = world({ answer: taken, local: { formSites: ["h.test"] } });
+  {
+    const get = { tabId: 1, method: "GET", url: U, type: "main_frame" };
+    for (const requestId of ["a", "b"])
+      w.chrome.webRequest.onBeforeRequest.fns[0]({ ...get, requestId });
+    for (const f of w.chrome.webRequest.onHeadersReceived.fns)
+      f({
+        ...get,
+        requestId: "b",
+        statusCode: 200,
+        responseHeaders: [{ name: "Content-Type", value: "application/zip" }],
+      });
+    await w.create(dl({ id: 1, url: U, finalUrl: U }));
+    for (const f of w.chrome.webRequest.onErrorOccurred.fns)
+      f({ ...get, requestId: "a", error: "net::ERR_CONNECTION_RESET" });
+  }
+  await tick(2);
+  w.form(U, { formData: fd }, urlenc);
+  await w.create(postDl({ id: 2 }));
+  check(
+    w.log.includes("handoffpost"),
+    `two links, the second's file came and the first failed, then a form: the form's file goes to GDM (${w.log.join(" ")})`,
+  );
+
   // links to the form's address before the form, and how many of them a page has answered
   for (const [links, pages] of [
     [1, 0],
