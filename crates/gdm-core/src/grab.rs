@@ -721,6 +721,8 @@ struct Item {
     depth: u32,
     /// pages since leaving the start site
     other: u32,
+    /// the page that links it (None: the start)
+    from: Option<Url>,
 }
 
 enum Fetched {
@@ -799,8 +801,9 @@ impl Run<'_> {
         }
     }
 
-    /// one GET (no redirect following), spaced per host; Err = the crawl must stop. `probe` = only the first byte
-    async fn get(&mut self, u: &Url, probe: bool) -> Result<Result<reqwest::Response, String>, &'static str> {
+    /// one GET (no redirect following), spaced per host; Err = the crawl must stop. `probe` = only the first byte;
+    /// `from` = the page that links it (Referer: a protected file answers 403 without it)
+    async fn get(&mut self, u: &Url, from: Option<&Url>, probe: bool) -> Result<Result<reqwest::Response, String>, &'static str> {
         if let Some(why) = self.budget() {
             return Err(why);
         }
@@ -814,6 +817,9 @@ impl Run<'_> {
         self.last.insert(host.clone(), Instant::now());
         self.r.requests += 1;
         let mut req = self.client.get(u.clone());
+        if let Some(r) = from.and_then(|p| net::referer(p.as_str(), u)) {
+            req = req.header("referer", r);
+        }
         if probe {
             req = req.header("range", "bytes=0-0").header("accept-encoding", "identity");
         }
@@ -874,7 +880,7 @@ impl Run<'_> {
             return Ok(());
         }
         let rb = loop {
-            let resp = match self.get(&at, false).await? {
+            let resp = match self.get(&at, None, false).await? {
                 Ok(r) => r,
                 Err(_) => break Robots::unreachable(),
             };
@@ -926,7 +932,7 @@ impl Run<'_> {
     /// a page: robots, then GET with redirects followed by hand (each hop: W-02, avoid, scope, depth on
     /// other sites, path rules, robots). `other` = pages since leaving the start site. `probe` = a file's size:
     /// its first byte only, and a web page there is not the file
-    async fn fetch(&mut self, start: &Url, other: u32, probe: bool) -> Result<Fetched, &'static str> {
+    async fn fetch(&mut self, start: &Url, from: Option<&Url>, other: u32, probe: bool) -> Result<Fetched, &'static str> {
         let mut u = start.clone();
         let mut prev: Vec<Url> = vec![];
         loop {
@@ -934,7 +940,7 @@ impl Run<'_> {
             if self.c.robots && !self.robots[&net::origin(&u)].allowed(&u) {
                 return Ok(Fetched::Skip(Skip { url: u.to_string(), reason: "robots".into() }));
             }
-            let resp = match self.get(&u, probe).await? {
+            let resp = match self.get(&u, from, probe).await? {
                 Ok(r) => r,
                 Err(why) => return Ok(Fetched::Skip(Skip { url: u.to_string(), reason: why })),
             };
@@ -1082,7 +1088,7 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
     let mut seen: HashSet<String> = HashSet::from([start.to_string()]);
     let mut variants: HashMap<(net::Origin, String), u32> = HashMap::new();
     let mut names: HashSet<String> = HashSet::new();
-    let mut queue = VecDeque::from([Item { url: start.clone(), depth: 0, other: 0 }]);
+    let mut queue = VecDeque::from([Item { url: start.clone(), depth: 0, other: 0, from: None }]);
     let report = |run: &Run, url: &Url| {
         progress(&Progress { pages: run.r.pages, requests: run.r.requests, files: run.r.files.len(), bytes: run.r.bytes, url: url.to_string() })
     };
@@ -1097,7 +1103,7 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
             stop_why = "pages";
             break;
         }
-        let got = match run.fetch(&it.url, it.other, false).await {
+        let got = match run.fetch(&it.url, it.from.as_ref(), it.other, false).await {
             Ok(g) => g,
             Err(why) => {
                 stop_why = why;
@@ -1121,7 +1127,7 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
                     run.skip(&u, why);
                     continue;
                 }
-                add_file(&mut run, &mut names, &u, &it.url, n, size);
+                add_file(&mut run, &mut names, &u, it.from.as_ref().unwrap_or(&it.url), n, size);
                 continue;
             }
             Fetched::Html(u, h) => (u, h),
@@ -1189,7 +1195,7 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
                 }
                 let mut size = None;
                 if run.sized() {
-                    match run.fetch(&l, 0, true).await {
+                    match run.fetch(&l, Some(&page), 0, true).await {
                         Ok(Fetched::File(_, cd, s)) => {
                             size = s;
                             if cd.is_some() {
@@ -1234,7 +1240,7 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
                     continue;
                 }
             }
-            queue.push_back(Item { url: l, depth, other });
+            queue.push_back(Item { url: l, depth, other, from: Some(page.clone()) });
         }
         if stop_why != "done" {
             break; // the URL limit, or a budget that ran out while asking a file's size

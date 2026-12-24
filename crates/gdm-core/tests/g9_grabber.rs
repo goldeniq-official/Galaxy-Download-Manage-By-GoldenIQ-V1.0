@@ -561,6 +561,35 @@ async fn g06_size_limits_ask_each_matching_file_for_its_first_byte_only() {
     assert!(!log.iter().any(|q| q.target.ends_with(".jpg")));
 }
 
+/// every page and file is asked for with the page that links it, as a browser does (hotlink protection answers 403
+/// without it, and the file silently left the results); robots.txt and the start page have no page before them. A
+/// file behind a link that looks like a page is listed with the page it was on, not with itself
+#[tokio::test(flavor = "multi_thread")]
+async fn g06_each_request_names_the_page_that_links_it() {
+    let f = fx().await;
+    f.add_blob("s/index.html", br#"<a href="a.zip">a</a> <a href="dl">d</a> <a href="p2.html">2</a>"#.to_vec());
+    f.add_blob("s/p2.html", br#"<a href="b.zip">b</a>"#.to_vec());
+    for n in ["a.zip", "dl", "b.zip"] {
+        f.add_blob(&format!("s/{n}"), vec![1; 5_000]);
+    }
+    let mut c = cfg(f.url("/static/s/index.html"));
+    c.types = "*.zip, dl*".into();
+    c.min_size = 1_000;
+    c.robots = true;
+    let r = run(&c).await;
+    let (index, p2) = (f.url("/static/s/index.html"), f.url("/static/s/p2.html"));
+    let sent = |leaf: &str| {
+        let q = f.log().into_iter().find(|q| q.target.contains(leaf)).unwrap_or_else(|| panic!("{leaf} not asked for"));
+        q.headers.into_iter().find(|(k, _)| k == "referer").map(|(_, v)| v)
+    };
+    assert_eq!((sent("robots.txt"), sent("index.html")), (None, None));
+    assert_eq!([sent("a.zip"), sent("/dl"), sent("p2.html")], [Some(index.clone()), Some(index.clone()), Some(index.clone())]);
+    assert_eq!(names(&r), ["a.zip", "b.zip", "dl"], "{:?}", r.skipped);
+    let page = |n: &str| r.files.iter().find(|x| x.name == n).unwrap().referrer.clone();
+    assert_eq!((page("a.zip"), page("dl")), (index.clone(), index));
+    assert!(page("b.zip").starts_with(&p2) && sent("b.zip") == Some(page("b.zip")), "{}", page("b.zip"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn g06_files_from_this_site_only() {
     let f = fx().await;
