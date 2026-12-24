@@ -77,6 +77,38 @@ async fn w01_a_redirect_gets_the_cookies_of_its_own_path() {
     );
 }
 
+/// the page a download was found on goes along as a browser sends it (many servers refuse a file without it, IDM
+/// parity): in full to its own site, only its origin to another, never a fragment; on a redirect the next server
+/// learns the page's origin and never the address before it (a signed link's secret)
+#[tokio::test(flavor = "multi_thread")]
+async fn w01_the_page_is_sent_as_a_browser_does() {
+    let (a, b) = (fx().await, fx().await);
+    let t = engine("w01r", quick());
+    let sent = |q: &gdm_fixture::ReqLog| q.headers.iter().find(|(k, _)| k == "referer").map(|(_, v)| v.clone());
+    let file = format!("/p/{}/8/0/a.bin", 3 * MIB);
+    for (page, want) in [
+        (a.url("/watch?v=1#t"), Some(a.url("/watch?v=1"))),
+        ("http://page.example/watch?v=1#t".into(), Some("http://page.example/".to_string())),
+        ("https://page.example/watch".into(), None), // https page, http file: a browser says nothing
+        ("not a page".into(), None),
+    ] {
+        a.clear_log();
+        let id = t.engine.add(NewJob { referrer: Some(page.clone()), ..t.job(&a.url(&file)) }).unwrap();
+        t.engine.run(&id, Unverified::Ask, None).await.unwrap();
+        let log = a.log();
+        assert!(!log.is_empty() && log.iter().all(|q| sent(q) == want), "{page}: {:?}", log.iter().map(sent).collect::<Vec<_>>());
+    }
+    let link = a.url(&format!("/redirect?token=secret&to={}", pct_encode(&b.url(&file))));
+    for page in [Some("http://page.example/watch?v=1".to_string()), None] {
+        b.clear_log();
+        let want = page.as_ref().map(|_| "http://page.example/".to_string());
+        let id = t.engine.add(NewJob { referrer: page, ..t.job(&link) }).unwrap();
+        t.engine.run(&id, Unverified::Ask, None).await.unwrap();
+        let log = b.log();
+        assert!(!log.is_empty() && log.iter().all(|q| sent(q) == want), "{:?}", log.iter().map(sent).collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn w01_creds_scoped_to_scheme_host_port() {
     let c = Creds { origin: Some(net::origin(&Url::parse("https://drive.example.com/a").unwrap())), headers: creds(), ..Default::default() };

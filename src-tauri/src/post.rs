@@ -219,8 +219,8 @@ impl App {
         for (k, v) in creds.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("user-agent")) {
             rq = rq.header(k.as_str(), v.as_str());
         }
-        if let Some(r) = &job.referrer {
-            rq = rq.header(gdm_core::reqwest::header::REFERER, r.as_str());
+        if let Some(r) = job.referrer.as_deref().and_then(|p| gdm_core::net::referer(p, &u)) {
+            rq = rq.header(gdm_core::reqwest::header::REFERER, r);
         }
         let mut r = tokio::time::timeout(TIMEOUT, rq.send()).await.map_err(|_| "Timeout: no answer".to_string())?.map_err(|e| format!("net: {e}"))?;
         let len = check(&r, &form)?;

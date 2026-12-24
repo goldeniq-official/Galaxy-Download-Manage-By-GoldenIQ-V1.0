@@ -295,7 +295,8 @@ fn build_with(
         return Err(crate::relay::UNAVAILABLE.into());
     }
     let ua = ua.filter(|u| !u.trim().is_empty() && u.len() <= 512 && !u.chars().any(|c| c.is_control())).unwrap_or(DEFAULT_UA);
-    let mut b = reqwest::Client::builder().tls_backend_preconfigured(tls).no_proxy().user_agent(ua);
+    // referer(false): reqwest would tell each redirect's server the address before it, a signed link's secret too
+    let mut b = reqwest::Client::builder().tls_backend_preconfigured(tls).no_proxy().user_agent(ua).referer(false);
     if let Some(r) = &relay {
         // a user proxy (W-05): every request goes through GDM's own relay, which resolves and checks the
         // destination itself (W-02) and hands the upstream proxy only the checked IP (council G7)
@@ -354,6 +355,23 @@ pub struct Creds {
     /// a browser login's cookies (site grabber): each request of the origin gets those of its own path, redirects
     /// and resumes included (RFC 6265 §5.4); one list shared by every file of an exploration
     pub cookies: Arc<[Cookie]>,
+    /// the page the download was found on: told to every server as a browser does (`referer`)
+    pub referrer: Option<String>,
+}
+
+/// the Referer a browser sends (its default policy, strict-origin-when-cross-origin) for a file of `u` found on
+/// `page`: the whole address to the page's own site, only its origin to another, nothing from https to http
+pub fn referer(page: &str, u: &Url) -> Option<String> {
+    let mut p = Url::parse(page).ok().filter(|p| matches!(p.scheme(), "http" | "https") && p.has_host())?;
+    if p.scheme() == "https" && u.scheme() != "https" {
+        return None;
+    }
+    if origin(&p) != origin(u) {
+        return Some(format!("{}/", p.origin().ascii_serialization()));
+    }
+    let _ = (p.set_username(""), p.set_password(None));
+    p.set_fragment(None);
+    Some(p.into())
 }
 
 /// a cookie of a browser login, for the start page's origin (its domain, Secure and expiry were checked when it
@@ -420,12 +438,21 @@ impl Creds {
     /// split a "User-Agent" pair out of credential headers (the browser handoff carries it with the cookie)
     pub fn new(origin: Origin, headers: Vec<(String, String)>) -> Creds {
         let (ua, headers): (Vec<_>, Vec<_>) = headers.into_iter().partition(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
-        Creds { origin: Some(origin), headers, ua: ua.into_iter().next().map(|(_, v)| v), digest: None, windows: None, cookies: Default::default() }
+        Creds {
+            origin: Some(origin),
+            headers,
+            ua: ua.into_iter().next().map(|(_, v)| v),
+            digest: None,
+            windows: None,
+            cookies: Default::default(),
+            referrer: None,
+        }
     }
 
-    /// every header for a GET of `u` (nothing for another origin)
+    /// every header for a GET of `u`: the page it was found on, and to the credentials' own origin those too
     pub fn headers_for(&self, u: &Url) -> Vec<(String, String)> {
         let mut v = self.for_url(u).to_vec();
+        v.extend(self.referrer.as_deref().and_then(|p| referer(p, u)).map(|r| ("Referer".to_string(), r)));
         if self.windows.is_some() && self.origin.as_ref() == Some(&origin(u)) {
             // the Windows handshake writes its own Authorization: a site login's Basic header never goes along
             v.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));

@@ -448,7 +448,8 @@ impl Engine {
                 id,
                 url: url.to_string(),
                 final_url: None,
-                referrer: nj.referrer,
+                // a page that is no web address is no page: Windows would refuse the finished file's mark with it
+                referrer: nj.referrer.filter(|r| url::Url::parse(r).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())),
                 name,
                 dir: dirh.path.clone(),
                 dir_id,
@@ -654,7 +655,7 @@ impl Engine {
         let fid = fsx::file_id(&file).map_err(s)?;
         self.st().set_file_id(id, &fid_str(fid)).map_err(Fail::Io)?;
         self.st().set_state(id, "downloading", None).map_err(Fail::Io)?;
-        let creds = self.creds.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned().unwrap_or_default();
+        let creds = self.creds_for(&job);
         let policy = Arc::new(net::Policy { allow_private: job.allow_private.iter().filter(|h| !h.is_empty()).cloned().collect() });
         let free = fsx::free_space(&dir.path);
         let limit = limit.or_else(|| {
@@ -762,7 +763,7 @@ impl Engine {
         let url = url::Url::parse(job.final_url.as_deref().unwrap_or(&job.url)).map_err(s)?;
         let policy = Arc::new(net::Policy { allow_private: job.allow_private.iter().filter(|h| !h.is_empty()).cloned().collect() });
         policy.check_url(&url).map_err(|e| Fail::Forbidden(e.0))?;
-        let creds = self.creds.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned().unwrap_or_default();
+        let creds = self.creds_for(&job);
         // the browser's UA and a Digest login too, as the download itself sends them (headers_for, not for_url)
         let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref(), creds.jar()).map_err(Fail::Io)?;
         let mut rq = c.get(url.clone()).header("Range", "bytes=0-0");
@@ -807,7 +808,7 @@ impl Engine {
         let url = url::Url::parse(job.final_url.as_deref().unwrap_or(&job.url)).map_err(s)?;
         let policy = Arc::new(net::Policy { allow_private: job.allow_private.iter().filter(|h| !h.is_empty()).cloned().collect() });
         policy.check_url(&url).map_err(|e| Fail::Forbidden(e.0))?;
-        let creds = self.creds.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned().unwrap_or_default();
+        let creds = self.creds_for(&job);
         // the browser's UA and a Digest login too, as the download itself sends them (headers_for, not for_url)
         let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref(), creds.jar()).map_err(Fail::Io)?;
         let get = |range: String| {
@@ -885,6 +886,9 @@ impl Engine {
                 if net::origin(&url) == origin {
                     rq = rq.header(k.as_str(), v.as_str());
                 }
+            }
+            if let Some(r) = job.referrer.as_deref().and_then(|p| net::referer(p, &url)) {
+                rq = rq.header("Referer", r);
             }
             rq.header("Accept-Encoding", "identity")
         };
@@ -1096,7 +1100,7 @@ impl Engine {
         let policy = Arc::new(net::Policy { allow_private: job.allow_private.iter().filter(|h| !h.is_empty()).cloned().collect() });
         policy.check_url(&u).ok()?; // IP literals never reach the resolver: check before sending (W-02)
                                     // the job's own credentials (cookie / site login) for the same origin: a protected folder needs them too
-        let creds = self.creds.lock().unwrap_or_else(|p| p.into_inner()).get(&job.id).cloned().unwrap_or_default();
+        let creds = self.creds_for(job);
         let c = net::client_ua(policy, true, std::time::Duration::from_secs(5), None, creds.jar()).ok()?;
         let mut rq = c.get(u.clone());
         for (k, v) in creds.headers_for(&u) {
@@ -1111,6 +1115,13 @@ impl Engine {
             return None;
         }
         parse_sha256_file(&String::from_utf8_lossy(&b), &leaf)
+    }
+
+    /// what every request of a job is sent with: its in-memory credentials and the page it was found on
+    fn creds_for(&self, job: &store::Job) -> net::Creds {
+        let mut c = self.creds.lock().unwrap_or_else(|p| p.into_inner()).get(&job.id).cloned().unwrap_or_default();
+        c.referrer = job.referrer.clone();
+        c
     }
 
     /// the in-memory credentials of a job (to carry them to a re-added job; never persisted)
