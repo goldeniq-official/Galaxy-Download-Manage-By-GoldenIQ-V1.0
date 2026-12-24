@@ -663,7 +663,12 @@
       "too-many": "Too many files at once (100 000 maximum)",
       "size": "The minimum size is larger than the maximum: no file can match",
       "bad-name": "Give the project a name (at most 120 characters)",
-      "no-project": "This project is no longer saved"
+      "no-project": "This project is no longer saved",
+      "no-login": "No login was found in the window yet: log in there, then press Continue again",
+      "login-closed": "The login window was closed. Press Start to open it again",
+      "closed": "The login window was closed. Press Start to open it again",
+      "bad-login-page": "The login page must be on the start page’s own site (same http or https address start)",
+      "no-browser": "Logging in through a browser window is available on Windows only"
     },
     "name": "Project name",
     "namePh": "Optional: with a name it is saved, to open or explore again later",
@@ -675,7 +680,15 @@
     "del": "Delete project (its downloads stay)",
     "schedule": "Schedule…",
     "offline": "Save the pages too, with links made local (offline browsing)",
-    "offlineS": "Pages go next to their files, in the site’s folders. Links point to the files once they are downloaded; scripts and anything that would load from the Internet are left out"
+    "offlineS": "Pages go next to their files, in the site’s folders. Links point to the files once they are downloaded; scripts and anything that would load from the Internet are left out",
+    "browserLogin": "Log in on the site’s own page first",
+    "browserLoginS": "After step 4, Galaxy Download Manager opens a browser window of its own at the login page: log in there, then press Continue. The login is used for this exploration and the files it finds, and is never saved",
+    "loginPage": "Login page (empty: the start page)",
+    "loginWait": "Log in to {{host}} in the window that opened",
+    "loginWaitS": "The window’s title shows the site you are on. When you have logged in, press Continue; closing the window cancels the login",
+    "continue": "Continue",
+    "runJs": "Run JavaScript on each page (use with caution)",
+    "runJsS": "Finds the links scripts build. Each page runs in a closed browser of Galaxy Download Manager’s own, with no network and no login; only links on the start site are taken. Use it only for sites you trust"
   },
   "win": {
     "min": "Minimise",

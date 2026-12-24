@@ -37,6 +37,13 @@ const STEPS: Record<string, (p: Page) => Promise<void>> = {
   "step2": async (p) => (await wizard(p), await next(p)),
   "step3": async (p) => (await wizard(p), await next(p), await next(p)),
   "step4": async (p) => (await wizard(p), await next(p), await next(p), await next(p)),
+  // IDM "Enter login and password manually": the wait while the user logs in, in GDM's own window
+  "login": async (p) => {
+    await wizard(p);
+    await p.getByRole("checkbox", { name: /Log in on the site|Login នៅលើទំព័រ/ }).click();
+    for (let i = 0; i < 4; i++) await next(p);
+    await p.waitForSelector(".modal .mfoot .btn-p", { timeout: 5000 });
+  },
   "results": async (p) => {
     await wizard(p);
     for (let i = 0; i < 4; i++) await next(p);
@@ -205,4 +212,64 @@ test("g9 grabber offline copy (IDM parity): saving the pages needs the site's fo
   await expect(page.locator(".modal .mfoot .btn-p")).toContainText("Add");
   await page.locator(".modal .mfoot .btn-p").click();
   await expect.poll(async () => (await calls(page, "grab_add")).at(-1)?.keep).toBe(true);
+});
+
+test("g9 grabber browser login (IDM parity): its window opens after step 4, Continue takes the login and explores; no login yet or a closed window explores nothing", async ({ page }) => {
+  await open(page, "scene=states&lang=en&theme=dark");
+  await wizard(page);
+  const login = page.getByRole("checkbox", { name: /Log in on the site/ });
+  await login.click();
+  const field = page.getByLabel(/Login page/);
+  // another site cannot be the login page
+  await field.fill("https://other.example.net/login");
+  for (let i = 0; i < 4; i++) await next(page);
+  await expect(page.locator(".modal .err-line")).toContainText("start page’s own site");
+  expect(await calls(page, "grab_run")).toHaveLength(0);
+  // the site set no login yet: the window stays, nothing is explored; Cancel closes it
+  for (let i = 0; i < 3; i++) await page.locator(".modal .mfoot .btn-g").click();
+  await page.getByLabel(/Login page/).fill("https://example.com/nologin");
+  for (let i = 0; i < 4; i++) await next(page);
+  await expect(page.locator(".modal .lab")).toContainText("Log in to example.com");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.locator(".modal .err-line")).toContainText("No login was found");
+  expect(await calls(page, "grab_run")).toHaveLength(0);
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect.poll(async () => (await calls(page, "grab_browser_close")).length).toBe(1);
+  await expect(page.locator(".modal .mfoot .btn-p")).toContainText("Start"); // back on step 4, as it was
+  // the user closes the window: back to the wizard, nothing explored
+  for (let i = 0; i < 3; i++) await page.locator(".modal .mfoot .btn-g").click();
+  await page.getByLabel(/Login page/).fill("https://example.com/closes");
+  for (let i = 0; i < 4; i++) await next(page);
+  await expect(page.locator(".modal .err-line")).toContainText("login window was closed", { timeout: 5000 });
+  expect(await calls(page, "grab_run")).toHaveLength(0);
+  // logged in: Continue explores, and exploring again needs no new login
+  for (let i = 0; i < 3; i++) await page.locator(".modal .mfoot .btn-g").click();
+  await page.getByLabel(/Login page/).fill("");
+  for (let i = 0; i < 4; i++) await next(page);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.waitForSelector(".modal .grab-list .check", { timeout: 5000 });
+  const opens = await calls(page, "grab_browser_open");
+  expect(opens.at(-1)).toEqual({ start: "https://example.com/gallery/", page: "" });
+  expect(await calls(page, "grab_run")).toHaveLength(1);
+  await page.getByRole("button", { name: "Back" }).click();
+  await next(page);
+  await page.waitForSelector(".modal .grab-list .check", { timeout: 5000 });
+  expect(await calls(page, "grab_browser_open")).toHaveLength(opens.length);
+  expect(await calls(page, "grab_run")).toHaveLength(2);
+});
+
+test("g9 grabber Process JavaScript (IDM parity): off by default, apart from reading scripts, and goes to the crawl", async ({ page }) => {
+  await open(page, "scene=states&lang=en&theme=dark");
+  await wizard(page);
+  await next(page);
+  await next(page);
+  const run = page.getByRole("checkbox", { name: /Run JavaScript on each page/ });
+  const read = page.getByRole("checkbox", { name: /Look for links in JavaScript/ });
+  await expect(run).toHaveAttribute("aria-checked", "false");
+  await run.click();
+  await expect(read).toHaveAttribute("aria-checked", "false");
+  await page.screenshot({ path: path.join(SHOTS, "run-js-step3-en-dark.png") });
+  await next(page);
+  await next(page);
+  await expect.poll(async () => ((await calls(page, "grab_run")).at(-1)?.cfg as { run_js?: boolean; js?: boolean } | undefined)).toMatchObject({ run_js: true, js: false });
 });

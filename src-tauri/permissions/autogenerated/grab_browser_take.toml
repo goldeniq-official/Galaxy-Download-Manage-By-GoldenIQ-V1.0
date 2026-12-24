@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-grab-browser-take"
+description = "Enables the grab_browser_take command without any pre-configured scope."
+commands.allow = ["grab_browser_take"]
+
+[[permission]]
+identifier = "deny-grab-browser-take"
+description = "Denies the grab_browser_take command without any pre-configured scope."
+commands.deny = ["grab_browser_take"]

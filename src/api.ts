@@ -69,6 +69,8 @@ export interface Batch { pattern: string; from: string; to: string; width: numbe
 export interface GrabConfig {
   start: string; avoid: string; depth: number; other_depth: number; domains: string; subdomains: boolean; no_parent: boolean;
   include: string; exclude: string; robots: boolean; js: boolean; delay_ms: number; types: string;
+  /** IDM "Process Javascript": each page's scripts run in a closed browser; links they build on the start site are added */
+  run_js: boolean;
   /** bytes, 0 = no limit (IDM step 4 Advanced); files from the start site only */
   min_size: number; max_size: number; files_site_only: boolean;
   /** step 2: save the pages too, links made local (IDM "convert links ... for offline browsing") */
@@ -162,6 +164,12 @@ export const api = {
   grabRun: (cfg: GrabConfig, user: string | null, password: string | null, remember = false) => call<GrabReport>("grab_run", { cfg, user, password, remember }),
   grabProgress: () => call<GrabProgress | null>("grab_progress"),
   grabCancel: () => call<void>("grab_cancel"),
+  /** IDM "Enter login and password manually": GDM's own browser window at the login page (the start page's site) */
+  grabBrowserOpen: (start: string, page: string) => call<void>("grab_browser_open", { start, page }),
+  grabBrowserState: () => call<"open" | "closed" | "none">("grab_browser_state"),
+  /** true: the login was taken and the window closed; false: no login in it yet (it stays open) */
+  grabBrowserTake: () => call<boolean>("grab_browser_take"),
+  grabBrowserClose: () => call<void>("grab_browser_close"),
   grabPickDir: (pick: boolean) => call<string>("grab_pick_dir", { pick }),
   grabAdd: (files: GrabFound[], startUrl: string, keep: boolean, start: boolean, project: string | null = null) => call<number>("grab_add", { files, startUrl, keep, start, project }),
   grabProjects: () => call<GrabSummary[]>("grab_projects"),

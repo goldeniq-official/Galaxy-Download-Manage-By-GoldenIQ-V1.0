@@ -676,6 +676,15 @@ async fn grab_run(
     }
     (cfg.creds, cfg.creds_path) = grab_login(&app, &cfg.start, user, password)?;
     let start = cfg.start.trim().to_string();
+    // a browser login for this start page: its cookies and User-Agent, for the whole origin (a saved login of a
+    // folder is left to the downloads, which put it on by their own folder)
+    if let Some((_, h)) = lock(&GRAB_COOKIES).clone().filter(|(s, _)| *s == start) {
+        if !cfg.creds_path.is_empty() {
+            cfg.creds.clear();
+            cfg.creds_path.clear();
+        }
+        cfg.creds.extend(h);
+    }
     *lock(&GRAB_PAGES) = None;
     // a typed login only (the whole origin): a saved one is put on each download by its own folder when it starts
     // (council: a saved login on the job itself would follow a redirect out of its folder)
@@ -711,6 +720,11 @@ pub fn grab_login(app: &App, start: &str, user: Option<String>, password: Option
 /// one crawl at a time (the wizard's or a project round's), with its progress for the UI
 pub async fn grab_crawl(cfg: gdm_core::grab::Config) -> R<gdm_core::grab::Report> {
     use std::sync::atomic::Ordering::SeqCst;
+    let mut cfg = cfg;
+    #[cfg(windows)]
+    if cfg.run_js {
+        cfg.render = browser::renderer(); // closed when the crawl ends (its last copy goes with `cfg`)
+    }
     if GRAB_BUSY.swap(true, SeqCst) {
         return Err("busy".into());
     }
@@ -737,6 +751,92 @@ fn grab_progress() -> Option<gdm_core::grab::Progress> {
 #[tauri::command]
 fn grab_cancel() {
     grab_cancel_crawl();
+}
+
+/// IDM "Enter login and password manually": GDM's own browser window, open while the user logs in
+#[cfg(windows)]
+static GRAB_BROWSER: Mutex<Option<(String, browser::Browser)>> = Mutex::new(None);
+/// the login taken from it (start page, Cookie + User-Agent): memory only, until another login or GDM closes
+static GRAB_COOKIES: Mutex<Option<(String, Headers)>> = Mutex::new(None);
+
+/// the login page must be the start page's own site (http/https), as typed in the wizard
+fn login_page(start: &str, page: &str) -> R<(String, url::Url)> {
+    let s = url::Url::parse(start.trim()).map_err(|_| "bad-url".to_string())?;
+    let p = if page.trim().is_empty() { s.clone() } else { url::Url::parse(page.trim()).map_err(|_| "bad-login-page".to_string())? };
+    if !matches!(s.scheme(), "http" | "https") || start.len() > gdm_bridge::MAX_URL || page.len() > gdm_bridge::MAX_URL {
+        return Err("bad-url".into());
+    }
+    if gdm_core::net::origin(&p) != gdm_core::net::origin(&s) || !p.username().is_empty() || p.password().is_some() {
+        return Err("bad-login-page".into());
+    }
+    Ok((start.trim().to_string(), p))
+}
+
+#[tauri::command]
+fn grab_browser_open(start: String, page: String) -> R<()> {
+    let (start, page) = login_page(&start, &page)?;
+    *lock(&GRAB_COOKIES) = None;
+    #[cfg(windows)]
+    {
+        *lock(&GRAB_BROWSER) = Some((start, browser::Browser::open(browser::Kind::Login, Some(page), true)));
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (start, page);
+        Err("no-browser".into())
+    }
+}
+
+/// "open" while the window is there, "closed" once the user closed it, "none" when there is none
+#[tauri::command]
+fn grab_browser_state() -> &'static str {
+    #[cfg(windows)]
+    return match lock(&GRAB_BROWSER).as_ref() {
+        Some((_, b)) if b.gone() => "closed",
+        Some(_) => "open",
+        None => "none",
+    };
+    #[cfg(not(windows))]
+    "none"
+}
+
+/// "Continue": the login's cookies are taken and the window closes; false (the window stays) when the site has
+/// set none yet
+#[tauri::command]
+async fn grab_browser_take() -> R<bool> {
+    #[cfg(windows)]
+    {
+        let b = lock(&GRAB_BROWSER).take().ok_or_else(|| "closed".to_string())?;
+        if b.1.gone() {
+            return Err("closed".into());
+        }
+        let start = url::Url::parse(&b.0).map_err(|_| "bad-url".to_string())?;
+        let (b, got) = tauri::async_runtime::spawn_blocking(move || {
+            let got = b.1.cookies(&start);
+            (b, got)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        match got {
+            Some((cookie, ua)) if !cookie.is_empty() => {
+                *lock(&GRAB_COOKIES) = Some((b.0.clone(), vec![("Cookie".into(), cookie), ("User-Agent".into(), ua)]));
+                Ok(true) // the window closes here (dropped)
+            }
+            _ => {
+                *lock(&GRAB_BROWSER) = Some(b);
+                Ok(false)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    Err("no-browser".into())
+}
+
+#[tauri::command]
+fn grab_browser_close() {
+    #[cfg(windows)]
+    lock(&GRAB_BROWSER).take();
 }
 
 pub fn grab_cancel_crawl() {
@@ -1945,6 +2045,10 @@ GDM cannot open its data and will close.
             grab_run,
             grab_progress,
             grab_cancel,
+            grab_browser_open,
+            grab_browser_state,
+            grab_browser_take,
+            grab_browser_close,
             grab_pick_dir,
             grab_add,
             grab_projects,
@@ -2224,5 +2328,23 @@ mod grab_session_tests {
         let mut all = vec![job("https://e.com/public/b.zip")];
         super::session_for(&mut all, "https://e.com/", &creds, "");
         assert_eq!(all[0].creds, creds, "a typed login: the whole origin");
+    }
+
+    /// the browser login's page is the start page's own site, never a login inside its address
+    #[test]
+    fn the_login_page_is_the_start_pages_own_site() {
+        let ok = |s: &str, p: &str| super::login_page(s, p).map(|(_, u)| u.to_string());
+        assert_eq!(ok(" https://e.com/a/ ", "").unwrap(), "https://e.com/a/", "empty: the start page");
+        assert_eq!(ok("https://e.com/a/", "https://e.com/login?next=/a/").unwrap(), "https://e.com/login?next=/a/");
+        for (s, p) in [
+            ("https://e.com/", "https://login.e.com/"),
+            ("https://e.com/", "http://e.com/login"),
+            ("https://e.com/", "https://u:p@e.com/login"),
+            ("https://e.com/", "file:///C:/x.html"),
+            ("ftp://e.com/", ""),
+            ("https://e.com/", "javascript:alert(1)"),
+        ] {
+            assert!(ok(s, p).is_err(), "{s} {p}");
+        }
     }
 }

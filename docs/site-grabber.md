@@ -18,7 +18,7 @@
 ## សុវត្ថិភាព
 
 - **អានតែប៉ុណ្ណោះ:** ឧបករណ៍ប្រើ GET តែប៉ុណ្ណោះ មិនបំពេញ ឬផ្ញើ form ទេ។ Link ដែលមាន logout, sign out, delete, remove ឬ unsubscribe មិនត្រូវបានបើកឡើយ (ក៏ពិនិត្យពេល redirect ដែរ)។
-- **មិនដំណើរការ script:** ទំព័រត្រូវបានអានជាអត្ថបទ មិន render ក្នុង app ទេ។ ពេលបើក "JavaScript" GDM គ្រាន់តែរកអាសយដ្ឋានដែលសរសេរត្រង់ៗក្នុង script។
+- **Script:** តាមលំនាំដើម ទំព័រត្រូវបានអានជាអត្ថបទ។ "រក link ក្នុង JavaScript" គ្រាន់តែរកអាសយដ្ឋានដែលសរសេរត្រង់ៗក្នុង script (គ្មានអ្វីដំណើរការ)។ **"ដំណើរការ JavaScript លើទំព័រនីមួយៗ"** (ដូច IDM "Process Javascript", បិទលំនាំដើម) ដំណើរការ script របស់ទំព័រក្នុង browser បិទជិតរបស់ GDM ផ្ទាល់: គ្មានបណ្ដាញ (សំណើគ្រប់យ៉ាងត្រូវ GDM ឆ្លើយ: ទំព័រដែលបានទាញរួច ឬ 403), គ្មាន login, គ្មាន window/download/permission; យកតែ link នៅលើគេហទំព័រចាប់ផ្ដើម ហើយវានៅតែឆ្លងច្បាប់ខាងលើទាំងអស់។ ទំព័រដែលជាប់គាំង ត្រូវបោះបង់ក្នុង 10 វិនាទី; បរាជ័យ 3 ដងជាប់គ្នា ⇒ ឈប់ដំណើរការ script សម្រាប់ការរុករកនោះ។ ច្បាប់ចម្លងក្រៅបណ្ដាញនៅតែជាទំព័រដើម។
 - **បណ្ដាញក្នុង:** link ទៅអាសយដ្ឋានក្នុង (192.168.x, 10.x, ...) ត្រូវរំលង លើកលែងតែ host ដែលអ្នកវាយខ្លួនឯង។ គេហទំព័រផ្សេងត្រូវរំលង លើកលែងតែវានៅក្នុងបញ្ជី "គេហទំព័រផ្សេងដែលអនុញ្ញាត"។
 - **ដែនកំណត់ (ការពារអន្ទាក់ crawler):** 1 000 ទំព័រ (អតិបរមា 5 000), 5 000 សំណើ, ទំព័រ 100 MB សរុប (2 MB ក្នុងមួយទំព័រ), 15 នាទី, 50 000 អាសយដ្ឋាន, 50 កំណែ query ក្នុងមួយ path, path ដែលដដែលម្ដងហើយម្ដងទៀត (≥ 3 ដង) ត្រូវរំលង, មួយទំព័រក្នុងមួយវិនាទីក្នុងមួយគេហទំព័រ (ឬយឺតជាងនេះ បើ robots.txt សុំ)។
 - **ថត:** ពេល "រក្សារចនាសម្ព័ន្ធ" ឈ្មោះថតនីមួយៗត្រូវបានសម្អាត (`..`, `:`, `\`, ឈ្មោះ CON ...) ហើយ junction/symbolic link ក្នុងថតត្រូវបដិសេធ ដូច្នេះគ្មានឯកសារណាត្រូវសរសេរក្រៅថតដែលអ្នកជ្រើសឡើយ។
@@ -32,7 +32,8 @@
 - វាយ **ឈ្មោះគម្រោង** នៅជំហានទី ១ ⇒ ការកំណត់ និងបញ្ជីឯកសារ (ព្រមទាំងការធីក) ត្រូវបានរក្សាទុក។ Project បង្ហាញនៅរបារខាងឆ្វេង ក្រោម **គម្រោងចាប់ពីគេហទំព័រ**។
 - ចុចស្ដាំលើ project: **បើក** (បញ្ជីដដែល; **រុករកម្ដងទៀត** រកឯកសារថ្មី ដោយរក្សាការធីកចាស់), **កំណត់ពេល…**, **លុបគម្រោង** (ការទាញយករបស់វានៅដដែល)។
 - ឯកសារដែលបានបញ្ចូលរួច មិនត្រូវបានបញ្ចូលម្ដងទៀតទេ។
-- ពាក្យសម្ងាត់មិនត្រូវបានរក្សាក្នុង project ទេ: ធីក **ចងចាំ login នេះ** ⇒ វាត្រូវបានរក្សាក្នុង login គេហទំព័ររបស់ GDM (Windows Credential Manager)។
+- ពាក្យសម្ងាត់មិនត្រូវបានរក្សាក្នុង project ទេ: ធីក **ចងចាំ login នេះ** ⇒ វាត្រូវបានរក្សាក្នុង login គេហទំព័ររបស់ GDM (Windows Credential Manager)។ Login ដែលវាយ (មិនចងចាំ) ក៏ទៅជាមួយឯកសារដែលវារកឃើញ (តែគេហទំព័រដដែល, ក្នុង memory)។
+- **Login នៅលើទំព័ររបស់គេហទំព័រជាមុនសិន** (ដូច IDM "Enter login and password manually"): ក្រោយជំហាន ៤ GDM បើកផ្ទាំង browser ផ្ទាល់ខ្លួន (InPrivate ទទេ, ចំណងជើងបង្ហាញគេហទំព័រ) នៅទំព័រ login (គេហទំព័រដដែលនឹងទំព័រចាប់ផ្ដើម)។ Login នៅទីនោះ រួចចុច **បន្ត**: cookie (HttpOnly ផង) និង User-Agent របស់វាទៅតែ origin នៃទំព័រចាប់ផ្ដើម សម្រាប់ការរុករក និងឯកសារដែលវារកឃើញ; មិនរក្សាទុកទេ ហើយផ្ទាំង និងថតរបស់វាត្រូវលុប។ ការរុករកតាមកាលវិភាគ មិនបើកផ្ទាំងទេ (ប្រើតែ login ដែលបានចងចាំ)។
 
 ## កាលវិភាគ (ដូច IDM)
 
@@ -54,7 +55,7 @@
 
 ## អ្វីដែលមិនទាន់មាន (កំណែនេះ)
 
-ការ render JavaScript, login តាម browser (cookie)/Digest។ (កត់ក្នុង `docs/decisions.md`)
+Login Digest សម្រាប់ការរុករក (ការទាញយកមាន), login ដែលបើក popup (OAuth popup), script ខាងក្រៅ និង XHR ពេលដំណើរការ JavaScript។ (កត់ក្នុង `docs/decisions.md`)
 
 ---
 
@@ -77,7 +78,7 @@ GDM then shows its progress (press **Stop** at any time) and the files it found,
 ## Safety
 
 - **Read only:** GET requests only; forms are never filled or sent. Links containing logout, sign out, delete, remove or unsubscribe are never opened (redirects are checked too).
-- **No scripts run:** pages are read as text and never rendered inside the app. With "JavaScript" on, GDM only picks up addresses written literally in the script text.
+- **Scripts:** by default pages are read as text. "Look for links in JavaScript" only picks up addresses written literally in the script text (nothing runs). **"Run JavaScript on each page"** (IDM "Process Javascript", off by default) runs a page's scripts in a closed browser of GDM's own: no network (GDM answers every request: the page it already fetched, or 403), no login, no windows, downloads or permissions; only links on the start site are taken, and they still meet every rule above. A page that hangs is given up after 10 seconds; 3 failures in a row and the rest of the exploration runs no scripts. The offline copy stays the page as fetched.
 - **Local network:** links to private addresses (192.168.x, 10.x, ...) are skipped, except the host you typed yourself. Other sites are skipped unless they are in "Other sites allowed".
 - **Limits (crawler traps):** 1 000 pages (5 000 maximum), 5 000 requests, 100 MB of pages in total (2 MB per page), 15 minutes, 50 000 addresses, 50 query variants per path, repeated path segments (3 times or more) skipped, one page per second per site (slower if robots.txt asks).
 - **Folders:** with "Keep the site's folder structure" every folder name is cleaned (`..`, `:`, `\`, names like CON ...) and junctions or symbolic links in the tree are refused, so nothing is written outside the folder you chose.
@@ -91,7 +92,8 @@ Step 4 has **Minimum file size (KB)** and **Maximum file size (MB)** (0 = none).
 - Type a **Project name** in step 1: the settings and the file list (with its ticks) are saved. The project shows in the left rail under **Grabber projects**.
 - Right-click a project: **Open** (the same list; **Explore again** finds new files and keeps your ticks), **Schedule…**, **Delete project** (its downloads stay).
 - A file already added is never added twice.
-- Passwords are never stored in a project: tick **Remember this login** to keep it in GDM's site logins (Windows Credential Manager).
+- Passwords are never stored in a project: tick **Remember this login** to keep it in GDM's site logins (Windows Credential Manager). A login typed (not remembered) also goes with the files it finds (same site only, in memory).
+- **Log in on the site's own page first** (IDM "Enter login and password manually"): after step 4, GDM opens a browser window of its own (an empty InPrivate profile; its title shows the site) at the login page (the start page's own site). Log in there, then press **Continue**: its cookies (HttpOnly too) and User-Agent go to the start page's origin only, for the exploration and the files it finds; nothing is saved, and the window and its folder are deleted. A scheduled exploration never opens the window (it uses a remembered login only).
 
 ## Schedule (as in IDM)
 
@@ -113,4 +115,4 @@ Step 2: **Save the pages too, with links made local (offline browsing)** (needs 
 
 ## Not in this version
 
-Rendering JavaScript, browser (cookie) or Digest logins. (Recorded in `docs/decisions.md`.)
+Digest logins while exploring (downloads have them), logins that open a popup (OAuth popups), external scripts and XHR while running JavaScript. (Recorded in `docs/decisions.md`.)

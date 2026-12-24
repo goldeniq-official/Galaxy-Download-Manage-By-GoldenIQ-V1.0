@@ -249,6 +249,7 @@ function batchUrls(b: B, n: number): string[] {
 const pending: string[] = POP.startsWith("a") ? [jobs[0].id] : P.get("scene") === "info" || P.get("info") === "1" ? [jobs[0].id] : P.get("scene") === "batch" ? jobs.slice(0, 5).map((j) => j.id) : [];
 let rev = 1;
 /** saved grabber projects (empty at start: the scenes and their screenshots stay as they are) */
+let grabBrowser: { page: string; opened: number } | null = null;
 let grabProjects: { id: string; name: string; cfg: Record<string, unknown>; keep: boolean; hide_dup: boolean; start_now: boolean; files: { url: string; on: boolean }[]; queue: string | null; round: string }[] = [];
 const calls: [string, unknown][] = [];
 
@@ -481,6 +482,23 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
     case "grab_progress":
       return { pages: 3, requests: 4, files: 2, bytes: 20480, url: "https://example.com/gallery/page2.html" };
     case "grab_cancel":
+      return null;
+    // the browser login: "nologin" in the page = the site set no cookie yet; "closes" = the user closes the window
+    case "grab_browser_open": {
+      const page = String(args.page || args.start);
+      if (new URL(page).origin !== new URL(String(args.start)).origin) return fail("bad-login-page");
+      grabBrowser = { page, opened: Date.now() };
+      return null;
+    }
+    case "grab_browser_state":
+      return !grabBrowser ? "none" : grabBrowser.page.includes("closes") && Date.now() - grabBrowser.opened > 800 ? "closed" : "open";
+    case "grab_browser_take":
+      if (!grabBrowser) return fail("closed");
+      if (grabBrowser.page.includes("nologin")) return false;
+      grabBrowser = null;
+      return true;
+    case "grab_browser_close":
+      grabBrowser = null;
       return null;
     case "grab_run": {
       const start = String((args.cfg as { start: string }).start);

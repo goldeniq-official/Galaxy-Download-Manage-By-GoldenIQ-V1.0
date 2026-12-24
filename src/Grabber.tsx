@@ -34,6 +34,7 @@ const DEFAULTS: GrabConfig = {
   exclude: "",
   robots: true,
   js: false,
+  run_js: false,
   delay_ms: 1000,
   types: "*",
   min_size: 0,
@@ -96,6 +97,11 @@ export function GrabberDialog({ project }: { project?: string }) {
   const [rep, setRep] = useState<GrabReport | null>(null);
   const [off, setOff] = useState<Set<string>>(new Set());
   const [err, setErr] = useState("");
+  // IDM "Enter login and password manually": a browser window of GDM's own after step 4 (never saved)
+  const [browserLogin, setBrowserLogin] = useState(false);
+  const [loginPage, setLoginPage] = useState("");
+  const [waiting, setWaiting] = useState(false);
+  const loggedFor = useRef<string | null>(null);
   const set = <K extends keyof GrabConfig>(k: K) => (v: GrabConfig[K]) => setC({ ...c, [k]: v });
 
   useEffect(() => {
@@ -129,6 +135,21 @@ export function GrabberDialog({ project }: { project?: string }) {
     return () => clearInterval(h);
   }, [busy]);
 
+  // the user closes the login window: back to the wizard, nothing explored
+  useEffect(() => {
+    if (!waiting) return;
+    const h = setInterval(
+      () =>
+        void api.grabBrowserState().then((s) => {
+          if (s === "open") return;
+          setWaiting(false);
+          setErr("login-closed");
+        }, () => {}),
+      1000,
+    );
+    return () => clearInterval(h);
+  }, [waiting]);
+
   const startOk = /^https?:\/\/[^\s/]+/i.test(c.start.trim());
   const sizeBad = c.min_size > 0 && c.max_size > 0 && c.min_size > c.max_size;
   const run = async () => {
@@ -149,6 +170,34 @@ export function GrabberDialog({ project }: { project?: string }) {
     } finally {
       setBusy(false);
     }
+  };
+  /** Start: with a browser login not yet made for this start page, its window opens first */
+  const go = async () => {
+    const start = c.start.trim();
+    if (!browserLogin || loggedFor.current === start) return void run();
+    setErr("");
+    try {
+      await api.grabBrowserOpen(start, loginPage.trim());
+      setWaiting(true);
+    } catch (e) {
+      setErr(errText(e));
+    }
+  };
+  const proceed = async () => {
+    setErr("");
+    try {
+      if (!(await api.grabBrowserTake())) return setErr("no-login");
+      loggedFor.current = c.start.trim();
+      setWaiting(false);
+      void run();
+    } catch (e) {
+      setWaiting(false);
+      setErr(errText(e));
+    }
+  };
+  const stopWaiting = () => {
+    void api.grabBrowserClose();
+    setWaiting(false);
   };
   const shown: GrabFound[] = useMemo(() => (rep ? rep.files.filter((f) => !(hideDup && f.dup)) : []), [rep, hideDup]);
   const chosen = shown.filter((f) => !off.has(f.url));
@@ -175,6 +224,34 @@ export function GrabberDialog({ project }: { project?: string }) {
     }
   };
   const title = t("grab.title");
+
+  if (waiting) {
+    let host = c.start.trim();
+    try {
+      host = new URL(loginPage.trim() || host).host;
+    } catch {
+      /* shown as typed */
+    }
+    return (
+      <Modal label={title} onClose={stopWaiting} wide>
+        <h2>{title}</h2>
+        <p className="lab">{t("grab.loginWait", { host })}</p>
+        <p className="meta">{t("grab.loginWaitS")}</p>
+        <p className="err-line" role="alert">
+          {err && t(`grab.e.${err}`, { defaultValue: err })}
+        </p>
+        <div className="mfoot">
+          <span className="sp" />
+          <button type="button" className="fx btn btn-g" onClick={stopWaiting}>
+            {t("info.cancel")}
+          </button>
+          <button type="button" className="fx btn btn-p fx-strong" onClick={() => void proceed()}>
+            {t("grab.continue")}
+          </button>
+        </div>
+      </Modal>
+    );
+  }
 
   if (busy || rep) {
     return (
@@ -287,6 +364,8 @@ export function GrabberDialog({ project }: { project?: string }) {
             </label>
           </div>
           {user.trim() && <Check on={remember} set={setRemember} label={t("grab.remember")} sub={t("grab.rememberS")} />}
+          <Check on={browserLogin} set={setBrowserLogin} label={t("grab.browserLogin")} sub={t("grab.browserLoginS")} />
+          {browserLogin && <Text label={t("grab.loginPage")} value={loginPage} set={setLoginPage} ph={c.start.trim() || "https://example.com/login"} mono />}
           <Text label={t("grab.avoid")} value={c.avoid} set={set("avoid")} ph="*/cart/empty*, /account/close" mono />
           <p className="meta">{t("grab.avoidS")}</p>
         </>
@@ -323,6 +402,7 @@ export function GrabberDialog({ project }: { project?: string }) {
           </div>
           <Check on={c.robots} set={set("robots")} label={t("grab.robots")} sub={t("grab.robotsS")} />
           <Check on={c.js} set={set("js")} label={t("grab.js")} sub={t("grab.jsS")} />
+          <Check on={c.run_js} set={set("run_js")} label={t("grab.runJs")} sub={t("grab.runJsS")} />
         </>
       )}
       {step === 4 && (
@@ -351,7 +431,7 @@ export function GrabberDialog({ project }: { project?: string }) {
             {t("grab.next")}
           </button>
         ) : (
-          <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!startOk || !c.types.trim() || sizeBad} onClick={() => startOk && c.types.trim() && !sizeBad && void run()}>
+          <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!startOk || !c.types.trim() || sizeBad} onClick={() => startOk && c.types.trim() && !sizeBad && void go()}>
             {t("grab.run")}
           </button>
         )}

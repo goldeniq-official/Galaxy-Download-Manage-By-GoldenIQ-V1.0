@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-grab-browser-open"
+description = "Enables the grab_browser_open command without any pre-configured scope."
+commands.allow = ["grab_browser_open"]
+
+[[permission]]
+identifier = "deny-grab-browser-open"
+description = "Denies the grab_browser_open command without any pre-configured scope."
+commands.deny = ["grab_browser_open"]
