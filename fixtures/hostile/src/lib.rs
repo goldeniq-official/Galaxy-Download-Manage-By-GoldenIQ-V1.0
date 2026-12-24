@@ -377,6 +377,25 @@ Accept-Ranges: bytes
                 s.write_all(format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await?;
                 Ok(true)
             }
+            // the first request for seed 0 gets `code`, everything else the file
+            "/once" if seed == 0 && self.bump("once".into()) == 1 => {
+                let code = num("code", 503);
+                s.write_all(format!("HTTP/1.1 {code} Busy\r\nContent-Length: 0\r\n\r\n").as_bytes()).await?;
+                Ok(true)
+            }
+            // 206 with the first `cap` bytes to a request without a Range
+            "/unasked" => self.ranged(s, size, seed, rate, trate, Some((0, Some(num("cap", 1) - 1))), None, head_only, "\"unasked\"").await,
+            "/once" => self.ranged(s, size, seed, rate, trate, range, None, head_only, "\"once\"").await,
+            // one request at a time: the others are told `code` (a CDN's limit per visitor)
+            "/alone" => {
+                if self.st.inflight.load(Ordering::SeqCst) > 1 {
+                    let code = num("code", 503);
+                    s.write_all(format!("HTTP/1.1 {code} Busy\r\nContent-Length: 0\r\n\r\n").as_bytes()).await?;
+                    return Ok(true);
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                self.ranged(s, size, seed, rate, trate, range, None, head_only, "\"alone\"").await
+            }
             // "200 OK", nothing in it, and the page that says why (drivers.amd.com to a visitor from nowhere)
             "/gone-ok" => {
                 s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nLocation: /html\r\n\r\n").await?;

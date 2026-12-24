@@ -197,16 +197,10 @@ pub struct Seg {
 const CHUNK: u64 = 10 << 20;
 const MAX_SEGMENT: u64 = 256 << 20;
 const MAX_CONNS: usize = 16;
+/// segments that came before their turn wait in memory: past this much, only the next one to write goes on
+const AHEAD: u64 = if cfg!(test) { 256 << 10 } else { 64 << 20 };
 
 impl Src {
-    fn units(&self) -> usize {
-        match self {
-            Src::Ranges { total, .. } if *total > 0 => total.div_ceil(CHUNK) as usize,
-            Src::Segs { segs } => segs.len(),
-            _ => 1,
-        }
-    }
-
     fn url(&self) -> Option<&str> {
         match self {
             Src::Http { url } | Src::Hls { url } | Src::Ranges { url, .. } => Some(url),
@@ -378,6 +372,14 @@ fn status_err(st: gdm_core::reqwest::StatusCode) -> Option<String> {
         _ => None,
     }
 }
+
+/// the answer to a request without a Range is all of the file: "206" with a piece of it would leave a hole
+fn is_whole(r: &gdm_core::reqwest::Response) -> bool {
+    gdm_core::http::content_range(r.headers()).is_none_or(|(a, b, total)| a == 0 && total.is_none_or(|t| b + 1 == t))
+}
+
+/// a server's words where a stream's bytes belong: its address counts as expired (`status_err`)
+const WORDS_NOT_VIDEO: &str = "expired: words, not video";
 
 pub fn parts_dir(job_dir: &Path, id: &str) -> PathBuf {
     job_dir.join(format!(".gdm-media-{id}"))
@@ -888,7 +890,8 @@ impl App {
     }
 
     /// one part from where its record says; returns its length. Ranges run in parallel (the row's connection
-    /// count, else the setting, at most 16); segments in order into one file. Network errors: 3 tries per unit.
+    /// count, else the setting, at most 16), and so do segments, written in order into one file. Network errors: 3
+    /// tries per unit.
     async fn fetch_part(
         net: &Net,
         dir: &Path,
@@ -900,20 +903,22 @@ impl App {
     ) -> Result<u64, String> {
         use std::sync::atomic::Ordering::Relaxed;
         let net = &net.with(&p.headers);
-        if let Src::Ranges { url, total } = &p.src {
-            if *total > 0 {
-                let want = || {
-                    match live.want_conns.load(Relaxed) {
-                        0 => conns,
-                        n => n,
-                    }
-                    .clamp(1, MAX_CONNS)
-                };
-                return Self::fetch_ranges(net, dir, &p.file, url, *total, limit, &want, live, progress).await;
+        let want = || {
+            match live.want_conns.load(Relaxed) {
+                0 => conns,
+                n => n,
             }
+            .clamp(1, MAX_CONNS)
+        };
+        match &p.src {
+            Src::Ranges { url, total } if *total > 0 => Self::fetch_ranges(net, dir, &p.file, url, *total, limit, &want, live, progress).await,
+            Src::Ranges { url, .. } => {
+                live.conns.store(1, Relaxed);
+                Self::fetch_whole(net, dir, &p.file, url, limit.as_deref(), progress).await
+            }
+            Src::Segs { segs } => Self::fetch_segs(net, dir, &p.file, segs, limit, &want, live, progress).await,
+            _ => Err("unresolved".into()),
         }
-        live.conns.store(1, Relaxed);
-        Self::fetch_seq(net, dir, p, limit.as_deref(), progress).await
     }
 
     /// ranges into a file preallocated to its full size, each at its own offset; `<file>.units` lists the
@@ -1021,6 +1026,7 @@ impl App {
                 if got != len {
                     return Err("net: short range".to_string());
                 }
+                f.flush().await.map_err(|e| e.to_string())?; // a write that failed late (disk full) is reported here only
                 f.sync_data().await.map_err(|e| e.to_string())
             }
             .await;
@@ -1038,126 +1044,230 @@ impl App {
         }
     }
 
-    /// segments (or a whole GET without ranges) appended in order; `<file>.at` = "<units> <bytes>" after each
-    async fn fetch_seq(
-        net: &Net,
-        dir: &Path,
-        p: &Part,
-        limit: Option<&gdm_core::limiter::JobLimit>,
-        progress: &(dyn Fn(u64) + Send + Sync),
-    ) -> Result<u64, String> {
-        use tokio::io::AsyncSeekExt;
-        let path = dir.join(&p.file);
-        let at = dir.join(format!("{}.at", p.file));
-        let saved = std::fs::read_to_string(&at).ok().and_then(|s| gdm_media::parse_at(&s));
-        let on_disk = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let (mut n, mut len) = gdm_media::resume_at(saved, on_disk);
-        let io = |e: std::io::Error| e.to_string();
-        let mut f = tokio::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&path).await.map_err(io)?;
-        // M-03/E-03: 20 GB at most, and never into the 1 GB free-space reserve
-        let cap = (20u64 << 30).min(len + gdm_core::fsx::free_space(dir).saturating_sub(gdm_core::seg::RESERVE));
-        let mut keys = std::collections::HashMap::new();
-        progress(len);
-        while n < p.src.units() {
-            let mut tries = 0;
-            let got = loop {
-                f.set_len(len).await.map_err(io)?;
-                f.seek(std::io::SeekFrom::Start(len)).await.map_err(io)?;
-                match Self::fetch_unit(net, &p.src, n, &mut keys, &mut f, len, cap, limit, progress).await {
-                    Ok(g) => break g,
-                    Err(e) if e.starts_with("net:") && tries < 2 => {
-                        tries += 1;
-                        tokio::time::sleep(Duration::from_secs(2 * tries)).await;
-                    }
-                    Err(e) => return Err(e),
-                }
-            };
-            f.sync_data().await.map_err(io)?;
-            n += 1;
-            len += got;
-            write_atomic(&at, format!("{n} {len}").as_bytes())?;
-        }
-        Ok(len)
+    /// where a file written in order goes on: (units done, their bytes, how large it may get). M-03/E-03: 20 GB at
+    /// most, and never into the 1 GB free-space reserve
+    fn resume_seq(dir: &Path, file: &str) -> (usize, u64, u64) {
+        let saved = std::fs::read_to_string(dir.join(format!("{file}.at"))).ok().and_then(|s| gdm_media::parse_at(&s));
+        let on_disk = std::fs::metadata(dir.join(file)).map(|m| m.len()).unwrap_or(0);
+        let (n, len) = gdm_media::resume_at(saved, on_disk);
+        (n, len, (20u64 << 30).min(len + gdm_core::fsx::free_space(dir).saturating_sub(gdm_core::seg::RESERVE)))
     }
 
-    /// unit `n` of a sequential part appended at `at`; returns the bytes written. AES-128 segments are decrypted
-    /// in memory (the key is never written or logged).
-    #[allow(clippy::too_many_arguments)]
-    async fn fetch_unit(
+    /// `run` until it works: twice more after a network error, a little later each time
+    async fn thrice<T, F: std::future::Future<Output = Result<T, String>>>(run: impl Fn() -> F) -> Result<T, String> {
+        for wait in [2, 4] {
+            match run().await {
+                Err(e) if e.starts_with("net:") => tokio::time::sleep(Duration::from_secs(wait)).await,
+                r => return r,
+            }
+        }
+        run().await
+    }
+
+    /// a file from a server without ranges: one whole GET, again from its start after an error
+    async fn fetch_whole(
         net: &Net,
-        src: &Src,
-        n: usize,
-        keys: &mut std::collections::HashMap<String, Vec<u8>>,
-        f: &mut tokio::fs::File,
-        at: u64,
-        cap: u64,
+        dir: &Path,
+        file: &str,
+        url: &str,
         limit: Option<&gdm_core::limiter::JobLimit>,
         progress: &(dyn Fn(u64) + Send + Sync),
     ) -> Result<u64, String> {
         use tokio::io::AsyncWriteExt;
-        let (url, key, max, range) = match src {
-            Src::Ranges { url, .. } => (url.as_str(), None, u64::MAX, None),
-            Src::Segs { segs } => (segs[n].url.as_str(), segs[n].key.as_ref(), MAX_SEGMENT, segs[n].range),
-            _ => return Err("unresolved".into()),
-        };
-        // a byte-range segment (one file cut into segments): exactly its bytes, from a server that sent that range
-        let max = range.map_or(max, |(_, len)| len.min(max));
-        if let Some((k, _)) = key {
-            if !keys.contains_key(k) {
-                let v = Self::fetch_key(net, k).await?;
-                keys.insert(k.clone(), v);
+        let (n, len, cap) = Self::resume_seq(dir, file);
+        if n > 0 {
+            return Ok(len);
+        }
+        let io = |e: std::io::Error| e.to_string();
+        let len = Self::thrice(|| async {
+            let mut f = tokio::fs::File::create(dir.join(file)).await.map_err(io)?;
+            let mut r = net.get(url)?.send().await.map_err(|e| format!("net: {e}"))?;
+            if let Some(e) = status_err(r.status()) {
+                return Err(e);
             }
-        }
-        let mut rq = net.get(url)?;
-        if let Some((o, len)) = range {
-            rq = rq.header("Range", format!("bytes={o}-{}", o + len - 1)).header("Accept-Encoding", "identity");
-        }
-        let mut r = rq.send().await.map_err(|e| format!("net: {e}"))?;
-        let st = r.status();
-        if let Some(e) = status_err(st) {
-            return Err(e);
-        }
-        if !st.is_success() {
-            return Err(format!("segment http {st}"));
-        }
-        if let Some((o, _)) = range {
-            // a 200 is the whole file, a range elsewhere is other bytes: neither is this segment
-            if st.as_u16() != 206 || gdm_core::http::content_range(r.headers()).map(|c| c.0) != Some(o) {
+            if !r.status().is_success() {
+                return Err(format!("segment http {}", r.status()));
+            }
+            if !is_whole(&r) {
                 return Err("segment-range".into());
             }
-        }
-        let mut got = 0u64;
-        let mut held = Vec::new();
-        let mut head = Vec::new();
-        while let Some(ch) = r.chunk().await.map_err(|e| format!("net: {e}"))? {
-            got += ch.len() as u64;
-            if got > max || at + got > cap {
-                return Err("too-large".into());
-            }
-            if let Some(l) = limit {
-                l.take(ch.len() as u64).await;
-            }
-            if key.is_some() {
-                held.extend_from_slice(&ch);
-            } else {
+            let (mut got, mut head) = (0u64, Vec::new());
+            while let Some(ch) = r.chunk().await.map_err(|e| format!("net: {e}"))? {
+                got += ch.len() as u64;
+                if got > cap {
+                    return Err("too-large".into());
+                }
+                if let Some(l) = limit {
+                    l.take(ch.len() as u64).await;
+                }
                 head.extend_from_slice(&ch[..ch.len().min(gdm_core::name::WORDS - head.len())]);
-                f.write_all(&ch).await.map_err(|e| e.to_string())?;
-                progress(at + got);
+                f.write_all(&ch).await.map_err(io)?;
+                progress(got);
+            }
+            if gdm_core::name::words(&head) {
+                return Err(WORDS_NOT_VIDEO.into());
+            }
+            f.flush().await.map_err(io)?; // a write that failed late is reported here only
+            f.sync_data().await.map_err(io)?;
+            Ok(got)
+        })
+        .await?;
+        write_atomic(&dir.join(format!("{file}.at")), format!("1 {len}").as_bytes())?;
+        Ok(len)
+    }
+
+    /// segments fetched `want()` at once and written in order, those that came early waiting in memory; `<file>.at` =
+    /// "<segments> <bytes>" once they are flushed. A server that cannot take several at once gets one at a time.
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_segs(
+        net: &Net,
+        dir: &Path,
+        file: &str,
+        segs: &[Seg],
+        limit: Option<Arc<gdm_core::limiter::JobLimit>>,
+        want: &(dyn Fn() -> usize + Send + Sync),
+        live: &gdm_core::seg::Live,
+        progress: &(dyn Fn(u64) + Send + Sync),
+    ) -> Result<u64, String> {
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+        use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+        let io = |e: std::io::Error| e.to_string();
+        let (mut n, mut len, cap) = Self::resume_seq(dir, file);
+        let mut f = tokio::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join(file)).await.map_err(io)?;
+        f.set_len(len).await.map_err(io)?;
+        f.seek(std::io::SeekFrom::Start(len)).await.map_err(io)?;
+        let mut keys: std::collections::HashMap<&str, Arc<Vec<u8>>> = Default::default();
+        let mut todo: std::collections::BTreeSet<usize> = (n..segs.len()).collect();
+        let mut early = std::collections::BTreeMap::<usize, (Vec<u8>, u64)>::new();
+        let mut tasks = tokio::task::JoinSet::new();
+        // the bytes in memory, and the segment whose turn it is
+        let (held, turn) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicUsize::new(n)));
+        let mut alone = false;
+        while n < segs.len() {
+            while tasks.len() < if alone { 1 } else { want() } && (held.load(Relaxed) < AHEAD || todo.first() == Some(&n)) {
+                let Some(i) = todo.pop_first() else { break };
+                let key = match &segs[i].key {
+                    None => None,
+                    Some((k, iv)) => {
+                        if !keys.contains_key(k.as_str()) {
+                            keys.insert(k, Arc::new(Self::thrice(|| Self::fetch_key(net, k)).await?));
+                        }
+                        Some((keys[k.as_str()].clone(), *iv))
+                    }
+                };
+                let crowd = !alone && (want() > 1 || !tasks.is_empty());
+                let (net, seg, limit, held, turn) = (net.clone(), segs[i].clone(), limit.clone(), held.clone(), turn.clone());
+                tasks.spawn(async move {
+                    let r = Self::thrice(|| Self::segment(&net, &seg, key.as_ref(), limit.as_deref(), &held, || turn.load(Relaxed) == i)).await;
+                    (i, crowd, r)
+                });
+            }
+            live.conns.store(tasks.len(), Relaxed);
+            progress(len + held.load(Relaxed));
+            match tokio::time::timeout(Duration::from_millis(300), tasks.join_next()).await {
+                Err(_) | Ok(None) => {}
+                Ok(Some(Ok((i, _, Ok(b))))) => {
+                    early.insert(i, b);
+                }
+                // too many at once for this server (503, some say 403)? The others stop too (one of them could be
+                // waiting for the very segment that has no place to run), what came stays, and the rest is asked for
+                // one by one: the answer to a request that is alone counts
+                Ok(Some(Ok((_, true, Err(e))))) if e.starts_with("net:") || e.starts_with("expired") => {
+                    alone = true;
+                    tasks.shutdown().await;
+                    tokio::time::sleep(Duration::from_secs(2)).await; // until the server sees they are gone
+                    todo = (n..segs.len()).filter(|i| !early.contains_key(i)).collect();
+                    held.store(early.values().map(|(_, raw)| raw).sum(), Relaxed);
+                }
+                Ok(Some(Ok((_, _, Err(e))))) => return Err(e),
+                Ok(Some(Err(e))) => return Err(e.to_string()),
+            }
+            let from = n;
+            while let Some((b, raw)) = early.remove(&n) {
+                if len + b.len() as u64 > cap {
+                    return Err("too-large".into());
+                }
+                f.write_all(&b).await.map_err(io)?;
+                len += b.len() as u64;
+                held.fetch_sub(raw, Relaxed);
+                n += 1;
+                turn.store(n, Relaxed);
+            }
+            if n > from {
+                f.flush().await.map_err(io)?; // a write that failed late is reported here only
+                f.sync_data().await.map_err(io)?;
+                write_atomic(&dir.join(format!("{file}.at")), format!("{n} {len}").as_bytes())?;
             }
         }
-        if range.is_some_and(|(_, len)| got != len) {
-            return Err("segment-short".into()); // the connection ended before the range did
+        progress(len);
+        Ok(len)
+    }
+
+    /// one segment's bytes, decrypted when it has an AES-128 key (the key is never written or logged), and how many
+    /// it counted into `held` (a failed try takes its own back off)
+    async fn segment(
+        net: &Net,
+        seg: &Seg,
+        key: Option<&(Arc<Vec<u8>>, [u8; 16])>,
+        limit: Option<&gdm_core::limiter::JobLimit>,
+        held: &std::sync::atomic::AtomicU64,
+        my_turn: impl Fn() -> bool,
+    ) -> Result<(Vec<u8>, u64), String> {
+        use std::sync::atomic::Ordering::Relaxed;
+        // a byte-range segment (one file cut into segments): exactly its bytes, from a server that sent that range
+        let max = seg.range.map_or(MAX_SEGMENT, |(_, len)| len.min(MAX_SEGMENT));
+        let mut b = Vec::new();
+        let r = async {
+            let mut rq = net.get(&seg.url)?;
+            if let Some((o, len)) = seg.range {
+                rq = rq.header("Range", format!("bytes={o}-{}", o + len - 1)).header("Accept-Encoding", "identity");
+            }
+            let mut r = rq.send().await.map_err(|e| format!("net: {e}"))?;
+            let st = r.status();
+            if let Some(e) = status_err(st) {
+                return Err(e);
+            }
+            if !st.is_success() {
+                return Err(format!("segment http {st}"));
+            }
+            // a 200 is the whole file, a range elsewhere is other bytes: neither is this segment
+            let its_range = |o| st.as_u16() == 206 && gdm_core::http::content_range(r.headers()).map(|c| c.0) == Some(o);
+            if !seg.range.map_or(is_whole(&r), |(o, _)| its_range(o)) {
+                return Err("segment-range".into());
+            }
+            while let Some(ch) = r.chunk().await.map_err(|e| format!("net: {e}"))? {
+                if (b.len() + ch.len()) as u64 > max {
+                    return Err("too-large".into());
+                }
+                if let Some(l) = limit {
+                    l.take(ch.len() as u64).await;
+                }
+                b.extend_from_slice(&ch);
+                held.fetch_add(ch.len() as u64, Relaxed);
+                while held.load(Relaxed) > AHEAD && !my_turn() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            if seg.range.is_some_and(|(_, len)| b.len() as u64 != len) {
+                return Err("segment-short".into()); // the connection ended before the range did
+            }
+            // an error text sent as "200 OK" would be a hole in the middle of a "complete" video. Its type says
+            // nothing: some sites call their real segments text/html. (A range was checked above.)
+            if key.is_none() && seg.range.is_none() && gdm_core::name::words(&b[..b.len().min(gdm_core::name::WORDS)]) {
+                return Err(WORDS_NOT_VIDEO.into());
+            }
+            Ok(())
         }
-        // an error text sent as "200 OK" would be a hole in the middle of a "complete" video. Its type says nothing:
-        // some sites call their real segments text/html. (A range was checked above.)
-        if range.is_none() && gdm_core::name::words(&head) {
-            return Err("expired: words, not video".into());
+        .await;
+        let raw = b.len() as u64;
+        let clear = r.and_then(|()| match key {
+            Some((k, iv)) => gdm_media::decrypt_segment(k, iv, &b),
+            None => Ok(b),
+        });
+        if clear.is_err() {
+            held.fetch_sub(raw, Relaxed);
         }
-        let Some((k, iv)) = key else { return Ok(got) };
-        let clear = gdm_media::decrypt_segment(&keys[k], iv, &held)?;
-        f.write_all(&clear).await.map_err(|e| e.to_string())?;
-        progress(at + clear.len() as u64);
-        Ok(clear.len() as u64)
+        clear.map(|b| (b, raw))
     }
 
     /// the stream's size from a one-byte range; 0 = no ranges (fetched whole)
@@ -1391,7 +1501,8 @@ mod tests {
         let len = App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await.unwrap();
         assert_eq!(len, whole.len() as u64);
         assert_eq!(std::fs::read(d.join("video.ts")).unwrap(), whole);
-        let got: Vec<String> = fx.log().into_iter().map(|r| r.target).collect();
+        let mut got: Vec<String> = fx.log().into_iter().map(|r| r.target).collect();
+        got.sort();
         assert_eq!(got, ["/static/s2.ts", "/static/s3.ts"]);
         assert_eq!(gdm_media::parse_at(&std::fs::read_to_string(d.join("video.ts.at")).unwrap()), Some((4, len)));
 
@@ -1408,6 +1519,62 @@ mod tests {
         App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await.unwrap();
         assert_eq!(std::fs::read(d.join("video.ts")).unwrap(), whole);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// segments come several at once and land in order, the slowest first one included; a server that takes one
+    /// connection at a time (503 or 403 to the others) still gives the whole video
+    #[tokio::test(flavor = "multi_thread")]
+    async fn segments_come_in_parallel_and_land_in_order() {
+        let bytes = |seed: u64, n: usize| {
+            let mut b = vec![0u8; n];
+            gdm_fixture::fill(seed, 0, &mut b);
+            b
+        };
+        let whole: Vec<u8> = (0..12).flat_map(|i| bytes(i, 100_000)).collect();
+        for (route, peak) in
+            [("/file?rate=100000", 8), ("/alone?code=503", 8), ("/alone?code=403", 8), ("/once?code=403", 8), ("/file?rate=400000", 1)]
+        {
+            let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+            // the first is the slowest: every other one waits for it
+            let url = |i: u64| fx.url(&format!("{}&size=100000&seed={i}", if i == 0 { route.replace("100000", "50000") } else { route.into() }));
+            let d = tmp(&format!("par{}{peak}", route.replace(['/', '?', '='], "")));
+            let src = Src::Segs { segs: (0..12).map(|i| Seg { url: url(i), key: None, range: None }).collect() };
+            let part = Part { file: "video.ts".into(), format: "x".into(), est: None, headers: vec![], src };
+            let net = Net::new(&fx.url("/"), true).unwrap();
+            let most = std::sync::atomic::AtomicU64::new(0);
+            let at = std::time::Instant::now();
+            let seen = |n: u64| assert!(n >= most.fetch_max(n, std::sync::atomic::Ordering::Relaxed) || route.contains("code"), "progress went back");
+            let live = Default::default();
+            let run = App::fetch_part(&net, &d, &part, None, &live, peak, &seen);
+            let len = tokio::time::timeout(Duration::from_secs(60), run).await.unwrap_or_else(|_| panic!("{route}: stuck")).unwrap();
+            assert!(std::fs::read(d.join("video.ts")).unwrap() == whole, "{route}: other bytes");
+            assert_eq!((len, most.into_inner()), (1_200_000, 1_200_000), "{route}");
+            if route.contains("rate") {
+                assert_eq!(fx.peak_inflight(), peak, "{route}");
+            }
+            if route == "/file?rate=100000" {
+                assert!(at.elapsed() < Duration::from_secs(6), "one at a time takes 13 s: {:?}", at.elapsed());
+            }
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// "206" with a piece of the file, which nobody asked for, is not the segment, nor the file
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_piece_nobody_asked_for_is_refused() {
+        let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+        let url = fx.url("/unasked?size=100000&seed=1&cap=1000");
+        let net = Net::new(&fx.url("/"), true).unwrap();
+        for (tag, src) in [
+            ("seg", Src::Segs { segs: vec![Seg { url: url.clone(), key: None, range: None }] }),
+            ("whole", Src::Ranges { url: url.clone(), total: 0 }),
+        ] {
+            let d = tmp(&format!("unasked-{tag}"));
+            let part = Part { file: "video.ts".into(), format: "x".into(), est: None, headers: vec![], src };
+            let e = App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await.unwrap_err();
+            assert!(e.contains("segment-range"), "{tag}: {e}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     /// AES-128 HLS end to end: the playlist's keys (an explicit IV, then the media-sequence IV) go with their
@@ -1467,7 +1634,9 @@ mod tests {
         assert_eq!(std::fs::read(d.join("video.mp4")).unwrap(), want);
         assert_eq!(len, want.len() as u64);
         let asked: Vec<String> = fx.log().iter().filter_map(|q| q.headers.iter().find(|(k, _)| k == "range").map(|(_, v)| v.clone())).collect();
-        assert_eq!(asked, ["bytes=0-99", "bytes=100-999", "bytes=1000-1999", "bytes=4000-4006"]);
+        // asked for several at once, in any order
+        let asked: std::collections::BTreeSet<&str> = asked.iter().map(String::as_str).collect();
+        assert_eq!(asked, ["bytes=0-99", "bytes=100-999", "bytes=1000-1999", "bytes=4000-4006"].into());
         let _ = std::fs::remove_dir_all(&d);
 
         // a server without ranges (200, the whole file) is not this segment
