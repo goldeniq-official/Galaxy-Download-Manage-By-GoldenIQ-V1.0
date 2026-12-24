@@ -51,7 +51,7 @@ async fn a_logins_cookies_and_user_agent_come_out() {
     let got = tokio::task::spawn_blocking(move || {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
-            if let Some((c, ua)) = b.cookies(&start).filter(|(c, _)| c.contains("sid=abc")) {
+            if let Some((c, ua)) = b.cookies(&start).filter(|(c, _)| c.iter().any(|k| k.name == "sid" && k.value == "abc")) {
                 return Some((c, ua));
             }
             if Instant::now() > until {
@@ -63,6 +63,7 @@ async fn a_logins_cookies_and_user_agent_come_out() {
     .await
     .unwrap();
     let (cookie, ua) = got.expect("the login's cookies");
-    assert!(cookie.contains("deep=1"), "a cookie of a deeper folder goes too: {cookie}");
+    assert!(cookie.iter().any(|k| k.name == "deep" && k.path == "/members/"), "a deeper folder's cookie, with its folder: {cookie:?}");
+    assert!(cookie.iter().any(|k| k.name == "sid" && k.path == "/"), "{cookie:?}");
     assert!(ua.starts_with("Mozilla/") && ua.contains("Edg/"), "{ua}");
 }

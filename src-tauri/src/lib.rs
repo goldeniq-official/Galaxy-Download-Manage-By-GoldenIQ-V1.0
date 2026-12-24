@@ -634,17 +634,28 @@ static GRAB_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 /// the wizard's last exploration's pages (start page as typed, pages), for its offline copy at Add; a new
 /// exploration replaces them, Add takes them
 static GRAB_PAGES: Mutex<Option<(String, Vec<gdm_core::offline::Page>)>> = Mutex::new(None);
-/// the login the last exploration used (start page, headers for its whole origin): the files found with it
-/// are downloaded with it too (memory only, as for a download caught from the browser)
-static GRAB_SESSION: Mutex<Option<(String, Headers)>> = Mutex::new(None);
+/// the login the last exploration used: the files found with it are downloaded with it too (memory only, as for a
+/// download caught from the browser)
+static GRAB_SESSION: Mutex<Option<Session>> = Mutex::new(None);
 type Headers = Vec<(String, String)>;
 
-/// a file of the start page's origin, under the login's folder, gets the login; any other gets nothing (W-01)
-fn session_for(jobs: &mut [gdm_core::NewJob], start: &str, creds: &[(String, String)], path: &str) {
-    let Ok(s) = url::Url::parse(start) else { return };
+#[derive(Clone)]
+struct Session {
+    start: String,
+    /// a typed login (Authorization), a browser login's User-Agent: the start page's whole origin
+    headers: Headers,
+    /// a browser login's cookies: each file gets those of its own path
+    cookies: Vec<gdm_core::net::Cookie>,
+}
+
+/// a file of the start page's origin gets the login; any other gets nothing (W-01)
+fn session_for(jobs: &mut [gdm_core::NewJob], s: &Session) {
+    let Ok(start) = url::Url::parse(&s.start) else { return };
     for j in jobs {
-        if url::Url::parse(&j.url).is_ok_and(|u| gdm_core::net::origin(&u) == gdm_core::net::origin(&s) && u.path().starts_with(path)) {
-            j.creds = creds.to_vec();
+        let Ok(u) = url::Url::parse(&j.url) else { continue };
+        if gdm_core::net::origin(&u) == gdm_core::net::origin(&start) {
+            j.creds = s.headers.clone();
+            j.creds.extend(gdm_core::net::cookie_header(&s.cookies, u.path()).map(|h| ("Cookie".to_string(), h)));
         }
     }
 }
@@ -663,6 +674,7 @@ async fn grab_run(
     user: Option<String>,
     password: Option<String>,
     remember: Option<bool>,
+    login: Option<u64>,
 ) -> R<gdm_core::grab::Report> {
     let mut cfg = cfg;
     if cfg.start.len() > gdm_bridge::MAX_URL || [&cfg.avoid, &cfg.domains, &cfg.include, &cfg.exclude, &cfg.types].iter().any(|s| s.len() > 4096) {
@@ -676,19 +688,32 @@ async fn grab_run(
     }
     (cfg.creds, cfg.creds_path) = grab_login(&app, &cfg.start, user, password)?;
     let start = cfg.start.trim().to_string();
-    // a browser login for this start page: its cookies and User-Agent, for the whole origin (a saved login of a
-    // folder is left to the downloads, which put it on by their own folder)
-    if let Some((_, h)) = lock(&GRAB_COOKIES).clone().filter(|(s, _)| *s == start) {
+    // a browser login only when the wizard asks for it, by the token Continue gave (never by the address alone);
+    // without one, an earlier browser login is let go (council final #1)
+    let browser = match login {
+        Some(t) => Some(lock(&GRAB_COOKIES).clone().filter(|l| l.token == t && l.start == start).ok_or_else(|| "login-closed".to_string())?),
+        None => {
+            *lock(&GRAB_COOKIES) = None;
+            None
+        }
+    };
+    if let Some(l) = browser {
         if !cfg.creds_path.is_empty() {
+            // a saved login of a folder is left to the downloads, which put it on by their own folder
             cfg.creds.clear();
             cfg.creds_path.clear();
         }
-        cfg.creds.extend(h);
+        cfg.creds.push(("User-Agent".into(), l.ua));
+        cfg.cookies = l.cookies;
     }
     *lock(&GRAB_PAGES) = None;
-    // a typed login only (the whole origin): a saved one is put on each download by its own folder when it starts
-    // (council: a saved login on the job itself would follow a redirect out of its folder)
-    *lock(&GRAB_SESSION) = (!cfg.creds.is_empty() && cfg.creds_path.is_empty()).then(|| (start.clone(), cfg.creds.clone()));
+    // a typed login (the whole origin) or a browser login: a saved one is put on each download by its own folder
+    // when it starts (council: a saved login on the job itself would follow a redirect out of its folder)
+    *lock(&GRAB_SESSION) = ((!cfg.creds.is_empty() || !cfg.cookies.is_empty()) && cfg.creds_path.is_empty()).then(|| Session {
+        start: start.clone(),
+        headers: cfg.creds.clone(),
+        cookies: cfg.cookies.clone(),
+    });
     let mut rep = grab_crawl(cfg).await?;
     let pages = std::mem::take(&mut rep.saved);
     if !pages.is_empty() {
@@ -756,8 +781,19 @@ fn grab_cancel() {
 /// IDM "Enter login and password manually": GDM's own browser window, open while the user logs in
 #[cfg(windows)]
 static GRAB_BROWSER: Mutex<Option<(String, browser::Browser)>> = Mutex::new(None);
-/// the login taken from it (start page, Cookie + User-Agent): memory only, until another login or GDM closes
-static GRAB_COOKIES: Mutex<Option<(String, Headers)>> = Mutex::new(None);
+/// the login taken from it: memory only, until the wizard lets it go, another login, or GDM closes
+static GRAB_COOKIES: Mutex<Option<BrowserLogin>> = Mutex::new(None);
+/// one number per login window: a Continue still reading when its window was closed (or another opened) is dropped
+static LOGIN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Clone)]
+struct BrowserLogin {
+    /// what the wizard gives `grab_run` to use it
+    token: u64,
+    start: String,
+    cookies: Vec<gdm_core::net::Cookie>,
+    ua: String,
+}
 
 /// the login page must be the start page's own site (http/https), as typed in the wizard
 fn login_page(start: &str, page: &str) -> R<(String, url::Url)> {
@@ -775,6 +811,7 @@ fn login_page(start: &str, page: &str) -> R<(String, url::Url)> {
 #[tauri::command]
 fn grab_browser_open(start: String, page: String) -> R<()> {
     let (start, page) = login_page(&start, &page)?;
+    LOGIN_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     *lock(&GRAB_COOKIES) = None;
     #[cfg(windows)]
     {
@@ -801,12 +838,13 @@ fn grab_browser_state() -> &'static str {
     "none"
 }
 
-/// "Continue": the login's cookies are taken and the window closes; false (the window stays) when the site has
-/// set none yet
+/// "Continue": the login's cookies are taken and the window closes (the token for `grab_run`); None (the window
+/// stays) when the site has set none yet
 #[tauri::command]
-async fn grab_browser_take() -> R<bool> {
+async fn grab_browser_take() -> R<Option<u64>> {
     #[cfg(windows)]
     {
+        let gen = LOGIN_GEN.load(std::sync::atomic::Ordering::SeqCst);
         let b = lock(&GRAB_BROWSER).take().ok_or_else(|| "closed".to_string())?;
         if b.1.gone() {
             return Err("closed".into());
@@ -818,14 +856,17 @@ async fn grab_browser_take() -> R<bool> {
         })
         .await
         .map_err(|e| e.to_string())?;
+        if LOGIN_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
+            return Err("closed".into()); // cancelled meanwhile: nothing is kept, the window closes
+        }
         match got {
-            Some((cookie, ua)) if !cookie.is_empty() => {
-                *lock(&GRAB_COOKIES) = Some((b.0.clone(), vec![("Cookie".into(), cookie), ("User-Agent".into(), ua)]));
-                Ok(true) // the window closes here (dropped)
+            Some((cookies, ua)) if !cookies.is_empty() => {
+                *lock(&GRAB_COOKIES) = Some(BrowserLogin { token: gen, start: b.0.clone(), cookies, ua });
+                Ok(Some(gen)) // the window closes here (dropped)
             }
             _ => {
                 *lock(&GRAB_BROWSER) = Some(b);
-                Ok(false)
+                Ok(None)
             }
         }
     }
@@ -833,8 +874,12 @@ async fn grab_browser_take() -> R<bool> {
     Err("no-browser".into())
 }
 
+/// the wizard lets the browser login go (Cancel, unticked, closed): its window, its cookies, the files' session
 #[tauri::command]
 fn grab_browser_close() {
+    LOGIN_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    *lock(&GRAB_COOKIES) = None;
+    *lock(&GRAB_SESSION) = None;
     #[cfg(windows)]
     lock(&GRAB_BROWSER).take();
 }
@@ -879,8 +924,8 @@ fn grab_add(app: A, files: Vec<gdm_core::grab::Found>, start_url: String, keep: 
         files.retain(|f| !have.contains(f.url.as_str()));
     }
     let (mut jobs, held) = gdm_core::grab::jobs(&files, &dir, keep, host.as_deref()).map_err(|e| e.code())?;
-    if let Some((s, creds)) = lock(&GRAB_SESSION).clone().filter(|(s, _)| s == start_url.trim()) {
-        session_for(&mut jobs, &s, &creds, "");
+    if let Some(s) = lock(&GRAB_SESSION).clone().filter(|s| s.start == start_url.trim()) {
+        session_for(&mut jobs, &s);
     }
     let ids = app.engine.add_many(jobs, true).map_err(|e| e.code())?;
     drop(held);
@@ -2310,7 +2355,8 @@ mod crash_tests {
 
 #[cfg(test)]
 mod grab_session_tests {
-    /// a login typed for an exploration reaches the files it found on that origin and folder only (W-01)
+    /// an exploration's login reaches the files it found on that origin only (W-01); a browser login's cookies,
+    /// those of each file's own path
     #[test]
     fn the_explorations_login_goes_with_its_own_files_only() {
         let job = |u: &str| gdm_core::NewJob { url: u.into(), ..Default::default() };
@@ -2321,13 +2367,22 @@ mod grab_session_tests {
             job("https://cdn.e.com/members/d.zip"),
             job("https://e.com:8443/members/e.zip"),
         ];
-        let creds = vec![("Authorization".to_string(), "Basic eDp5".to_string())];
-        super::session_for(&mut jobs, "https://e.com/members/", &creds, "/members/");
-        let got: Vec<bool> = jobs.iter().map(|j| !j.creds.is_empty()).collect();
-        assert_eq!(got, [true, false, false, false, false]);
+        let ck = |n: &str, p: &str| gdm_core::net::Cookie { name: n.into(), value: "1".into(), path: p.into() };
+        let s = super::Session {
+            start: "https://e.com/members/".into(),
+            headers: vec![("User-Agent".to_string(), "Mozilla/5.0 Edg/1".to_string())],
+            cookies: vec![ck("site", "/"), ck("m", "/members/")],
+        };
+        super::session_for(&mut jobs, &s);
+        let cookie = |j: &gdm_core::NewJob| j.creds.iter().find(|(k, _)| k == "Cookie").map(|(_, v)| v.clone());
+        assert_eq!(cookie(&jobs[0]).as_deref(), Some("m=1; site=1"));
+        assert_eq!(cookie(&jobs[1]).as_deref(), Some("site=1"), "another folder: not the members' cookie");
+        assert!(jobs[1].creds.iter().any(|(k, _)| k == "User-Agent"));
+        assert!(jobs[2..].iter().all(|j| j.creds.is_empty()), "another scheme, host or port: nothing");
+        let typed = super::Session { start: "https://e.com/".into(), headers: vec![("Authorization".into(), "Basic eDp5".into())], cookies: vec![] };
         let mut all = vec![job("https://e.com/public/b.zip")];
-        super::session_for(&mut all, "https://e.com/", &creds, "");
-        assert_eq!(all[0].creds, creds, "a typed login: the whole origin");
+        super::session_for(&mut all, &typed);
+        assert_eq!(all[0].creds, typed.headers, "a typed login: the whole origin, no cookie");
     }
 
     /// the browser login's page is the start page's own site, never a login inside its address

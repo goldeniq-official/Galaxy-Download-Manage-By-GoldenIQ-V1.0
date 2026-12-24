@@ -101,7 +101,13 @@ export function GrabberDialog({ project }: { project?: string }) {
   const [browserLogin, setBrowserLogin] = useState(false);
   const [loginPage, setLoginPage] = useState("");
   const [waiting, setWaiting] = useState(false);
-  const loggedFor = useRef<string | null>(null);
+  const [taking, setTaking] = useState(false);
+  /** the browser login made (its start page, the token grab_run uses it by) */
+  const logged = useRef<{ start: string; token: number } | null>(null);
+  /** one number per wait: an answer to a wait that was cancelled is dropped */
+  const attempt = useRef(0);
+  // the dialog closes: the browser login is let go (its window, its cookies)
+  useEffect(() => () => void api.grabBrowserClose().catch(() => {}), []);
   const set = <K extends keyof GrabConfig>(k: K) => (v: GrabConfig[K]) => setC({ ...c, [k]: v });
 
   useEffect(() => {
@@ -137,18 +143,18 @@ export function GrabberDialog({ project }: { project?: string }) {
 
   // the user closes the login window: back to the wizard, nothing explored
   useEffect(() => {
-    if (!waiting) return;
+    if (!waiting || taking) return;
     const h = setInterval(
       () =>
         void api.grabBrowserState().then((s) => {
-          if (s === "open") return;
+          if (s !== "closed") return; // "none" for a moment while Continue reads the login
           setWaiting(false);
           setErr("login-closed");
         }, () => {}),
       1000,
     );
     return () => clearInterval(h);
-  }, [waiting]);
+  }, [waiting, taking]);
 
   const startOk = /^https?:\/\/[^\s/]+/i.test(c.start.trim());
   const sizeBad = c.min_size > 0 && c.max_size > 0 && c.min_size > c.max_size;
@@ -157,7 +163,8 @@ export function GrabberDialog({ project }: { project?: string }) {
     setBusy(true);
     setProg(null);
     try {
-      const r = await api.grabRun({ ...c, start: c.start.trim() }, user.trim() || null, pass || null, remember);
+      const l = browserLogin && logged.current?.start === c.start.trim() ? logged.current.token : null;
+      const r = await api.grabRun({ ...c, start: c.start.trim() }, user.trim() || null, pass || null, remember, l);
       // exploring again: what was found before and not this time stays listed; the user's unticks stay
       const urls = new Set(r.files.map((f) => f.url));
       const files = [...r.files, ...(rep?.files ?? []).filter((f) => !urls.has(f.url))];
@@ -174,7 +181,13 @@ export function GrabberDialog({ project }: { project?: string }) {
   /** Start: with a browser login not yet made for this start page, its window opens first */
   const go = async () => {
     const start = c.start.trim();
-    if (!browserLogin || loggedFor.current === start) return void run();
+    if (!browserLogin) {
+      // a browser login of an earlier exploration is not used once its box is unticked
+      logged.current = null;
+      await api.grabBrowserClose().catch(() => {});
+      return void run();
+    }
+    if (logged.current?.start === start) return void run();
     setErr("");
     try {
       await api.grabBrowserOpen(start, loginPage.trim());
@@ -184,18 +197,27 @@ export function GrabberDialog({ project }: { project?: string }) {
     }
   };
   const proceed = async () => {
+    if (taking) return;
+    const mine = attempt.current;
     setErr("");
+    setTaking(true);
     try {
-      if (!(await api.grabBrowserTake())) return setErr("no-login");
-      loggedFor.current = c.start.trim();
+      const token = await api.grabBrowserTake();
+      if (mine !== attempt.current) return; // cancelled meanwhile
+      if (token == null) return setErr("no-login");
+      logged.current = { start: c.start.trim(), token };
       setWaiting(false);
       void run();
     } catch (e) {
+      if (mine !== attempt.current) return;
       setWaiting(false);
       setErr(errText(e));
+    } finally {
+      setTaking(false);
     }
   };
   const stopWaiting = () => {
+    attempt.current++;
     void api.grabBrowserClose();
     setWaiting(false);
   };
@@ -245,7 +267,7 @@ export function GrabberDialog({ project }: { project?: string }) {
           <button type="button" className="fx btn btn-g" onClick={stopWaiting}>
             {t("info.cancel")}
           </button>
-          <button type="button" className="fx btn btn-p fx-strong" onClick={() => void proceed()}>
+          <button type="button" className="fx btn btn-p fx-strong" aria-disabled={taking} onClick={() => void proceed()}>
             {t("grab.continue")}
           </button>
         </div>

@@ -329,6 +329,26 @@ pub struct Creds {
     pub windows: Option<Arc<WinLogin>>,
 }
 
+/// a cookie of a browser login, for the start page's origin (its domain, Secure and expiry were checked when it
+/// was taken from the browser)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cookie {
+    pub name: String,
+    pub value: String,
+    pub path: String,
+}
+
+/// the Cookie header a browser sends to `path` (RFC 6265 §5.4: the cookie's path matches, longer paths first)
+pub fn cookie_header(cookies: &[Cookie], path: &str) -> Option<String> {
+    let fits = |cp: &str| {
+        let cp = if cp.is_empty() { "/" } else { cp };
+        path == cp || (path.starts_with(cp) && (cp.ends_with('/') || path[cp.len()..].starts_with('/')))
+    };
+    let mut v: Vec<&Cookie> = cookies.iter().filter(|c| fits(&c.path)).collect();
+    v.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
+    (!v.is_empty()).then(|| v.iter().map(|c| format!("{}={}", c.name, c.value)).collect::<Vec<_>>().join("; "))
+}
+
 /// the Windows login a job uses for its own origin: the logged-on user (None, the user allowed this server), or a
 /// site login's name and password (memory only, never logged)
 pub struct WinLogin {
@@ -429,4 +449,23 @@ pub fn forbidden(e: &(dyn std::error::Error + 'static)) -> Option<String> {
 /// TLS certificate errors (W-03) are reported as such, never retried into success
 pub fn tls_error(e: &(dyn std::error::Error + 'static)) -> Option<String> {
     chain(e).into_iter().find_map(|x| x.downcast_ref::<rustls::Error>().map(|r| r.to_string()))
+}
+
+#[cfg(test)]
+mod cookie_tests {
+    use super::{cookie_header, Cookie};
+
+    /// a browser login's cookies go to each request as the browser sends them (RFC 6265 §5.4)
+    #[test]
+    fn each_request_gets_the_cookies_of_its_own_path() {
+        let c = |n: &str, v: &str, p: &str| Cookie { name: n.into(), value: v.into(), path: p.into() };
+        let jar = [c("sid", "public", "/"), c("sid", "private", "/account"), c("t", "1", "/docs/")];
+        assert_eq!(cookie_header(&jar, "/account/file.zip").as_deref(), Some("sid=private; sid=public"), "longer path first");
+        assert_eq!(cookie_header(&jar, "/account").as_deref(), Some("sid=private; sid=public"));
+        assert_eq!(cookie_header(&jar, "/accounting").as_deref(), Some("sid=public"), "a path is a whole folder");
+        assert_eq!(cookie_header(&jar, "/docs/a.pdf").as_deref(), Some("t=1; sid=public"));
+        assert_eq!(cookie_header(&jar, "/docs").as_deref(), Some("sid=public"), "/docs/ does not match /docs");
+        assert_eq!(cookie_header(&[c("a", "1", "")], "/x").as_deref(), Some("a=1"), "no path: /");
+        assert_eq!(cookie_header(&[c("a", "1", "/m/")], "/x"), None);
+    }
 }

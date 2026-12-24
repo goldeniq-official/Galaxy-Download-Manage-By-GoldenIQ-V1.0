@@ -612,7 +612,8 @@ async fn g05_process_javascript_adds_the_links_scripts_build() {
             Box::pin(async move { out }) as std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>>
         })))
     };
-    let made = r#"<a href="built.zip">b</a><a href="https://other.example/leak.zip?d=secret">l</a><a href="/logout">o</a>"#;
+    // another site, the same host on another port: neither is the page's own origin
+    let made = r#"<a href="built.zip">b</a><a href="https://other.example/leak.zip?d=secret">l</a><a href="/logout">o</a><a href="http://127.0.0.1:9/static/js/port.zip?d=secret">p</a>"#;
     let mut c = cfg(f.url("/static/js/index.html"));
     c.types = "*.zip".into();
     c.render = browser(Some(made), calls.clone());
@@ -629,4 +630,28 @@ async fn g05_process_javascript_adds_the_links_scripts_build() {
     c.render = browser(None, calls.clone());
     let r = run(&c).await;
     assert_eq!(names(&r), ["plain.zip"]);
+}
+
+/// a browser login's cookies reach each page as a browser sends them: those of its own path, the start page's origin
+/// only; its User-Agent goes along (a session may be bound to it)
+#[tokio::test]
+async fn g02_a_browser_logins_cookies_go_by_path() {
+    use gdm_core::net::Cookie;
+    let f = fx().await;
+    f.add_blob("ck/index.html", br#"<a href="members/m.html">m</a> <a href="pub/p.html">p</a>"#.to_vec());
+    f.add_blob("ck/members/m.html", b"m".to_vec());
+    f.add_blob("ck/pub/p.html", b"p".to_vec());
+    let mut c = cfg(f.url("/static/ck/index.html"));
+    let ck = |n: &str, v: &str, p: &str| Cookie { name: n.into(), value: v.into(), path: p.into() };
+    c.cookies = vec![ck("sid", "site", "/"), ck("sid", "members", "/static/ck/members/")];
+    c.creds = vec![("User-Agent".into(), "Mozilla/5.0 (test) Edg/1".into())];
+    run(&c).await;
+    let sent = |p: &str| {
+        let q = f.log().into_iter().find(|q| q.target.ends_with(p)).unwrap_or_else(|| panic!("{p} not asked for"));
+        let h = |k: &str| q.headers.iter().find(|(x, _)| x.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone());
+        (h("cookie"), h("user-agent"))
+    };
+    assert_eq!(sent("members/m.html").0.as_deref(), Some("sid=members; sid=site"));
+    assert_eq!(sent("pub/p.html").0.as_deref(), Some("sid=site"), "a deeper folder's cookie stays in its folder");
+    assert_eq!(sent("pub/p.html").1.as_deref(), Some("Mozilla/5.0 (test) Edg/1"));
 }

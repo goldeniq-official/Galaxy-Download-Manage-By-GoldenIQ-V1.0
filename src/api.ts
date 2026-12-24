@@ -161,14 +161,16 @@ export const api = {
   exportPick: () => call<string | null>("export_pick"),
   batchPreview: (b: Batch) => call<BatchPreview>("batch_preview", { b }),
   batchAdd: (b: Batch, confirmed: boolean, queue: string | null) => call<number>("batch_add", { b, confirmed, queue }),
-  grabRun: (cfg: GrabConfig, user: string | null, password: string | null, remember = false) => call<GrabReport>("grab_run", { cfg, user, password, remember }),
+  /** `login`: the token of a browser login (grabBrowserTake) to use; none = no browser login (an earlier one is let go) */
+  grabRun: (cfg: GrabConfig, user: string | null, password: string | null, remember = false, login: number | null = null) =>
+    call<GrabReport>("grab_run", { cfg, user, password, remember, login }),
   grabProgress: () => call<GrabProgress | null>("grab_progress"),
   grabCancel: () => call<void>("grab_cancel"),
   /** IDM "Enter login and password manually": GDM's own browser window at the login page (the start page's site) */
   grabBrowserOpen: (start: string, page: string) => call<void>("grab_browser_open", { start, page }),
   grabBrowserState: () => call<"open" | "closed" | "none">("grab_browser_state"),
-  /** true: the login was taken and the window closed; false: no login in it yet (it stays open) */
-  grabBrowserTake: () => call<boolean>("grab_browser_take"),
+  /** a token: the login was taken and the window closed; null: no login in it yet (it stays open) */
+  grabBrowserTake: () => call<number | null>("grab_browser_take"),
   grabBrowserClose: () => call<void>("grab_browser_close"),
   grabPickDir: (pick: boolean) => call<string>("grab_pick_dir", { pick }),
   grabAdd: (files: GrabFound[], startUrl: string, keep: boolean, start: boolean, project: string | null = null) => call<number>("grab_add", { files, startUrl, keep, start, project }),

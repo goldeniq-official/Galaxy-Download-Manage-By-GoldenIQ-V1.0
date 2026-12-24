@@ -89,6 +89,9 @@ pub struct Config {
     /// goes to the folder it was saved for (not robots.txt, other folders or probes outside it)
     #[serde(skip)]
     pub creds_path: String,
+    /// a browser login's cookies, for the start page's origin: each request gets those of its own path
+    #[serde(skip)]
+    pub cookies: Vec<net::Cookie>,
     pub avoid: String,
     /// step 3: explore
     pub depth: u32,
@@ -127,6 +130,7 @@ impl Default for Config {
             typed: true,
             creds: vec![],
             creds_path: String::new(),
+            cookies: vec![],
             avoid: String::new(),
             depth: 3,
             other_depth: 0,
@@ -817,6 +821,9 @@ impl Run<'_> {
             for (k, v) in self.creds.headers_for(u) {
                 req = req.header(k, v);
             }
+            if let (Some(h), true) = (net::cookie_header(&self.c.cookies, u.path()), self.creds.origin.as_ref() == Some(&net::origin(u))) {
+                req = req.header("cookie", h);
+            }
             // the browser's User-Agent of a browser login (a session may be bound to it), to its origin only
             if let (Some(ua), true) = (&self.creds.ua, self.creds.origin.as_ref() == Some(&net::origin(u))) {
                 req = req.header("user-agent", ua.as_str());
@@ -1131,9 +1138,10 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
             match guarded(run.stop, run.deadline, tokio::time::timeout(RENDER_TIME, r(page.clone(), html.clone()))).await {
                 Ok(Ok(Some(dom))) => {
                     render_fails = 0;
-                    // only the start site: a script cannot send what the page holds to another site by a link
-                    let have: HashSet<Url> = found.iter().cloned().collect();
-                    found.extend(links(&dom, &page, false).into_iter().filter(|l| !have.contains(l) && run.scope(l) == Some(true)));
+                    // only the page's own origin (scheme, host, port): a script cannot send what the page holds
+                    // anywhere else by a link GDM then asks for (council final #3)
+                    let (have, home) = (found.iter().cloned().collect::<HashSet<Url>>(), net::origin(&page));
+                    found.extend(links(&dom, &page, false).into_iter().filter(|l| !have.contains(l) && net::origin(l) == home));
                 }
                 Err(why) => {
                     stop_why = why;

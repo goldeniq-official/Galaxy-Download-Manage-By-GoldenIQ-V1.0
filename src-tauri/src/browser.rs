@@ -39,9 +39,12 @@ pub enum Kind {
     Closed,
 }
 
+/// a browser login: its cookies for the start page's origin, each with its path, and the browser's User-Agent
+pub type Login = (Vec<gdm_core::net::Cookie>, String);
+
 enum Cmd {
     Render(url::Url, String, tokio::sync::oneshot::Sender<Option<String>>),
-    Cookies(url::Url, mpsc::Sender<Option<(String, String)>>),
+    Cookies(url::Url, mpsc::Sender<Option<Login>>),
 }
 
 /// one browser; dropping it closes its window and deletes its folder
@@ -71,7 +74,7 @@ impl Browser {
     }
 
     /// the Cookie header for `start` (its host's cookies, HttpOnly too) and the browser's User-Agent
-    pub fn cookies(&self, start: &url::Url) -> Option<(String, String)> {
+    pub fn cookies(&self, start: &url::Url) -> Option<Login> {
         let (t, r) = mpsc::channel();
         self.tx.send(Cmd::Cookies(start.clone(), t)).ok()?;
         r.recv_timeout(Duration::from_secs(20)).ok().flatten()
@@ -167,9 +170,13 @@ fn run(kind: Kind, first: Option<url::Url>, visible: bool, rx: mpsc::Receiver<Cm
                 Ok(Cmd::Render(u, html, reply)) => {
                     let out = unsafe { render(v, u, html) };
                     let broken = out.is_none();
+                    if broken {
+                        // marked before the crawler hears of it: its next page goes to a new browser, never this one
+                        gone.store(true, Ordering::SeqCst);
+                    }
                     let _ = reply.send(out);
                     if broken {
-                        break; // a page that hung or failed: a new browser for the next one
+                        break;
                     }
                 }
                 Ok(Cmd::Cookies(u, reply)) => {
@@ -410,7 +417,15 @@ unsafe fn make(kind: Kind, visible: bool, dir: &std::path::Path) -> windows::cor
                     let u = url::Url::parse(&take(p)).ok();
                     let ok = match kind {
                         Kind::Login => u.as_ref().is_some_and(|u| matches!(u.scheme(), "http" | "https") || u.as_str() == "about:blank"),
-                        Kind::Closed => u.is_some() && s2.borrow_mut().allow.take() == u,
+                        // only the address GDM sends it to, once (another navigation does not use it up)
+                        Kind::Closed => {
+                            let mut s = s2.borrow_mut();
+                            let mine = u.is_some() && s.allow == u;
+                            if mine {
+                                s.allow = None;
+                            }
+                            mine
+                        }
                     };
                     if !ok {
                         a.SetCancel(true)?;
@@ -517,7 +532,8 @@ unsafe fn make(kind: Kind, visible: bool, dir: &std::path::Path) -> windows::cor
 
 /// one page: GDM's copy is served for its own address, its scripts run for half a second after it loaded (five
 /// seconds at most), then the document they made is read
-unsafe fn render(v: &View, u: url::Url, html: String) -> Option<String> {
+unsafe fn render(v: &View, mut u: url::Url, html: String) -> Option<String> {
+    u.set_fragment(None); // a request never carries one: the page would not be found
     unsafe {
         {
             let mut s = v.st.borrow_mut();
@@ -553,7 +569,7 @@ unsafe fn render(v: &View, u: url::Url, html: String) -> Option<String> {
     }
 }
 
-unsafe fn cookies(v: &View, start: &url::Url) -> Option<(String, String)> {
+unsafe fn cookies(v: &View, start: &url::Url) -> Option<Login> {
     unsafe {
         let cm = v.core.cast::<ICoreWebView2_2>().ok()?.CookieManager().ok()?;
         let (tx, rx) = mpsc::channel();
@@ -572,32 +588,40 @@ unsafe fn cookies(v: &View, start: &url::Url) -> Option<(String, String)> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         let mut n = 0u32;
         list.Count(&mut n).ok()?;
-        let mut out: Vec<String> = vec![];
+        let mut out: Vec<gdm_core::net::Cookie> = vec![];
         for i in 0..n {
             let Ok(c) = list.GetValueAtIndex(i) else { continue };
-            let (mut name, mut value, mut domain) = (PWSTR::null(), PWSTR::null(), PWSTR::null());
-            let (mut secure, mut expires) = (windows::core::BOOL(0), 0f64);
-            if c.Name(&mut name).is_err() || c.Value(&mut value).is_err() || c.Domain(&mut domain).is_err() {
+            let s = |f: &dyn Fn(*mut PWSTR) -> windows::core::Result<()>| {
+                let mut p = PWSTR::null();
+                f(&mut p).ok().map(|_| take(p))
+            };
+            let (name, value, domain, path) = (s(&|p| c.Name(p)), s(&|p| c.Value(p)), s(&|p| c.Domain(p)), s(&|p| c.Path(p)));
+            let (mut secure, mut session, mut expires) = (windows::core::BOOL(0), windows::core::BOOL(0), 0f64);
+            // what decides where a cookie goes must be read, or the cookie is left out (never sent by mistake)
+            let (Some(name), Some(value), Some(domain), Some(path), true, true, true) =
+                (name, value, domain, path, c.IsSecure(&mut secure).is_ok(), c.IsSession(&mut session).is_ok(), c.Expires(&mut expires).is_ok())
+            else {
                 continue;
-            }
-            let _ = c.IsSecure(&mut secure);
-            let _ = c.Expires(&mut expires);
-            let (name, value, domain) = (take(name), take(value), take(domain));
-            let mut session = windows::core::BOOL(0);
-            let _ = c.IsSession(&mut session);
+            };
             let expires = if session.as_bool() { -1.0 } else { expires };
-            if cookie_ok(host, https, &domain, secure.as_bool(), expires, now) && !name.contains(['=', ';']) && !value.contains(';') {
-                out.push(format!("{name}={value}"));
+            // a header value is visible ASCII: anything else would make the whole request (or Add) fail
+            let plain = |t: &str, extra: &[char]| t.bytes().all(|b| (0x20..0x7f).contains(&b)) && !t.contains(extra);
+            if cookie_ok(host, https, &domain, secure.as_bool(), expires, now)
+                && !name.is_empty()
+                && plain(&name, &['=', ';', ' '])
+                && plain(&value, &[';'])
+                && plain(&path, &[';'])
+            {
+                out.push(gdm_core::net::Cookie { name, value, path });
             }
         }
-        let header = out.join("; ");
-        if header.chars().any(char::is_control) || header.len() > 32 * 1024 {
+        if out.iter().map(|c| c.name.len() + c.value.len() + 2).sum::<usize>() > 32 * 1024 {
             return None;
         }
         let s2: ICoreWebView2Settings2 = v.core.Settings().ok()?.cast().ok()?;
         let mut ua = PWSTR::null();
         s2.UserAgent(&mut ua).ok()?;
-        Some((header, take(ua)))
+        Some((out, take(ua)))
     }
 }
 

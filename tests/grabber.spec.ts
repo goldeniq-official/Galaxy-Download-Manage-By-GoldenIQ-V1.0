@@ -233,8 +233,9 @@ test("g9 grabber browser login (IDM parity): its window opens after step 4, Cont
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.locator(".modal .err-line")).toContainText("No login was found");
   expect(await calls(page, "grab_run")).toHaveLength(0);
+  const closes = (await calls(page, "grab_browser_close")).length;
   await page.getByRole("button", { name: "Cancel" }).click();
-  await expect.poll(async () => (await calls(page, "grab_browser_close")).length).toBe(1);
+  await expect.poll(async () => (await calls(page, "grab_browser_close")).length).toBe(closes + 1);
   await expect(page.locator(".modal .mfoot .btn-p")).toContainText("Start"); // back on step 4, as it was
   // the user closes the window: back to the wizard, nothing explored
   for (let i = 0; i < 3; i++) await page.locator(".modal .mfoot .btn-g").click();
@@ -250,12 +251,24 @@ test("g9 grabber browser login (IDM parity): its window opens after step 4, Cont
   await page.waitForSelector(".modal .grab-list .check", { timeout: 5000 });
   const opens = await calls(page, "grab_browser_open");
   expect(opens.at(-1)).toEqual({ start: "https://example.com/gallery/", page: "" });
+  const token = (await calls(page, "grab_run")).at(-1)?.login;
+  expect(typeof token).toBe("number"); // the login goes to the crawl by the token Continue gave, never by the address
   expect(await calls(page, "grab_run")).toHaveLength(1);
   await page.getByRole("button", { name: "Back" }).click();
   await next(page);
   await page.waitForSelector(".modal .grab-list .check", { timeout: 5000 });
   expect(await calls(page, "grab_browser_open")).toHaveLength(opens.length);
   expect(await calls(page, "grab_run")).toHaveLength(2);
+  expect((await calls(page, "grab_run")).at(-1)?.login).toBe(token);
+  // unticked: the login is let go, and the next exploration has none
+  await page.getByRole("button", { name: "Back" }).click();
+  for (let i = 0; i < 3; i++) await page.locator(".modal .mfoot .btn-g").click();
+  await page.getByRole("checkbox", { name: /Log in on the site/ }).click();
+  const before = (await calls(page, "grab_browser_close")).length;
+  for (let i = 0; i < 4; i++) await next(page);
+  await page.waitForSelector(".modal .grab-list .check", { timeout: 5000 });
+  expect((await calls(page, "grab_run")).at(-1)?.login).toBeNull();
+  expect((await calls(page, "grab_browser_close")).length).toBe(before + 1);
 });
 
 test("g9 grabber Process JavaScript (IDM parity): off by default, apart from reading scripts, and goes to the crawl", async ({ page }) => {

@@ -250,6 +250,7 @@ const pending: string[] = POP.startsWith("a") ? [jobs[0].id] : P.get("scene") ==
 let rev = 1;
 /** saved grabber projects (empty at start: the scenes and their screenshots stay as they are) */
 let grabBrowser: { page: string; opened: number } | null = null;
+let grabLogin = 0;
 let grabProjects: { id: string; name: string; cfg: Record<string, unknown>; keep: boolean; hide_dup: boolean; start_now: boolean; files: { url: string; on: boolean }[]; queue: string | null; round: string }[] = [];
 const calls: [string, unknown][] = [];
 
@@ -494,9 +495,9 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return !grabBrowser ? "none" : grabBrowser.page.includes("closes") && Date.now() - grabBrowser.opened > 800 ? "closed" : "open";
     case "grab_browser_take":
       if (!grabBrowser) return fail("closed");
-      if (grabBrowser.page.includes("nologin")) return false;
+      if (grabBrowser.page.includes("nologin")) return null;
       grabBrowser = null;
-      return true;
+      return ++grabLogin;
     case "grab_browser_close":
       grabBrowser = null;
       return null;
