@@ -132,8 +132,12 @@ async fn dial(
     };
     policy.check(bare, &addrs).map_err(|e| format!("Forbidden: {e:?}"))?;
     let mut last = "net: no address".to_string();
-    for a in addrs.into_iter().take(8) {
-        match connect(via, a, timeout).await {
+    // the time is shared by the addresses (as reqwest's HTTP connector does): a host whose 4 addresses do not
+    // answer fails in `timeout`, not in 4 times it; each still gets at least 3 s
+    let addrs: Vec<SocketAddr> = addrs.into_iter().take(8).collect();
+    let each = (timeout / addrs.len().max(1) as u32).max(Duration::from_secs(3)).min(timeout);
+    for a in addrs {
+        match connect(via, a, each).await {
             Ok(s) => return Ok((s, a.ip())),
             Err(e) if e.starts_with("Proxy:") => return Err(e), // the proxy itself failed: no other address helps
             Err(e) => last = e,
