@@ -151,10 +151,12 @@ fn reserved(s: &str) -> bool {
     (p == "COM" || p == "LPT") && d.len() == 1 && (d[0].is_ascii_digit() || "¹²³".contains(d[0]))
 }
 
-/// <= 200 UTF-16 units, extension kept, cut on a char boundary.
-// ponytail: char boundary, not grapheme (N-06 medium wants grapheme for Khmer clusters); add
-// unicode-segmentation when N-06 is built.
+/// <= 200 UTF-16 units, extension kept, cut between whole letters as the reader sees them (N-06): an extended
+/// grapheme cluster (a Khmer consonant with its vowel signs, an emoji with its modifiers), and a Khmer subscript
+/// with the letter before it: UAX #29 puts COENG (U+17D2) in the first cluster and the subscript consonant in the
+/// next, so a cut between them would leave a lone ្ at the end.
 fn truncate(s: String) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
     if s.encode_utf16().count() <= MAX_UTF16 && s.len() <= MAX_BYTES {
         return s;
     }
@@ -166,12 +168,21 @@ fn truncate(s: String) -> String {
     let room_bytes = MAX_BYTES.saturating_sub(ext.len());
     let mut out = String::new();
     let mut n = 0;
-    for c in s[..s.len() - ext.len()].chars() {
-        if n + c.len_utf16() > room || out.len() + c.len_utf8() > room_bytes {
+    let mut letters = s[..s.len() - ext.len()].graphemes(true);
+    while let Some(g) = letters.next() {
+        let mut l = g.to_string();
+        while l.ends_with('\u{17D2}') {
+            match letters.next() {
+                Some(g) => l.push_str(g),
+                None => break,
+            }
+        }
+        let w = l.encode_utf16().count();
+        if n + w > room || out.len() + l.len() > room_bytes {
             break;
         }
-        n += c.len_utf16();
-        out.push(c);
+        n += w;
+        out.push_str(&l);
     }
     let out = out.trim_end_matches(['.', ' ']).to_string();
     format!("{}{ext}", if out.is_empty() { "download" } else { &out })
