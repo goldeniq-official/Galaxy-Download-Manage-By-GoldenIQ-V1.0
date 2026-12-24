@@ -278,6 +278,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
         String::from_utf8_lossy(&o.stdout).to_string()
     };
     let subbed = |vcodec: &str, audio: bool, subs: &str| {
+        let ext = if audio { "mp4" } else { "mkv" };
         let a = if audio {
             format!(
                 r#",{{"format_id":"a1","ext":"m4a","url":"{}","protocol":"https","vcodec":"none","acodec":"mp4a.40.2","tbr":128}}"#,
@@ -287,7 +288,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
             String::new()
         };
         let json = format!(
-            r#"{{"title":"Sub test","formats":[{{"format_id":"v1","ext":"mp4","url":"{}","protocol":"https","vcodec":"{vcodec}","acodec":"none","height":240,"tbr":300}}{a}],"subtitles":{subs}}}"#,
+            r#"{{"title":"Sub test","formats":[{{"format_id":"v1","ext":"{ext}","url":"{}","protocol":"https","vcodec":"{vcodec}","acodec":"none","height":240,"tbr":300}}{a}],"subtitles":{subs}}}"#,
             fx.url("/static/video.mp4")
         );
         let info = gdm_media::parse_info(&json).unwrap();
@@ -302,7 +303,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let name = a.media_job(&p, &c, Some(0)).await.unwrap();
     let s = ffprobe(&dir.join(&name));
     assert!(name.ends_with(".mp4") && s.contains("video") && s.contains("audio") && s.contains("mov_text,subtitle,khm"), "{name}: {s}");
-    // mkv + English SRT, and a single part without sound (the optional audio map)
+    // a page that calls its file mkv + English SRT, and a single part without sound (the optional audio map)
     let (p, c) = subbed("mp4v.20.9", false, &format!(r#"{{"en":[{{"ext":"srt","url":"{}","name":"English"}}]}}"#, fx.url("/static/e.srt")));
     let name = a.media_job(&p, &c, Some(0)).await.unwrap();
     let s = ffprobe(&dir.join(&name));
