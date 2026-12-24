@@ -1359,6 +1359,51 @@ const dl = (o) => ({
     `GDM has the form's file, the browser can neither drop nor go on with its own: GDM's stays (${w.log.join(" ")})`,
   );
 
+  w = world({ answer: taken, local: { formSites: ["h.test"] } });
+  w.chrome.downloads.cancel = (id) => (
+    w.log.push(`cancel:${id}`),
+    (w.chrome.downloads.search = async () => []),
+    Promise.reject(new Error("no such download"))
+  );
+  w.form(U, { formData: fd }, urlenc);
+  await w.create(postDl({}));
+  check(
+    w.log.includes("handoffpost") && !w.log.includes("dup"),
+    `the browser's copy was removed from its list meanwhile: GDM's stays (${w.log.join(" ")})`,
+  );
+
+  // links to the form's address before the form, and how many of them a page has answered
+  for (const [links, pages] of [
+    [1, 0],
+    [2, 1],
+    [1, 1],
+  ]) {
+    w = world({ answer: taken, local: { formSites: ["h.test"] } });
+    const get = { tabId: 1, method: "GET", url: U, type: "main_frame" };
+    for (let i = 0; i < links; i++)
+      w.chrome.webRequest.onBeforeRequest.fns[0]({ ...get, requestId: `g${i}` });
+    for (let i = 0; i < pages; i++)
+      for (const f of w.chrome.webRequest.onHeadersReceived.fns)
+        f({
+          ...get,
+          requestId: `g${i}`,
+          statusCode: 200,
+          responseHeaders: [{ name: "Content-Type", value: "text/html" }],
+        });
+    await tick(2);
+    w.form(U, { formData: fd }, urlenc);
+    await w.create(postDl({ id: 1 }));
+    w.net(U, "GET");
+    const all = links === pages;
+    check(
+      w.log.includes("handoffpost") === all &&
+        ((await w.ctx.decide(postDl({ id: 2 }))) === "post") !== all,
+      all
+        ? "a form on its own page (the page came first): its file goes to GDM and the form is over"
+        : `${links} links, ${pages} answered with a page, then a form to the same address: the first file may be a link's, the form still waits for its own`,
+    );
+  }
+
   w = world({ answer: taken });
   w.form(U, { formData: fd }, urlenc);
   await tick(2);

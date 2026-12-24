@@ -119,7 +119,7 @@ type Ev = {
   click?: boolean;
   key?: string | null;
   at: number;
-  get?: number;
+  gets?: Set<string>;
 };
 const seen = new Map<string, Ev>();
 function note(url: string, v: Omit<Ev, "at">) {
@@ -166,15 +166,18 @@ function rememberPost(rid: string, url?: string) {
     })
     .catch(() => {});
 }
-// the last GET for an address: a GET after a form to the same address does not make the form's download look like a
-// link (fail closed: which request the file answers is then unknown)
+// `gets`: the GETs for an address that no page has answered yet (their ids): with a form to the same address, which of
+// them the file answers is then unknown (fail closed: the browser keeps it)
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
     if (d.tabId >= 0)
       note(
         d.url,
         d.method === "GET"
-          ? { method: d.method, get: Date.now() }
+          ? {
+              method: d.method,
+              gets: new Set(seen.get(d.url)?.gets).add(d.requestId),
+            }
           : { method: d.method },
       );
     if (d.tabId >= 0 && d.method !== "GET") rememberPost(d.requestId, d.url);
@@ -288,7 +291,7 @@ async function formFor(
   const ev = seen.get(item.url);
   if (
     l.length !== 1 ||
-    (ev?.get && ev.get >= l[0].at) ||
+    ev?.gets?.size ||
     !l[0].body ||
     !formType(l[0].ctype)
   )
@@ -663,11 +666,10 @@ async function caught(created: chrome.downloads.DownloadItem) {
   const form = first === "post" ? await formFor(created) : null;
   if (["post", "paused", "site", "bypass"].includes(first)) {
     // this is that form's file: the next form or link to the address is a new one (several forms open, or a GET
-    // since: unknown which one it answers)
+    // too: unknown which one it answers)
     const url = created.finalUrl || created.url;
     const open = await openFor(url);
-    if (open.length === 1 && (seen.get(url)?.get ?? 0) < open[0].at)
-      answered(open[0].rid);
+    if (open.length === 1 && !seen.get(url)?.gets?.size) answered(open[0].rid);
   }
   const pre =
     (form ? "" : first) ||
@@ -769,13 +771,14 @@ async function handOver(item: chrome.downloads.DownloadItem, hid: string) {
   const [now] = await chrome.downloads
     .search({ id: item.id })
     .catch(() => [] as chrome.downloads.DownloadItem[]);
-  // GDM keeps the job unless the browser really finished (or still runs) its own copy: never lose both
+  // GDM keeps the job unless the browser really finished (or still runs) its own copy: never lose both. A download
+  // the browser no longer knows (removed from its list) proves no copy
   if (
     now?.state === "complete" ||
-    (!cancelled && now?.state !== "interrupted")
+    (!cancelled && now && now.state !== "interrupted")
   ) {
     // the browser cannot go on with its copy either: then GDM keeps the one it has
-    if ((await leave(item, "", now?.state !== "complete")) !== "lost-resume")
+    if ((await leave(item, "", now.state !== "complete")) !== "lost-resume")
       await send({ t: "dup", hid });
     return;
   }
@@ -1242,7 +1245,7 @@ chrome.webRequest.onErrorOccurred.addListener(
 );
 chrome.webRequest.onHeadersReceived.addListener(
   (d) => {
-    if (d.tabId < 0 || d.method === "GET") return undefined;
+    if (d.tabId < 0) return undefined;
     const h = (n: string) =>
       d.responseHeaders?.find((x) => x.name.toLowerCase() === n)?.value ?? "";
     const sentOn = d.statusCode >= 300 && d.statusCode < 400; // 307 and 308 send the form again: not done
@@ -1250,6 +1253,10 @@ chrome.webRequest.onHeadersReceived.addListener(
       !sentOn &&
       /^(text\/html|application\/xhtml\+xml)\b/i.test(h("content-type")) &&
       !/attachment/i.test(h("content-disposition"));
+    if (d.method === "GET") {
+      if (page || sentOn) seen.get(d.url)?.gets?.delete(d.requestId);
+      return undefined;
+    }
     if (!page && ![301, 302, 303].includes(d.statusCode)) return undefined;
     answered(d.requestId);
     return undefined;
