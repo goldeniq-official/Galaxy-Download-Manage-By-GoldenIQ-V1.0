@@ -4,6 +4,7 @@
 //! `Engine::open` -> `Engine::add` (reserves a unique name, N-04) -> `Engine::run` (download, checkpoint,
 //! finalise). Every byte offset that reaches SQLite or the sidecar was flushed first (E-04).
 pub use reqwest;
+pub mod charset;
 pub mod failpoint;
 pub mod filetypes;
 pub mod finalize;

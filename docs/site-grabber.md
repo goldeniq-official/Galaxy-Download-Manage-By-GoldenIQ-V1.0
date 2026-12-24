@@ -50,10 +50,11 @@
 - Link ទៅគេហទំព័រផ្សេង នៅតែជាអាសយដ្ឋានលើអ៊ីនធឺណិត។ Stylesheet ដែលបានទាញយក ត្រូវដាក់ចូលក្នុងទំព័រ។
 - **សុវត្ថិភាព:** script, iframe, plugin, កម្មវិធីព្រឹត្តិការណ៍ (`on...`) និងអ្វីទាំងអស់ដែលនឹងផ្ទុកពីអ៊ីនធឺណិត ឬពីកុំព្យូទ័រផ្សេង (`file://`, `\\server`) ត្រូវដកចេញ; ទំព័រមាន CSP និង Mark of the Web។
 - ឯកសារដែលមានស្រាប់ក្នុងថតនោះ ហើយមិនមែនជាទំព័រដែល GDM បានរក្សាទុក មិនត្រូវសរសេរជាន់ទេ (ទំព័រទទួលឈ្មោះ `name_2.html`)។
+- **ទំព័រមិនមែន UTF-8** (Shift_JIS, GBK, Big5, EUC-KR, windows-1251, ISO-8859-…) អានតាម charset ដែល server ឬ `<meta>` បានប្រាប់ ដូច browser; ច្បាប់ចម្លងត្រូវរក្សាទុកជា UTF-8។
 
 ## អ្វីដែលមិនទាន់មាន (កំណែនេះ)
 
-ការ render JavaScript, login តាម browser (cookie)/Digest, ទំព័រដែលមិនមែន UTF-8 (អក្សរអាចខូច)។ (កត់ក្នុង `docs/decisions.md`)
+ការ render JavaScript, login តាម browser (cookie)/Digest។ (កត់ក្នុង `docs/decisions.md`)
 
 ---
 
@@ -108,7 +109,8 @@ Step 2: **Save the pages too, with links made local (offline browsing)** (needs 
 - Links to other sites stay web addresses. A stylesheet that was downloaded is put into the page.
 - **Safety:** scripts, frames, plugins, event handlers (`on...`) and anything that would load from the Internet or from another computer (`file://`, `\\server`) are left out; pages carry a CSP and the Mark of the Web.
 - A file already in that folder that is not a page GDM saved is never overwritten (the page is saved as `name_2.html`).
+- **Pages not in UTF-8** (Shift_JIS, GBK, Big5, EUC-KR, windows-1251, ISO-8859-…) are read in the charset the server or a `<meta>` names, as a browser reads them; the copy is saved in UTF-8.
 
 ## Not in this version
 
-Rendering JavaScript, browser (cookie) or Digest logins, pages not in UTF-8 (their text may break). (Recorded in `docs/decisions.md`.)
+Rendering JavaScript, browser (cookie) or Digest logins. (Recorded in `docs/decisions.md`.)

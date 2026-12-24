@@ -805,7 +805,7 @@ impl Run<'_> {
     /// body up to `cap`; the flag is false when the body broke off (error, timeout, byte budget) before its
     /// end or the cap. ponytail: one network chunk is counted whole, so the byte budget can be passed by at
     /// most one chunk before the crawl stops.
-    async fn body(&mut self, mut resp: reqwest::Response, cap: u64) -> Result<(String, bool), &'static str> {
+    async fn body(&mut self, mut resp: reqwest::Response, cap: u64) -> Result<(Vec<u8>, bool), &'static str> {
         let mut v: Vec<u8> = vec![];
         let whole = loop {
             let chunk = guarded(self.stop, self.deadline, tokio::time::timeout(Duration::from_secs(30), resp.chunk())).await?;
@@ -823,7 +823,7 @@ impl Run<'_> {
                 break false;
             }
         };
-        Ok((String::from_utf8_lossy(&v).into_owned(), whole))
+        Ok((v, whole))
     }
 
     async fn robots_for(&mut self, u: &Url) -> Result<(), &'static str> {
@@ -859,7 +859,7 @@ impl Run<'_> {
             break match st {
                 // a robots.txt that broke off is not a permission (council G9 final #2)
                 200..=299 => match self.body(resp, 512 << 10).await? {
-                    (text, true) => Robots::parse(&text),
+                    (text, true) => Robots::parse(&String::from_utf8_lossy(&text)),
                     (_, false) => Robots::unreachable(),
                 },
                 429 => Robots::unreachable(),
@@ -951,7 +951,7 @@ impl Run<'_> {
             }
             if html {
                 let (body, _) = self.body(resp, self.c.limits.page_bytes).await?; // a cut page still has links
-                return Ok(Fetched::Html(u, body));
+                return Ok(Fetched::Html(u, crate::charset::decode(&body, &ct)));
             }
             // not a page: list it, do not read it
             let cd = crate::http::hv(resp.headers(), "content-disposition");

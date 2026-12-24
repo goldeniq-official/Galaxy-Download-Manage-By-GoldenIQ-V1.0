@@ -49,6 +49,7 @@ features = [
   "Win32_System_WindowsProgramming",
   "Win32_Networking_WinHttp",
   "Win32_System_Memory",
+  "Win32_Globalization",
 ]
 
 [dev-dependencies]

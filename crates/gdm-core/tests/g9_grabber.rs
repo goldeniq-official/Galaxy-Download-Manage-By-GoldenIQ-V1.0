@@ -574,3 +574,20 @@ async fn g06_files_from_this_site_only() {
     assert_eq!(names(&r), ["here.zip"]);
     assert!(r.skipped.iter().any(|s| s.url.ends_with("there.zip") && s.reason == "other-site-file"));
 }
+
+/// a page in an older charset is read in it: its offline copy and the names of its links are the words it holds
+#[cfg(windows)]
+#[tokio::test]
+async fn g07_pages_in_other_charsets_are_read_in_them() {
+    let f = fx().await;
+    let mut sjis = b"<html><head><meta charset=Shift_JIS><title>".to_vec();
+    sjis.extend_from_slice(b"\x93\xfa\x96\x7b</title></head><body><a href=\"page2.html\">x</a></body></html>");
+    f.add_blob("cs/index.html", sjis);
+    f.add_blob("cs/page2.html", b"<meta http-equiv=content-type content='text/html; charset=windows-1251'><p>\xcf\xf0\xe8".to_vec());
+    let mut c = cfg(f.url("/static/cs/index.html"));
+    c.offline = true;
+    let r = run(&c).await;
+    let html: Vec<&str> = r.saved.iter().map(|p| p.html.as_str()).collect();
+    assert!(html.iter().any(|h| h.contains("<title>日本</title>")), "{html:?}");
+    assert!(html.iter().any(|h| h.contains("При")), "{html:?}");
+}
