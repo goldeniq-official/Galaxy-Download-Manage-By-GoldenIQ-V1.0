@@ -72,7 +72,10 @@ async fn saved_pages_link_to_downloads_once_they_are_on_disk() {
     assert!(read(&site.join("p2.html")).contains(r#"href="index.html""#));
     assert!(site.join("a.zip").exists());
     #[cfg(windows)]
-    assert!(read(&site.join("index.html:Zone.Identifier")).contains("ZoneId=3"), "Mark of the Web");
+    {
+        let z = read(&site.join("index.html:Zone.Identifier"));
+        assert!(z.contains("ZoneId=3") && z.contains("HostUrl=http") && !z.contains('?'), "Mark of the Web: {z}");
+    }
 
     // a page the user edited is not written over (its size and time are not GDM's any more)
     std::fs::write(site.join("p2.html"), b"my notes").unwrap();

@@ -65,8 +65,18 @@ pub fn hold() -> Busy {
 }
 
 /// taken when an exploration's pages are handed over (before any thread is started): the order of explorations
+/// (always larger than the last one in this run; from the clock, so also larger than an earlier run's)
 pub fn ticket() -> u64 {
-    chrono::Utc::now().timestamp_micros().max(0) as u64 * 1000 + TICKET.fetch_add(1, std::sync::atomic::Ordering::SeqCst) % 1000
+    use std::sync::atomic::Ordering::SeqCst;
+    let now = chrono::Utc::now().timestamp_micros().max(0) as u64 * 1000;
+    let mut last = TICKET.load(SeqCst);
+    loop {
+        let next = now.max(last + 1);
+        match TICKET.compare_exchange(last, next, SeqCst, SeqCst) {
+            Ok(_) => return next,
+            Err(l) => last = l,
+        }
+    }
 }
 
 /// "g-<n>" (a project) or "w-<n>" (a wizard Add): the id names a folder, so nothing else may reach it
@@ -135,7 +145,9 @@ fn publish(d: &gdm_core::fsx::Dir, leaf: &str, bytes: &[u8], from: &str, mine: O
     #[cfg(windows)]
     if let Ok(z) = d.create_new(&format!("{leaf}:Zone.Identifier")) {
         use std::io::Write;
-        let _ = (&z).write_all(format!("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={from}\r\n").as_bytes());
+        // the address without its query or login (a token in it stays off the disk), as for downloads
+        let host = gdm_core::finalize::clean_url(from);
+        let _ = (&z).write_all(format!("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={host}\r\n").as_bytes());
     }
     #[cfg(not(windows))]
     let _ = from;
@@ -203,8 +215,20 @@ pub fn keep(app: &App, set: &str, gen: u64, top: &Path, pages: Vec<Page>, files:
             let _ = std::fs::remove_dir_all(&new);
             return Err(e);
         }
-        let _ = std::fs::remove_dir_all(&f);
-        std::fs::rename(&new, &f).map_err(|e| e.to_string())?;
+        // the old set steps aside, the new one takes its place, then the old one goes (put back if that fails)
+        let old_dir = f.with_extension("old");
+        let _ = std::fs::remove_dir_all(&old_dir);
+        let had = f.exists();
+        if had {
+            std::fs::rename(&f, &old_dir).map_err(|e| e.to_string())?;
+        }
+        if let Err(e) = std::fs::rename(&new, &f) {
+            if had {
+                let _ = std::fs::rename(&old_dir, &f);
+            }
+            return Err(e.to_string());
+        }
+        let _ = std::fs::remove_dir_all(&old_dir);
         own(set, &s.files);
     }
     write(app, set)
@@ -265,14 +289,26 @@ pub fn write(app: &App, set: &str) -> Result<usize, String> {
             Err(_) => {}
         }
     }
+    // a page whose name holds someone else's file now is not linked to (nor written, below)
     for p in &s.pages {
+        let path = p.dir.join(&p.leaf);
+        let ours = !path.exists() || std::fs::File::open(&path).ok().and_then(|f| fid_of(&f)).is_some_and(|id| Some(id) == p.fid);
+        if !ours {
+            continue;
+        }
         for u in [&p.url, &p.asked] {
             if let Ok(k) = key(u) {
-                at.insert(k, p.dir.join(&p.leaf));
+                at.insert(k, path.clone());
             }
         }
     }
-    let top = gdm_core::fsx::Dir::open(&s.top).map_err(|e| e.to_string())?;
+    let top = match gdm_core::fsx::Dir::open(&s.top) {
+        Ok(t) => t,
+        Err(e) => {
+            lock(&DIRTY).get_or_insert_with(HashSet::new).insert(set.to_string()); // tried again later
+            return Err(e.to_string());
+        }
+    };
     let (mut n, mut failed) = (0, 0);
     let mut fids = vec![None; s.pages.len()];
     for (i, p) in s.pages.iter().enumerate() {
@@ -298,7 +334,12 @@ pub fn write(app: &App, set: &str) -> Result<usize, String> {
             let b = (std::fs::metadata(t).ok()?.len() <= 1 << 20).then(|| std::fs::read(t).ok()).flatten()?;
             (!b.contains(&0)).then(|| (String::from_utf8_lossy(&b).into_owned(), from.clone()))
         };
-        let out = offline::render(&String::from_utf8_lossy(&html), &u, &local, &sheet);
+        // one page that trips the converter never stops the others
+        let Ok(out) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| offline::render(&String::from_utf8_lossy(&html), &u, &local, &sheet)))
+        else {
+            failed += 1;
+            continue;
+        };
         match publish(d, &p.leaf, out.as_bytes(), &p.url, p.fid.as_deref()) {
             Ok(id) => {
                 n += 1;
@@ -313,7 +354,9 @@ pub fn write(app: &App, set: &str) -> Result<usize, String> {
             p.fid = id;
         }
     }
-    let _ = store(app, set, &s);
+    if store(app, set, &s).is_err() {
+        failed += 1; // the new file ids are not kept: written again (and kept) next time
+    }
     if failed > 0 {
         lock(&DIRTY).get_or_insert_with(HashSet::new).insert(set.to_string()); // tried again later
     } else if set.starts_with("w-") && open == 0 {
@@ -370,6 +413,11 @@ pub fn pending() -> bool {
 /// every set with a download that ended is written now, after any write already going (before a queue's action
 /// when done)
 pub fn flush(app: &App) {
+    // every write handed over first (a thread that has not taken the lock yet included), two minutes at most
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while BUSY.load(std::sync::atomic::Ordering::SeqCst) > 0 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     drop(lock(&LOCK));
     let sets: Vec<String> = lock(&DIRTY).as_ref().map(|d| d.iter().cloned().collect()).unwrap_or_default();
     for s in sets {

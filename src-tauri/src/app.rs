@@ -1056,6 +1056,11 @@ impl App {
                 None if post => me.post_run(&id2, Some(limit), l2).await,
                 None => me.engine.run_live(&id2, decision, Some(limit), Some(l2)).await,
             };
+            if r.is_ok() {
+                // a grabber's saved pages wait for it from now on, before the job stops counting as running (the
+                // queue's action when done flushes them first)
+                crate::offline::job_done(&me, &id2);
+            }
             lock(&me.runs).remove(&id2);
             if post && crate::post::refused(&id2) {
                 // the browser kept the form's file: GDM never had it, so the row goes without a word
@@ -1115,9 +1120,6 @@ impl App {
                     }
                 }
             });
-        }
-        if r.is_ok() {
-            crate::offline::job_done(self, id); // a grabber's saved pages link to it now
         }
         let queue = lock(&self.engine.store).queue_of(id);
         if let Some(q) = queue {

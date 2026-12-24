@@ -20,11 +20,28 @@ pub struct Page {
 
 pub const CSP: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'none'; connect-src 'none'; \
 object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; img-src file: data:; \
-style-src file: 'unsafe-inline'; font-src file: data:; media-src file:";
+style-src 'unsafe-inline'; font-src file: data:; media-src file:";
 
 /// removed with their content: nothing in them is shown offline, or they would load or run something
 const DROP: &str = "script, noscript, template, object, embed, applet, iframe, frame, portal, base, meta[http-equiv], \
-meta[charset], meta[name=referrer], set, animate, animateMotion, animateTransform, animatemotion, animatetransform, discard";
+meta[charset], meta[name=referrer], set, animate, animateMotion, animateTransform, animatemotion, animatetransform, discard, \
+xmp, noembed, noframes, plaintext, math, svg style, svg script";
+
+/// removed again in every pass after the first (GDM's own metas stay)
+const DROP_AGAIN: &str = "script, noscript, template, object, embed, applet, iframe, frame, portal, base, set, animate, animateMotion, \
+animateTransform, animatemotion, animatetransform, discard, xmp, noembed, noframes, plaintext, math, svg style, svg script";
+
+/// attributes that hold one URL
+const URL_ATTRS: [&str; 10] = ["href", "src", "poster", "background", "lowsrc", "dynsrc", "longdesc", "cite", "data", "icon"];
+
+/// first in every saved page's <head>
+fn meta() -> String {
+    format!("<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\"><meta name=\"referrer\" content=\"no-referrer\">")
+}
+
+fn attr_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+}
 
 /// the file name of a saved page: its last path segment, `index.html` for a folder, always ending in .html/.htm
 pub fn page_leaf(u: &Url) -> String {
@@ -87,9 +104,20 @@ pub fn css(text: &str, base: &Url, local: &dyn Fn(&Url) -> Option<String>) -> St
     let mut p = cssparser::Parser::new(text);
     let mut out = String::with_capacity(text.len());
     walk(&mut p, base, local, &mut out);
-    let out = out.replace("</", "<\\/"); // never ends the <style> it is put in
-                                         // read once more as the browser will: anything still pointing away (a token the tokenizer reads otherwise
-                                         // than it was written) and the whole CSS goes
+    // a `<` that could open markup is written as a CSS escape: the text never ends the <style> it is put in,
+    // nor becomes an element when the page is read again (in SVG or MathML, <style> holds markup)
+    let mut esc = String::with_capacity(out.len());
+    let mut it = out.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '<' && it.peek().is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?')) {
+            esc.push_str("\\3c ");
+        } else {
+            esc.push(c);
+        }
+    }
+    let out = esc;
+    // read once more as the browser will: anything still pointing away (a token the tokenizer reads otherwise
+    // than it was written) and the whole CSS goes
     if safe(&mut cssparser::Parser::new(&out)) {
         out
     } else {
@@ -167,8 +195,7 @@ fn walk(p: &mut cssparser::Parser, base: &Url, local: &dyn Fn(&Url) -> Option<St
         let t = t.clone();
         if skip_to_semicolon {
             skip_to_semicolon = !matches!(t, Token::Semicolon);
-            if t.is_parse_error() || matches!(t, Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock)
-            {
+            if matches!(t, Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock) {
                 let _ = p.parse_nested_block(|_| Ok::<_, cssparser::ParseError<()>>(()));
             }
             continue;
@@ -332,26 +359,101 @@ pub fn render(html: &str, page: &Url, local: &dyn Fn(&Url) -> Option<String>, sh
             u.set_fragment(None);
         }
         match u {
-            Some(u) if is("stylesheet") && !is("alternate") => match sheet(&u).filter(|(t, _)| t.len() <= budget && put.insert(u.to_string())) {
-                Some((text, from)) => {
-                    budget -= text.len();
-                    l.replace_with_html(format!("<style>{}</style>", css(&text, &from, local)));
+            // each sheet once, read only while the budget lasts
+            Some(u) if is("stylesheet") && !is("alternate") => {
+                match (budget > 0 && put.insert(u.to_string())).then(|| sheet(&u)).flatten().filter(|(t, _)| t.len() <= budget) {
+                    Some((text, from)) => {
+                        budget -= text.len();
+                        l.replace_with_html(format!("<style>{}</style>", css(&text, &from, local)));
+                    }
+                    None => l.remove(),
                 }
-                None => l.remove(),
-            },
+            }
+            // an icon on disk stays, made again from nothing but its address
             Some(_) if is("icon") => match href.as_deref().and_then(|h| fix(h, false)) {
-                Some(n) => {
-                    l.remove_attrs(&["href", "imagesrcset", "imagesizes"]);
-                    l.set_attr("href", &n);
-                }
+                Some(n) => l.replace_with_html(format!("<link rel=\"icon\" href=\"{}\">", attr_escape(&n))),
                 None => l.remove(),
             },
             _ => l.remove(),
         }
     }
-    doc.select("head").first().prepend_html(format!(
-        "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\"><meta name=\"referrer\" content=\"no-referrer\">"
-    ));
+    doc.select("head").first().prepend_html(meta());
+    // what the browser reads from this file may differ from what was written (SVG and MathML read markup in
+    // places HTML reads text): read it again and clean it until nothing changes, else the page is left empty
+    let mut out = doc.html().to_string();
+    for _ in 0..4 {
+        let next = clean(&out);
+        if next == out {
+            return out;
+        }
+        out = next;
+    }
+    format!("<!DOCTYPE html><html><head>{}</head><body></body></html>", meta())
+}
+
+/// a URL that is allowed to stay as written: relative (inside the folder), a fragment, data: for what is loaded,
+/// http(s)/mailto/tel only for what the user clicks
+fn ok_url(v: &str, nav: bool) -> bool {
+    let t: String = v.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let t = t.trim_matches(|c: char| c <= ' ');
+    if far(t) {
+        return false;
+    }
+    let head = t.split(['/', '?', '#']).next().unwrap_or("");
+    match head.split_once(':') {
+        None => true,
+        Some((s, _)) => {
+            let s = s.to_ascii_lowercase();
+            if nav {
+                matches!(s.as_str(), "http" | "https" | "mailto" | "tel")
+            } else {
+                s == "data"
+            }
+        }
+    }
+}
+
+/// one cleaning pass over a page already written by `render` (nothing rewritten, only taken out)
+fn clean(html: &str) -> String {
+    let doc = Document::from(html);
+    doc.select(DROP_AGAIN).remove();
+    for m in doc.select("meta[http-equiv]").iter() {
+        if !m.attr("http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("content-security-policy")) {
+            m.remove();
+        }
+    }
+    let css_ok = |v: &str| safe(&mut cssparser::Parser::new(v));
+    let all = doc.select("*");
+    for el in all.nodes() {
+        let tag = el.node_name().map(|n| n.to_ascii_lowercase()).unwrap_or_default();
+        if tag == "link" {
+            let icon = el.attr("rel").is_some_and(|r| r.trim().eq_ignore_ascii_case("icon"));
+            if !icon || el.attrs().len() != 2 || !el.attr("href").is_some_and(|h| ok_url(&h, false)) {
+                el.remove_from_parent();
+            }
+            continue;
+        }
+        let mut drop: Vec<String> = vec![];
+        for a in el.attrs() {
+            let name = a.name.local.to_string().to_ascii_lowercase();
+            let v: &str = &a.value;
+            let nav = name == "href" && matches!(tag.as_str(), "a" | "area") || name == "cite" || name == "longdesc";
+            let bad = name.starts_with("on")
+                || matches!(name.as_str(), "ping" | "action" | "formaction" | "srcdoc" | "manifest" | "integrity")
+                || (URL_ATTRS.contains(&name.as_str()) && !ok_url(v, nav))
+                || (matches!(name.as_str(), "srcset" | "imagesrcset") && candidates(v).iter().any(|(u, _)| !ok_url(u, false)))
+                || ((AS_CSS.contains(&name.as_str()) || v.to_ascii_lowercase().contains("url(")) && !css_ok(v));
+            if bad {
+                drop.push(a.name.local.to_string());
+            }
+        }
+        if !drop.is_empty() {
+            el.remove_attrs(&drop.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        if tag == "style" && !css_ok(&el.text()) {
+            el.set_text("");
+        }
+    }
     doc.html().to_string()
 }
 
@@ -485,6 +587,48 @@ mod tests {
         }
         assert!(!safe(&mut cssparser::Parser::new("a{b:url(//evil/x)}")) && !safe(&mut cssparser::Parser::new("@import 'a.css';")));
         assert!(safe(&mut cssparser::Parser::new(r#"a{b:url("img/a%20b.png") url(#g) url(data:,x)}"#)));
+    }
+
+    /// markup that reads differently the second time (SVG/MathML <style>, nested forms) never ends with a link
+    /// to another computer (security review 2026-12-24: mutation XSS)
+    #[test]
+    fn what_the_browser_reads_again_is_still_clean() {
+        let payloads = [
+            "<svg><style>&lt;img src=//evil/a&gt;</style></svg>",
+            "<math><mtext><table><mglyph><style><img src=//evil/b></style></mglyph></table></mtext></math>",
+            "<form><math><mtext></form><form><mglyph><style></math><img src=//evil/c>",
+            "<svg><p><style><img src=//evil/d></style></svg>",
+            "<style>a{b:'&lt;/style&gt;&lt;img src=//evil/e&gt;'}</style>",
+            "<link rel=icon href=fav.png onload=x() style='background:url(//evil/f)'>",
+            "<noembed>&lt;img src=//evil/g&gt;</noembed><xmp><img src=//evil/h></xmp>",
+        ];
+        for p in payloads {
+            let o = out(&format!("<html><head></head><body>{p}</body></html>"));
+            let mut cur = o.clone();
+            for _ in 0..3 {
+                let d = Document::from(cur.as_str());
+                for el in d.select("*").nodes() {
+                    for a in el.attrs() {
+                        assert!(!far(&a.value) && !a.value.contains("evil"), "{p} -> {o}");
+                        assert!(!a.name.local.to_ascii_lowercase().starts_with("on"), "{p} -> {o}");
+                    }
+                }
+                cur = d.html().to_string();
+            }
+        }
+        assert!(out("<link rel=icon href=fav.png onload=x()>").contains(r#"<link rel="icon" href="fav.png">"#));
+        // a page that is clean reads the same again
+        let o = out("<html><head><title>x</title></head><body><a href=a.zip>a</a><svg><rect fill=red/></svg></body></html>");
+        assert_eq!(clean(&o), o);
+    }
+
+    /// CSS a page may hold never makes the converter stop (security review: parse_nested_block on a non-block)
+    #[test]
+    fn broken_css_never_panics() {
+        let base = Url::parse("https://e.com/docs/").unwrap();
+        for s in ["@import );", "@import ) url(x);", "@import 'x", "@import url(", "a{b:url(", "@import ]}) ;b{}", "\\", "a{}}}}}"] {
+            let _ = css(s, &base, &|_| None);
+        }
     }
 
     /// a <base> is followed as the browser would, then removed (the page's links are already resolved)
