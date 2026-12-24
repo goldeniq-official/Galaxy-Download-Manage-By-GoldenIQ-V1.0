@@ -290,15 +290,21 @@ fn format(v: &Value) -> Option<Format> {
             .collect()
     });
     let size = |k: &str| v.get(k).and_then(Value::as_f64).filter(|n| *n >= 0.0).map(|n| n as u64);
+    // 0 is "not known" (archive.org says 0x0 for sound)
+    let side = |k: &str| v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
+    let ext = s(v, "ext").unwrap_or_default().to_ascii_lowercase();
+    let height = side("height");
+    // a sound file whose page names no video codec has no picture
+    let sound = height.is_none() && AUDIO_EXTS.contains(&ext.as_str());
     Some(Format {
         id: s(v, "format_id").unwrap_or_default(),
-        ext: s(v, "ext").unwrap_or_default(),
+        ext,
         protocol: s(v, "protocol").unwrap_or_else(|| url.split(':').next().unwrap_or_default().to_string()),
         url,
-        vcodec: s(v, "vcodec"),
+        vcodec: s(v, "vcodec").or_else(|| sound.then(|| "none".into())),
         acodec: s(v, "acodec"),
-        height: v.get("height").and_then(Value::as_u64).and_then(|h| u32::try_from(h).ok()),
-        width: v.get("width").and_then(Value::as_u64).and_then(|w| u32::try_from(w).ok()),
+        height,
+        width: side("width"),
         tbr: v.get("tbr").and_then(Value::as_f64),
         lang: v.get("language_preference").and_then(Value::as_f64).unwrap_or(-1.0),
         filesize: size("filesize").or_else(|| size("filesize_approx")),
@@ -380,6 +386,13 @@ fn family(f: &Format) -> u8 {
 }
 const AAC: &[&str] = &["mp4a", "aac"];
 const OPUS: &[&str] = &["opus", "vorbis"];
+const AUDIO_EXTS: &[&str] = &["m4a", "mp3", "opus", "aac", "ogg", "flac", "wav"];
+const VIDEO_EXTS: &[&str] = &["mp4", "mkv", "webm", "mov", "m4v", "3gp", "avi", "flv", "ogv"];
+
+/// one whole file, which GDM keeps as the site has it
+fn whole(f: &Format) -> bool {
+    matches!(f.protocol.as_str(), "http" | "https")
+}
 
 /// the original language first (a dubbed track may have the higher bitrate), then `key`, then the bitrate
 fn best<'a>(it: impl Iterator<Item = &'a Format>, key: impl Fn(&Format) -> u8) -> Option<&'a Format> {
@@ -408,12 +421,14 @@ pub fn choices(info: &Info) -> Vec<Choice> {
     let mut heights: Vec<u32> = video.iter().filter_map(|f| f.height).collect();
     heights.sort_unstable_by(|a, b| b.cmp(a));
     heights.dedup();
-    let mut out = Vec::new();
-    for h in heights.into_iter().take(MAX_CHOICES) {
-        let Some(v) = best(video.iter().copied().filter(|f| f.height == Some(h)), family) else { continue };
-        let (a, container) = if !is_none(&v.acodec) {
-            // muxed: keep its own container when it is one we write, else mkv
-            (None, if ["mp4", "webm", "mkv"].contains(&v.ext.as_str()) { v.ext.clone() } else { "mkv".into() })
+    // the sound that goes with a picture, and the type of the file the two make
+    let pair = |v: &Format| -> (Option<&Format>, String) {
+        if !is_none(&v.acodec) {
+            // its own sound: a whole file keeps its type; HLS / DASH is written as one of the three, and as mkv
+            // (it takes any codec) when the page says nothing about it
+            let own = if whole(v) { VIDEO_EXTS } else { &["mp4", "webm", "mkv"] };
+            let known = whole(v) || v.height.is_some();
+            (None, if known && own.contains(&v.ext.as_str()) { v.ext.clone() } else { "mkv".into() })
         } else if family(v) == 2 {
             match best_audio(AAC) {
                 Some(a) => (Some(a), "mp4".into()),
@@ -421,36 +436,47 @@ pub fn choices(info: &Info) -> Vec<Choice> {
             }
         } else {
             (best_audio(OPUS).or_else(|| best_audio(AAC)).or_else(any_audio), "mkv".into())
-        };
-        let est_size = match a {
-            Some(a) => v.filesize.zip(a.filesize).map(|(x, y)| x + y),
-            None => v.filesize,
-        };
+        }
+    };
+    let est = |v: &Format, a: Option<&Format>| match a {
+        Some(a) => v.filesize.zip(a.filesize).map(|(x, y)| x + y),
+        None => v.filesize,
+    };
+    let mut out = Vec::new();
+    for h in heights.into_iter().take(MAX_CHOICES) {
+        let Some(v) = best(video.iter().copied().filter(|f| f.height == Some(h)), family) else { continue };
+        let (a, container) = pair(v);
         out.push(Choice {
             // the short side, as people name a quality: a portrait 720x1280 video (TikTok, Shorts) is "720p"
-            label: format!("{}p", v.width.filter(|w| *w > 0).map_or(h, |w| w.min(h))),
+            label: format!("{}p", v.width.map_or(h, |w| w.min(h))),
             height: Some(h),
             video_id: Some(v.id.clone()),
             audio_id: a.map(|a| a.id.clone()),
             container,
-            est_size,
+            est_size: est(v, a),
         });
     }
     // a page whose formats say nothing about their height (generic HLS without RESOLUTION): one "best" entry
     if out.is_empty() {
         let unknown = ok.iter().copied().filter(|f| !is_none(&f.vcodec) && f.height.is_none());
         if let Some(v) = best(unknown, |_| 0) {
+            let (a, container) = pair(v);
             out.push(Choice {
                 label: "best".into(),
                 height: None,
                 video_id: Some(v.id.clone()),
-                audio_id: None,
-                container: "mkv".into(),
-                est_size: v.filesize,
+                audio_id: a.map(|a| a.id.clone()),
+                container,
+                est_size: est(v, a),
             });
         }
     }
-    if let Some((a, c)) = best_audio(AAC).map(|a| (a, "m4a")).or_else(|| best_audio(&["opus"]).map(|a| (a, "opus"))) {
+    // m4a, opus, mp3, else a whole sound file of any other codec in its own type
+    let sound = [(AAC, "m4a"), (&["opus"][..], "opus"), (&["mp3"][..], "mp3")]
+        .into_iter()
+        .find_map(|(codec, c)| best_audio(codec).map(|a| (a, c)))
+        .or_else(|| best(audio.iter().copied().filter(|f| whole(f) && AUDIO_EXTS.contains(&f.ext.as_str())), |_| 0).map(|a| (a, a.ext.as_str())));
+    if let Some((a, c)) = sound {
         out.push(Choice {
             label: "audio".into(),
             height: None,
@@ -545,6 +571,51 @@ mod tests {
         let i = parse_info(r#"{"title":"t","formats":[{"format_id":"a","ext":"mp4","url":"https://h/a","protocol":"https","vcodec":"h264","acodec":"aac","width":720,"height":1280},{"format_id":"b","ext":"mp4","url":"https://h/b","protocol":"https","vcodec":"h264","acodec":"aac","width":1920,"height":1080}]}"#).unwrap();
         let labels: Vec<String> = choices(&i).into_iter().map(|c| c.label).collect();
         assert_eq!(labels, ["720p", "1080p"]);
+    }
+
+    /// (label, container, video id, audio id) of every choice for these formats, as real sites describe them
+    fn offered(formats: &str) -> Vec<(String, String, Option<String>, Option<String>)> {
+        let i = parse_info(&format!(r#"{{"title":"t","formats":[{formats}]}}"#)).unwrap();
+        choices(&i).into_iter().map(|c| (c.label, c.container, c.video_id, c.audio_id)).collect()
+    }
+    fn row(label: &str, container: &str, v: Option<&str>, a: Option<&str>) -> (String, String, Option<String>, Option<String>) {
+        (label.into(), container.into(), v.map(Into::into), a.map(Into::into))
+    }
+
+    /// sound that is not AAC or Opus is offered too, in its own type; a zero height is no height ("0p" once)
+    #[test]
+    fn audio_only_pages_are_offered_in_their_own_type() {
+        // archive.org: no vcodec at all, height 0
+        let archive = r#"{"format_id":"0","ext":"ogg","url":"https://h/a.ogg","protocol":"https","width":0,"height":0},
+            {"format_id":"1","ext":"mp3","url":"https://h/a.mp3","protocol":"https","acodec":"mp3","width":0,"height":0}"#;
+        assert_eq!(offered(archive), [row("audio", "mp3", None, Some("1"))]);
+        // a podcast: MP3 and nothing else
+        let mp3 = r#"{"format_id":"m","ext":"mp3","url":"https://h/a","protocol":"https","vcodec":"none","acodec":"mp3"}"#;
+        assert_eq!(offered(mp3), [row("audio", "mp3", None, Some("m"))]);
+        for ext in ["ogg", "flac", "wav"] {
+            let f = format!(r#"{{"format_id":"x","ext":"{ext}","url":"https://h/a","protocol":"https","vcodec":"none","acodec":"{ext}"}}"#);
+            assert_eq!(offered(&f), [row("audio", ext, None, Some("x"))]);
+        }
+        // a type GDM does not write is not offered
+        assert!(offered(r#"{"format_id":"x","ext":"exe","url":"https://h/a","protocol":"https","vcodec":"none","acodec":"x"}"#).is_empty());
+        // TikTok: the sound beside the video
+        let tiktok = r#"{"format_id":"audio","ext":"mp3","url":"https://h/a","protocol":"https","vcodec":"none","acodec":"mp3"},
+            {"format_id":"v","ext":"mp4","url":"https://h/v","protocol":"https","vcodec":"h264","acodec":"aac","width":576,"height":1024}"#;
+        assert_eq!(offered(tiktok), [row("576p", "mp4", Some("v"), None), row("audio", "mp3", None, Some("audio"))]);
+    }
+
+    /// a file that is taken as the site has it keeps its own type (Facebook's MP4 was saved as .mkv)
+    #[test]
+    fn a_whole_file_keeps_its_own_type() {
+        let facebook = r#"{"format_id":"sd","ext":"mp4","url":"https://h/s","protocol":"https"},{"format_id":"hd","ext":"mp4","url":"https://h/h","protocol":"https"}"#;
+        assert_eq!(offered(facebook), [row("best", "mp4", Some("hd"), None)]);
+        let archive = r#"{"format_id":"0","ext":"ogv","url":"https://h/0","protocol":"https","width":533,"height":300},
+            {"format_id":"2","ext":"avi","url":"https://h/2","protocol":"https","width":1280,"height":720}"#;
+        assert_eq!(offered(archive), [row("720p", "avi", Some("2"), None), row("300p", "ogv", Some("0"), None)]);
+        // no height and no sound of its own: the page's sound goes with it, never a silent video
+        let silent = r#"{"format_id":"v","ext":"mp4","url":"https://h/v","protocol":"https","vcodec":"avc1","acodec":"none"},
+            {"format_id":"a","ext":"m4a","url":"https://h/a","protocol":"https","vcodec":"none","acodec":"mp4a.40.2"}"#;
+        assert_eq!(offered(silent)[0], row("best", "mp4", Some("v"), Some("a")));
     }
 
     #[test]

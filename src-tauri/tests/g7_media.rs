@@ -160,6 +160,19 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     ffmpeg(&b, &gen, &fmp4.split_whitespace().collect::<Vec<_>>());
     let aac = "-f lavfi -i sine=d=3 -c:a aac -f segment -segment_time 1 -segment_format adts -segment_list a.m3u8 aseg%d.aac";
     ffmpeg(&b, &gen, &aac.split_whitespace().collect::<Vec<_>>());
+    // whole files, one of each type a page may offer
+    for args in [
+        "-f lavfi -i testsrc=d=1:s=320x240:r=25 -f lavfi -i sine=d=1 -c:v mpeg4 -c:a aac t.mp4",
+        "-f lavfi -i testsrc=d=1:s=320x240:r=25 -f lavfi -i sine=d=1 -c:v mpeg4 -c:a mp2 t.avi",
+        "-f lavfi -i sine=d=1 -c:a vorbis -strict -2 -ac 2 t.ogg",
+        "-f lavfi -i sine=d=1 -c:a libmp3lame t.mp3",
+        "-f lavfi -i sine=d=1 t.flac",
+        "-f lavfi -i sine=d=1 t.wav",
+        "-f lavfi -i sine=d=1 -c:a libopus t.webm",
+        "-f lavfi -i sine=d=1 -c:a aac -f adts t.aac",
+    ] {
+        ffmpeg(&b, &gen, &args.split_whitespace().collect::<Vec<_>>());
+    }
     let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
     for e in std::fs::read_dir(&gen).unwrap().flatten() {
         fx.add_blob(&e.file_name().to_string_lossy(), std::fs::read(e.path()).unwrap());
@@ -359,6 +372,53 @@ async fn f07_real_components_hls_page_and_dash_pair() {
         let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info: info.clone(), choices: choices.clone(), lan_ok: true };
         let name = a.media_job(&p, &c, None).await.unwrap_or_else(|e| panic!("{}: {e}", c.label));
         eprintln!("HLS fMP4 / AAC result: {name}"); // media_job checked the streams with ffprobe (M-06)
+    }
+
+    // 5. whole files of other types: each result is really what its name says (an MP4 was saved as .mkv, WebM
+    //    sound as .opus, and an AVI failed after it was all downloaded)
+    //    the last two: the page calls an MP4 something else, and names a type GDM does not know
+    fx.add_blob("t.mkv", std::fs::read(gen.join("t.mp4")).unwrap());
+    fx.add_blob("t.unknown", std::fs::read(gen.join("t.mp4")).unwrap());
+    let one = |ext: &str, proto: &str, v: &str, au: &str, size: &str| {
+        let url = fx.url(&format!("/static/t.{ext}"));
+        format!(
+            r#"{{"title":"Type {ext}","formats":[{{"format_id":"x","ext":"{ext}","url":"{url}","protocol":"{proto}","vcodec":{v},"acodec":{au}{size}}}]}}"#
+        )
+    };
+    for (json, ext, demux) in [
+        (one("mp4", "https", "null", "null", ""), "mp4", "mov"),
+        (one("avi", "https", "null", "null", r#","width":320,"height":240"#), "avi", "avi"),
+        (one("ogg", "https", "\"none\"", "\"vorbis\"", ""), "ogg", "ogg"),
+        (one("mp3", "https", "\"none\"", "\"mp3\"", ""), "mp3", "mp3"),
+        (one("flac", "https", "\"none\"", "\"flac\"", ""), "flac", "flac"),
+        (one("wav", "https", "\"none\"", "\"pcm_s16le\"", ""), "wav", "wav"),
+        (one("webm", "https", "\"none\"", "\"opus\"", ""), "opus", "ogg"),
+        (one("aac", "https", "\"none\"", "\"aac\"", ""), "m4a", "mov"),
+        (one("mkv", "https", "null", "null", ""), "mkv", "matroska"),
+        (one("unknown", "https", "null", "null", ""), "mkv", "matroska"),
+    ] {
+        let info = gdm_media::parse_info(&json).unwrap();
+        let choices = gdm_media::choices(&info);
+        assert_eq!(choices.len(), 1, "{json}");
+        let c = choices[0].clone();
+        let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices, lan_ok: true };
+        let id = a.media_add(&p, &c, None).unwrap();
+        let parts = gdm_app::media::parts_of(&a.engine, &id).unwrap();
+        a.start(&id, gdm_core::Unverified::Ask);
+        let t = std::time::Instant::now();
+        while a.is_running(&id) {
+            assert!(t.elapsed() < std::time::Duration::from_secs(60), "{ext}: did not finish");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let j = a.engine.job(&id).unwrap();
+        assert!(!parts.exists() && j.name.ends_with(&format!(".{ext}")), "{ext}: {j:?}");
+        let out = std::process::Command::new(b.join("ffprobe.exe"))
+            .args(["-v", "error", "-show_entries", "format=format_name", "-of", "csv=p=0"])
+            .arg(std::path::Path::new(&j.dir).join(&j.name))
+            .output()
+            .unwrap();
+        let is = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(is.contains(demux), "{} is really {is}", j.name);
     }
     drop(a);
     let _ = std::fs::remove_dir_all(&d);

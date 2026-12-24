@@ -24,26 +24,22 @@ pub fn mpd_has_drm(text: &str) -> bool {
 }
 
 /// Extensions GDM may write for media (M-02, CVE-2024-38519: yt-dlp once let a site pick `.dll`, `.conf`...).
-pub const MEDIA_EXTS: &[&str] = &["mp4", "mkv", "webm", "m4a", "mp3", "opus", "srt", "vtt"];
+pub const MEDIA_EXTS: &[&str] = &[
+    "mp4", "mkv", "webm", "mov", "m4v", "3gp", "avi", "flv", "ogv", // video
+    "m4a", "mp3", "opus", "aac", "ogg", "flac", "wav", // sound
+    "srt", "vtt",
+];
 
-const MAX_TITLE: usize = 150;
-
-/// `"<title>.<ext>"` with an allow-listed ext. Title: at most 150 chars; control chars, `\ / : * ? " < > |`
-/// and leading/trailing dots and spaces become `_`; Windows device names get a `_` prefix.
-/// The app runs its own sanitizer on top.
+/// `"<title>.<ext>"` with an allow-listed ext. Title: control chars and `\ / : * ? " < > |` become `_`, dots and
+/// spaces at both ends go ("Look at this..." is what a site makes of a long title); Windows device names get a `_`
+/// prefix. The app runs its own sanitizer on top, which also cuts a long name (between whole letters).
 pub fn media_name(title: &str, ext: &str) -> Result<String, String> {
     let ext = ext.to_ascii_lowercase();
     if !MEDIA_EXTS.contains(&ext.as_str()) {
         return Err("bad-ext".into());
     }
-    let mut t: Vec<char> = title.chars().take(MAX_TITLE).map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
-    for i in (0..t.len()).take_while(|&i| matches!(t[i], '.' | ' ')).collect::<Vec<_>>() {
-        t[i] = '_';
-    }
-    for i in (0..t.len()).rev().take_while(|&i| matches!(t[i], '.' | ' ')).collect::<Vec<_>>() {
-        t[i] = '_';
-    }
-    let mut t: String = t.into_iter().collect();
+    let t: String = title.chars().map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let mut t = t.trim_matches(['.', ' ']).to_string();
     if t.is_empty() {
         t = "media".into();
     }
@@ -147,14 +143,15 @@ mod tests {
             assert_eq!(media_name("x", e), Err("bad-ext".into()), "{e}");
         }
         assert_eq!(media_name("My: clip?", "MP4").unwrap(), "My_ clip_.mp4");
-        assert_eq!(media_name(" ..a/b\\c.. ", "mkv").unwrap(), "___a_b_c___.mkv");
+        assert_eq!(media_name(" ..a/b\\c.. ", "mkv").unwrap(), "a_b_c.mkv");
+        assert_eq!(media_name("Look at this...", "mp4").unwrap(), "Look at this.mp4");
+        assert_eq!(media_name("...", "mp4").unwrap(), "media.mp4");
+        assert_eq!(media_name(" ..con", "mp4").unwrap(), "_con.mp4", "a device name behind dots");
         assert_eq!(media_name("a\r\nb\t", "srt").unwrap(), "a__b_.srt");
         assert_eq!(media_name("", "m4a").unwrap(), "media.m4a");
         assert_eq!(media_name("con", "mp4").unwrap(), "_con.mp4");
         assert_eq!(media_name("COM1", "mp4").unwrap(), "_COM1.mp4");
         assert_eq!(media_name("Console", "mp4").unwrap(), "Console.mp4");
-        let long = media_name(&"é".repeat(400), "webm").unwrap();
-        assert_eq!(long.chars().count(), 150 + 5);
     }
 
     /// 20k mutated inputs each: the parsers return Ok or Err, never panic.

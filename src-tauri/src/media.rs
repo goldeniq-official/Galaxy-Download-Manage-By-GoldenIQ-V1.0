@@ -228,8 +228,17 @@ fn mux_args(inputs: &[(String, &str)], sub: Option<(&str, &SubPart)>, container:
     let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-loglevel", "error"].map(String::from).to_vec();
     let open = |a: &mut Vec<String>, demux: &str, path: &str| {
         a.extend(
-            ["-protocol_whitelist", "file,pipe", "-format_whitelist", "mpegts,mov,mp4,m4a,matroska,webm,aac,mp3,srt,webvtt", "-f", demux, "-i", path]
-                .map(String::from),
+            [
+                "-protocol_whitelist",
+                "file,pipe",
+                "-format_whitelist",
+                "mpegts,mov,mp4,m4a,matroska,webm,aac,mp3,ogg,flac,wav,avi,flv,srt,webvtt",
+                "-f",
+                demux,
+                "-i",
+                path,
+            ]
+            .map(String::from),
         );
     };
     for (path, demux) in inputs {
@@ -397,9 +406,10 @@ fn reset_part(dir: &Path, file: &str) {
     }
 }
 
-/// what an HLS part is made of, as one of the demuxers `mux` allows: MPEG-TS, fragmented MP4 (CMAF) or bare
-/// AAC / MP3 sound, each possibly behind ID3 tags (RFC 8216 3.2-3.4)
-fn hls_demuxer(p: &Path) -> std::io::Result<&'static str> {
+/// what a part is by its own bytes (the page's word for it may be wrong), as one of the demuxers `mux` allows; None:
+/// not known. HLS: MPEG-TS, fragmented MP4 (CMAF) or bare AAC / MP3 sound, each possibly behind ID3 tags
+/// (RFC 8216 3.2-3.4)
+fn demuxer(p: &Path) -> std::io::Result<Option<&'static str>> {
     use std::io::Read;
     let mut b = Vec::new();
     std::fs::File::open(p)?.take(1 << 20).read_to_end(&mut b)?;
@@ -408,12 +418,30 @@ fn hls_demuxer(p: &Path) -> std::io::Result<&'static str> {
         at += 10 + h[6..10].iter().fold(0, |n, x| n << 7 | usize::from(x & 0x7f));
     }
     let b = b.get(at..).unwrap_or(&[]);
-    Ok(match b {
-        [_, _, _, _, t @ ..] if [&b"ftyp"[..], b"styp", b"moov", b"moof", b"sidx"].iter().any(|k| t.starts_with(k)) => "mov",
+    const MOV: [&[u8]; 9] = [b"ftyp", b"styp", b"moov", b"moof", b"sidx", b"free", b"skip", b"wide", b"mdat"];
+    Ok(Some(match b {
+        [_, _, _, _, t @ ..] if MOV.iter().any(|k| t.starts_with(k)) => "mov",
+        [0x1a, 0x45, 0xdf, 0xa3, ..] => "matroska",
+        [b'O', b'g', b'g', b'S', ..] => "ogg",
+        [b'f', b'L', b'a', b'C', ..] => "flac",
+        [b'F', b'L', b'V', ..] => "flv",
+        [b'R', b'I', b'F', b'F', _, _, _, _, t @ ..] if t.starts_with(b"AVI ") => "avi",
+        [b'R', b'I', b'F', b'F', _, _, _, _, t @ ..] if t.starts_with(b"WAVE") => "wav",
         [0xff, x, ..] if x & 0xf6 == 0xf0 => "aac",
         [0xff, x, ..] if x & 0xe0 == 0xe0 => "mp3",
-        _ => "mpegts",
-    })
+        [0x47, ..] => "mpegts",
+        _ => return Ok(None),
+    }))
+}
+
+/// the demuxer that reads a file of this type
+fn type_demuxer(ext: &str) -> &str {
+    match ext {
+        "mp4" | "m4a" | "mov" | "m4v" | "3gp" => "mov",
+        "mkv" | "webm" => "matroska",
+        "ogg" | "ogv" | "opus" => "ogg",
+        e => e,
+    }
 }
 
 /// Windows: a helper process and all it starts (yt-dlp's unpacked Python) are in a Job Object of their own, which
@@ -616,7 +644,7 @@ impl App {
         let mut parts = vec![];
         for (tag, f) in [("video", fmt(&c.video_id)), ("audio", fmt(&c.audio_id))] {
             let Some(f) = f else { continue };
-            // HLS segments joined, whatever yt-dlp calls the format: always remuxed by ffmpeg (`hls_demuxer`)
+            // HLS segments joined, whatever yt-dlp calls the format: always remuxed by ffmpeg
             let ext = if f.protocol.starts_with("m3u8") {
                 "ts"
             } else if gdm_media::MEDIA_EXTS.contains(&f.ext.as_str()) {
@@ -730,7 +758,12 @@ impl App {
                 r => break r?,
             }
         };
-        let out = if files.len() == 1 && m.sub.is_none() && !files[0].extension().is_some_and(|e| e == "ts") {
+        // one whole file that is what its name will say is kept as it came; another type (an MP4 called WebM, WebM
+        // sound picked as .opus, bare AAC as .m4a) goes through ffmpeg. Bytes GDM does not know: kept, and
+        // `check_streams` judges them
+        let is = demuxer(&files[0]).map_err(|e| e.to_string())?;
+        let as_is = !files[0].extension().is_some_and(|e| e == "ts") && is.is_none_or(|d| d == type_demuxer(&m.container));
+        let out = if files.len() == 1 && m.sub.is_none() && as_is {
             files.remove(0)
         } else {
             let out = parts.join(format!("out.{}", m.container));
@@ -1196,12 +1229,9 @@ impl App {
     async fn mux(&self, inputs: &[PathBuf], sub: Option<&SubPart>, container: &str, out: &Path, cwd: &Path) -> Result<(), String> {
         let mut pinned = vec![];
         for i in inputs {
-            let demux = match i.extension().and_then(|e| e.to_str()).unwrap_or("") {
-                "ts" => hls_demuxer(i).map_err(|e| e.to_string())?,
-                "mp4" | "m4a" => "mov",
-                "mkv" | "webm" => "matroska",
-                e => return Err(format!("unsupported-input {e}")),
-            };
+            // an HLS part that starts with none of the known marks: the TS reader finds its own sync
+            let ts = i.extension().is_some_and(|e| e == "ts");
+            let demux = demuxer(i).map_err(|e| e.to_string())?.or(ts.then_some("mpegts")).ok_or("unsupported-input")?;
             pinned.push((i.display().to_string(), demux));
         }
         let sub = sub.map(|s| (cwd.join(s.file()).display().to_string(), s));
@@ -1215,7 +1245,7 @@ impl App {
             return Err("need-component".into());
         }
         // the file may be the one part as the site sent it: no playlist or concat demuxer may read it (council 2026-12-23)
-        let only = "mov,mp4,m4a,matroska,webm,mpegts,aac,mp3,ogg,flv";
+        let only = "mov,mp4,m4a,matroska,webm,mpegts,aac,mp3,ogg,flac,wav,avi,flv";
         let args: Vec<String> =
             ["-v", "error", "-protocol_whitelist", "file,pipe", "-format_whitelist", only, "-show_entries", "stream=codec_type", "-of", "csv=p=0"]
                 .map(String::from)
@@ -1468,6 +1498,15 @@ mod tests {
         assert!(mux_args(&[v], Some(("sub.srt", &s)), "m4a", "o.m4a").is_err(), "no subtitle codec for audio files");
     }
 
+    /// a long Khmer title is cut between whole letters (it was cut at 150 code points, inside one)
+    #[test]
+    fn a_long_title_is_cut_between_whole_letters() {
+        let letter = "ស្ត្រី";
+        let n = gdm_core::name::sanitize(&gdm_media::media_name(&letter.repeat(100), "mp4").unwrap());
+        let stem = n.strip_suffix(".mp4").unwrap();
+        assert!(stem.len() > letter.len() && stem.replace(letter, "").is_empty(), "{n}");
+    }
+
     /// job.json sits in the user's folder: a tampered one never names another file, and its addresses still go
     /// through the network policy (an IP literal on the LAN that is not the row's page host is refused)
     #[tokio::test(flavor = "multi_thread")]
@@ -1571,21 +1610,25 @@ mod tests {
     }
 
     #[test]
-    fn hls_parts_are_told_apart_by_their_first_bytes() {
+    fn parts_are_told_apart_by_their_first_bytes() {
         let d = tmp("demux");
         let f = d.join("video.ts");
         let id3 = |n: u8, rest: &[u8]| [b"ID3\x04\0\0\0\0\0", &[n][..], &vec![0; n as usize], rest].concat();
         for (b, want) in [
-            (b"\0\0\0\x18ftypiso5".to_vec(), "mov"),
-            (b"\0\0\0\x18moof".to_vec(), "mov"),
-            (vec![0x47, 0x40, 0x11, 0x10], "mpegts"),
-            (id3(20, &[0xff, 0xf1, 0x50]), "aac"),
-            (id3(5, &id3(9, &[0xff, 0xfb, 0x90])), "mp3"),
-            (id3(99, &[])[..40].to_vec(), "mpegts"),
-            (vec![], "mpegts"),
+            (b"\0\0\0\x18ftypiso5".to_vec(), Some("mov")),
+            (b"\0\0\0\x18moof".to_vec(), Some("mov")),
+            (vec![0x47, 0x40, 0x11, 0x10], Some("mpegts")),
+            (id3(20, &[0xff, 0xf1, 0x50]), Some("aac")),
+            (id3(5, &id3(9, &[0xff, 0xfb, 0x90])), Some("mp3")),
+            (b"\x1a\x45\xdf\xa3".to_vec(), Some("matroska")),
+            (b"RIFF\0\0\0\0AVI LIST".to_vec(), Some("avi")),
+            (b"RIFF\0\0\0\0WAVEfmt ".to_vec(), Some("wav")),
+            (b"#EXTM3U\nfile:///C:/x".to_vec(), None),
+            (id3(99, &[])[..40].to_vec(), None),
+            (vec![], None),
         ] {
             std::fs::write(&f, &b).unwrap();
-            assert_eq!(hls_demuxer(&f).unwrap(), want, "{b:x?}");
+            assert_eq!(demuxer(&f).unwrap(), want, "{b:x?}");
         }
         let _ = std::fs::remove_dir_all(&d);
     }
