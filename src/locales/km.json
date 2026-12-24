@@ -51,7 +51,7 @@
     "tls": "Certificate របស់ server មិនត្រឹមត្រូវ",
     "auth": "ត្រូវការ login ឬ link ផុតកំណត់",
     "gone": "ឯកសារលែងមាននៅលើ server",
-    "html": "Server ផ្ញើទំព័រ HTML · ប្រហែលត្រូវ login",
+    "html": "Server ផ្ញើទំព័រ ឬសារកំហុស មិនមែនឯកសារទេ · ប្រហែលត្រូវ login",
     "timeout": "Server ឆ្លើយយឺតពេក",
     "retries": "បរាជ័យច្រើនដង · ព្យាយាមម្ដងទៀត?",
     "recovered": "បានរកឃើញឡើងវិញពីឯកសារ .part.gdm",

@@ -51,7 +51,7 @@
     "tls": "The server's certificate is not valid",
     "auth": "Login needed or the link expired",
     "gone": "The file is no longer on the server",
-    "html": "Server sent an HTML page · login needed?",
+    "html": "Server sent a page or an error, not the file · login needed?",
     "timeout": "The server is answering too slowly",
     "retries": "Failed several times · try again?",
     "recovered": "Recovered from its .part.gdm file",

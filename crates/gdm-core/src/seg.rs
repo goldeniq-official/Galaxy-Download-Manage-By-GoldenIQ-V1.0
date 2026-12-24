@@ -347,10 +347,14 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
             whole = true;
             continue;
         }
+        // a web page; or "200", nothing in it and the address of the page that says why (drivers.amd.com)
+        let page = http::content_type(r.headers()).starts_with("text/html")
+            || (r.status() == StatusCode::OK && r.content_length() == Some(0) && r.headers().contains_key("location"));
         match http::status(r.status().as_u16(), r.headers()) {
             // a web page to a visitor who comes from a page, the file to one who does not (SourceForge): once more
             // without it, and so for the rest of this run
-            Step::Accept if http::content_type(r.headers()).starts_with("text/html") && rq.creds.referrer.take().is_some() => {}
+            Step::Accept if page && rq.creds.referrer.take().is_some() => {}
+            Step::Accept if page => return Err(Fail::Html),
             Step::Accept => break r,
             // the saved redirect target was a short-lived signed link (GitHub release, S3, Drive) that expired:
             // ask the address the user gave again for a fresh one (IDM does the same). The validator and total
@@ -381,9 +385,6 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
     let disposition = http::disposition(probe.headers());
     if ct.starts_with("multipart/byteranges") {
         return Err(Fail::Multipart);
-    }
-    if ct.starts_with("text/html") {
-        return Err(Fail::Html);
     }
     let validator = http::validator(probe.headers());
     let resumed_validator = resume.as_ref().and_then(|r| r.validator.clone());

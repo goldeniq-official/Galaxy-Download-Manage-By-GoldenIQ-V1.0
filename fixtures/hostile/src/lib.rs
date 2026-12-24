@@ -377,6 +377,11 @@ Accept-Ranges: bytes
                 s.write_all(format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await?;
                 Ok(true)
             }
+            // "200 OK", nothing in it, and the page that says why (drivers.amd.com to a visitor from nowhere)
+            "/gone-ok" => {
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nLocation: /html\r\n\r\n").await?;
+                Ok(true)
+            }
             "/echo" => {
                 s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 2\r\n\r\nok").await?;
                 Ok(true)
@@ -440,17 +445,21 @@ Accept-Ranges: bytes
                     s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").await?;
                     return Ok(true);
                 };
-                let ct = if p.ends_with(".html") { "text/html" } else { "application/octet-stream" };
+                let ct = match b.get(..4) {
+                    _ if p.ends_with(".html") => "text/html",
+                    Some(b"<svg") => "image/svg+xml",
+                    _ => "application/octet-stream",
+                };
                 let total = b.len() as u64;
                 // a suffix range ("bytes=-N", the last N bytes: RFC 9110 14.1.1), as a zip preview asks for
                 let suffix = hdr("range").and_then(|v| v.strip_prefix("bytes=-")).and_then(|n| n.trim().parse::<u64>().ok());
                 let range = suffix.map(|n| (total.saturating_sub(n), None)).or(range);
                 let (code, a, e, cr) = match range {
-                    Some(_) => {
+                    Some(_) if total > 0 => {
                         let (a, e) = clamp(range, total);
                         (206, a, e, format!("Content-Range: bytes {a}-{}/{total}\r\n", e - 1))
                     }
-                    None => (200, 0, total, String::new()),
+                    _ => (200, 0, total, String::new()),
                 };
                 s.write_all(
                     format!(

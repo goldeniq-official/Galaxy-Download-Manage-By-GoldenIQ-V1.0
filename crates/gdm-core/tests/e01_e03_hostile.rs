@@ -99,6 +99,54 @@ async fn e01_bad_content_range_and_multipart_rejected() {
     assert!(t.files().iter().all(|f| f.ends_with(".part") || f.ends_with(".gdm")), "no final name for a refused file: {:?}", t.files());
 }
 
+/// "200 OK" with a few words in it is no installer: an expired or missing link that answers so was "complete", and in
+/// a sync queue its words took the place of the user's good file
+#[tokio::test(flavor = "multi_thread")]
+async fn e01_an_error_text_is_never_the_finished_file() {
+    let a = fx().await;
+    let t = engine("e01t", quick());
+    let real = |seed: u8| [b"MZ\x90\0\x03\0".to_vec(), vec![seed; 5_000]].concat();
+    for (name, text) in [
+        ("setup.exe", "Not found\n"),
+        ("app.msi", "Error: expected %PDF- header"),
+        ("none.zip", ""),
+        ("photo.JPG", r#"{"error":"link expired"}"#),
+        ("doc.pdf", &*"<p>Bitte anmelden für PDF</p>".repeat(9_000)),
+    ] {
+        a.add_blob(name, text.as_bytes().to_vec());
+        let (id, r) = t.get(&a.url(&format!("/static/{name}"))).await;
+        assert_eq!(r.unwrap_err(), Fail::Html, "{name}");
+        assert!(!t.dl.join(name).exists(), "{name}");
+        // the link works again: the same row starts over and is whole
+        a.add_blob(name, real(1));
+        t.engine.run(&id, Unverified::Ask, None).await.unwrap();
+        assert_eq!(std::fs::read(t.dl.join(name)).unwrap(), real(1), "{name}");
+        // a sync queue finds it "changed" into the text again: the user's file stays
+        a.add_blob(name, text.as_bytes().to_vec());
+        assert!(t.engine.sync_check(&id).await.unwrap());
+        assert_eq!(t.engine.run(&id, Unverified::Ask, None).await.unwrap_err(), Fail::Html, "{name}");
+        assert_eq!(std::fs::read(t.dl.join(name)).unwrap(), real(1), "{name}: the good file is still there");
+        // and the newer file, once it is there, takes the old one's place
+        a.add_blob(name, real(2));
+        assert_eq!(t.engine.run(&id, Unverified::Ask, None).await.unwrap().name, name);
+        assert_eq!(std::fs::read(t.dl.join(name)).unwrap(), real(2), "{name}");
+    }
+    assert_eq!(t.get(&a.url("/gone-ok?f=/x.exe")).await.1.unwrap_err(), Fail::Html);
+    // what is a file: text in a text type, a PDF written in plain letters, a small or an empty file of its own
+    for (name, b) in [
+        ("notes.txt", &b"Not found\n"[..]),
+        ("plain.pdf", b"%PDF-1.4\n1 0 obj\nendobj\n%%EOF\n"),
+        ("tiny.zip", b"PK\x05\x06\0\0"),
+        ("none.txt", b""),
+        ("old.gif", b"<svg/>"),
+        ("boot.jar", b"#!/bin/bash\n# Spring Boot\n"),
+    ] {
+        a.add_blob(name, b.to_vec());
+        t.get(&a.url(&format!("/static/{name}"))).await.1.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(std::fs::read(t.dl.join(name)).unwrap(), b);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn e02_file_changed_mid_download_pauses_never_complete() {
     let a = fx().await;

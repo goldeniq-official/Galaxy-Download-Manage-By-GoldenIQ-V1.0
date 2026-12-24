@@ -1125,6 +1125,7 @@ impl App {
         }
         let mut got = 0u64;
         let mut held = Vec::new();
+        let mut head = Vec::new();
         while let Some(ch) = r.chunk().await.map_err(|e| format!("net: {e}"))? {
             got += ch.len() as u64;
             if got > max || at + got > cap {
@@ -1136,12 +1137,18 @@ impl App {
             if key.is_some() {
                 held.extend_from_slice(&ch);
             } else {
+                head.extend_from_slice(&ch[..ch.len().min(gdm_core::name::WORDS - head.len())]);
                 f.write_all(&ch).await.map_err(|e| e.to_string())?;
                 progress(at + got);
             }
         }
         if range.is_some_and(|(_, len)| got != len) {
             return Err("segment-short".into()); // the connection ended before the range did
+        }
+        // an error text sent as "200 OK" would be a hole in the middle of a "complete" video. Its type says nothing:
+        // some sites call their real segments text/html. (A range was checked above.)
+        if range.is_none() && gdm_core::name::words(&head) {
+            return Err("expired: words, not video".into());
         }
         let Some((k, iv)) = key else { return Ok(got) };
         let clear = gdm_media::decrypt_segment(&keys[k], iv, &held)?;
@@ -1360,7 +1367,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn segments_resume_from_the_record() {
         let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
-        let segs: Vec<Vec<u8>> = (0..4u8).map(|i| vec![b'a' + i; 1000 + i as usize * 77]).collect();
+        let segs: Vec<Vec<u8>> = (0..4u8).map(|i| vec![0x80 + i; 1000 + i as usize * 77]).map(|s| [b"G\x40\0".to_vec(), s].concat()).collect();
         for (i, s) in segs.iter().enumerate() {
             fx.add_blob(&format!("s{i}.ts"), s.clone());
         }
@@ -1384,6 +1391,19 @@ mod tests {
         let got: Vec<String> = fx.log().into_iter().map(|r| r.target).collect();
         assert_eq!(got, ["/static/s2.ts", "/static/s3.ts"]);
         assert_eq!(gdm_media::parse_at(&std::fs::read_to_string(d.join("video.ts.at")).unwrap()), Some((4, len)));
+
+        // "200 OK" with an error's words instead of the third segment: they never go into the video, its address
+        // counts as expired, and the segments already here stay
+        for words in ["Token expired\n".to_string(), format!("<html>{}</html>", "sign in ".repeat(5000))] {
+            fx.add_blob("s2.ts", words.into_bytes());
+            std::fs::write(d.join("video.ts.at"), format!("2 {two}")).unwrap();
+            let e = App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await.unwrap_err();
+            assert!(e.starts_with("expired"), "{e}");
+            assert_eq!(gdm_media::parse_at(&std::fs::read_to_string(d.join("video.ts.at")).unwrap()), Some((2, two as u64)));
+        }
+        fx.add_blob("s2.ts", segs[2].clone());
+        App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await.unwrap();
+        assert_eq!(std::fs::read(d.join("video.ts")).unwrap(), whole);
         let _ = std::fs::remove_dir_all(&d);
     }
 

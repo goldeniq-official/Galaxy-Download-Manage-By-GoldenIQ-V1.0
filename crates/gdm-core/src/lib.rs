@@ -713,15 +713,29 @@ impl Engine {
         if let Some(h) = found? {
             job.sha256_expected = Some(h);
         }
+        let final_url = url::Url::parse(&done.final_url).or_else(|_| url::Url::parse(&job.url)).map_err(s)?;
+        let named = name::server_name(&job.name, &url::Url::parse(&job.url).map_err(s)?, &final_url, done.disposition.as_deref(), &done.content_type);
+        // an error text sent as "200 OK" is not the file (a published hash decides better, in finalize). Its bytes
+        // are forgotten: the next run starts over instead of finding the same words complete.
+        // A picture's old .gif address may lead to an SVG, which is text and says so (w3.org).
+        if job.sha256_expected.is_none() && !done.content_type.starts_with("image/svg") {
+            use std::io::{Read, Seek};
+            let mut body = Vec::with_capacity(name::WORDS);
+            let mut f: &std::fs::File = &file;
+            f.rewind().and_then(|_| f.take(name::WORDS as u64).read_to_end(&mut body)).map_err(s)?;
+            if name::words_not_file(named.as_deref().unwrap_or(&job.name), &body) {
+                let epoch = self.job(id)?.epoch + 1;
+                self.forget(id, &dir, &side, epoch)?;
+                return Err(Fail::Html);
+            }
+        }
         drop(file); // the writer thread has exited: this was the last handle
         failpoint::hit("before_finalizing");
         self.st().set_state(id, "finalizing", None).map_err(Fail::Io)?;
-        let final_url = url::Url::parse(&done.final_url).or_else(|_| url::Url::parse(&job.url)).map_err(s)?;
-        let name =
-            match name::server_name(&job.name, &url::Url::parse(&job.url).map_err(s)?, &final_url, done.disposition.as_deref(), &done.content_type) {
-                Some(n) => self.claim_name(&job, &dir, &n)?,
-                None => job.name.clone(),
-            };
+        let name = match named {
+            Some(n) => self.claim_name(&job, &dir, &n)?,
+            None => job.name.clone(),
+        };
         let fin = {
             let (dir, part, exp, url, refr, repl) =
                 (&dir, part.clone(), job.sha256_expected.clone(), job.url.clone(), job.referrer.clone(), job.replaces.clone());

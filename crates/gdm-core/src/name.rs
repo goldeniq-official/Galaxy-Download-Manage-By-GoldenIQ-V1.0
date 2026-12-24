@@ -312,6 +312,30 @@ pub fn server_name(job_name: &str, url: &url::Url, final_url: &url::Url, content
     (n != base).then_some(n)
 }
 
+/// types whose files always hold bytes no text has (no "bin", "ts", "doc", "xls", "com": text goes by those names
+/// too; no "jar": Spring Boot's runnable ones start with a long shell script)
+const NEVER_TEXT: &[&str] = &[
+    "7z", "aac", "apk", "avi", "bz2", "cab", "dll", "dmg", "docx", "epub", "exe", "flac", "flv", "gif", "gz", "iso", "jpeg", "jpg", "m4a", "m4v",
+    "mkv", "mov", "mp3", "mp4", "msi", "msix", "ogg", "opus", "pdf", "png", "pptx", "rar", "tar", "tgz", "wav", "webm", "webp", "wmv", "xlsx", "xz",
+    "zip", "zst",
+];
+
+/// a server's words ("Not found", {"error":"link expired"}) or nothing at all under the name of a file that is
+/// never text and never empty. A small PDF may be all plain letters: its first ones say what it is.
+pub fn words_not_file(name: &str, body: &[u8]) -> bool {
+    let ext = real_extension(name);
+    let pdf = ext == "pdf" && body.windows(5).take(1024).any(|w| w == b"%PDF-");
+    NEVER_TEXT.contains(&ext.as_str()) && (body.is_empty() || words(body)) && !pdf
+}
+
+/// how much of a file's start `words` needs: a program, archive, picture or video has a control byte long before
+pub const WORDS: usize = 4096;
+
+/// text and nothing else, in any 8-bit alphabet
+pub fn words(b: &[u8]) -> bool {
+    !b.is_empty() && b.iter().all(|b| *b >= b' ' || matches!(b, b'\t' | b'\r' | b'\n'))
+}
+
 /// a name with no extension takes one from its Content-Type (so it sorts and shows as what it is)
 pub fn with_mime_ext(name: String, content_type: &str) -> String {
     match mime_ext(content_type) {
