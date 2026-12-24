@@ -114,6 +114,23 @@ mod win {
                 (&pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
                 4,
             );
+            // Alt alone would put Windows in its menu mode: Setup stood still and the next click was lost (the same as
+            // src-tauri/src/popup.rs, no_alt_menu)
+            unsafe extern "system" fn sub(
+                h: HWND,
+                m: u32,
+                w: windows::Win32::Foundation::WPARAM,
+                l: windows::Win32::Foundation::LPARAM,
+                _: usize,
+                _: usize,
+            ) -> windows::Win32::Foundation::LRESULT {
+                use windows::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_SYSCOMMAND};
+                if m == WM_SYSCOMMAND && w.0 & 0xFFF0 == SC_KEYMENU as usize && l.0 == 0 {
+                    return windows::Win32::Foundation::LRESULT(0);
+                }
+                unsafe { windows::Win32::UI::Shell::DefSubclassProc(h, m, w, l) }
+            }
+            let _ = windows::Win32::UI::Shell::SetWindowSubclass(HWND(window.hwnd() as _), Some(sub), 1, 0);
         }
 
         // WebView2's profile in TEMP, never beside the exe (Downloads, read-only media)

@@ -1771,6 +1771,8 @@ fn rebuild_tray(h: &AppHandle, app: &App) -> tauri::Result<()> {
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn attach_main(h: &AppHandle, w: &tauri::WebviewWindow) {
     fit_to_screen(w);
+    #[cfg(windows)]
+    popup::no_alt_menu(w);
     let w2 = w.clone();
     w.on_window_event(move |e| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = e {

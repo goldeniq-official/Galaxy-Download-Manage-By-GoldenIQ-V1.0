@@ -738,6 +738,17 @@ await step("D20", async () => {
   key("{ESC}");
   check("D20", !!(await closed(b.c)), "Esc closes 'Download complete'");
 });
+await step("D22", async () => {
+  // Alt alone (Tauri taps it too, to bring a window up): GDM stood still in Windows' menu mode and ate the next click
+  const a = await capture("D22", "#gdm_qa_c_zip", "gdm-qa-c.zip");
+  if (!a) return;
+  await sleep(500);
+  pwsh("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('%')");
+  await gdmReady();
+  const up = await Promise.race([inv("list_counts").then(() => true), sleep(5000)]);
+  check("D22", up === true, "Alt pressed in the small window: GDM still answers");
+  verify("D22", await download("D22", a), "gdm-qa-c.zip");
+});
 await step("D21", async () => {
   // minimized and back. The "Download complete" window that came up by itself: its [-] made it vanish, and minimized by
   // Windows (Win+M, Win+D) it was opened again off every screen; the main window came back as an 83x28 strip
@@ -1076,7 +1087,8 @@ await step("P", async () => {
   const killEdge = () => pwsh("Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1");
   // some Sandbox images have no program for a web address (ShellExecute 31), with msedge.exe there or not: ask Windows
   // itself, without GDM
-  if (pwsh("try { Start-Process 'https://example.invalid/' -ErrorAction Stop; 'opens' } catch { 'no: ' + $_ }") !== "opens") {
+  // (it says so with an error, or with its "Open with" window)
+  if (pwsh("try { Start-Process 'https://example.invalid/' -ErrorAction Stop; Start-Sleep 4; $o = @(Get-Process OpenWith -ErrorAction SilentlyContinue); $o | Stop-Process -Force; if ($o.Count) { 'asks' } else { 'opens' } } catch { 'no: ' + $_ }") !== "opens") {
     rec("NOTE", "P8", "Windows here opens no web address, also without GDM: not tested", String(await err(inv("open_link", { key: "privacy" }))));
   } else {
     killEdge();

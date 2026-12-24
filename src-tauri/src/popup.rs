@@ -59,6 +59,8 @@ pub fn build(h: &AppHandle, i: usize) -> tauri::Result<WebviewWindow> {
         .disable_drag_drop_handler()
         .background_color(tauri::window::Color(4, 6, 12, 255))
         .build()?;
+    #[cfg(windows)]
+    no_alt_menu(&w);
     let (h2, l) = (h.clone(), label(i));
     w.on_window_event(move |e| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = e {
@@ -218,6 +220,25 @@ pub fn open_done(h: &AppHandle, job: &str) -> bool {
     }
     show_quiet(&w);
     true
+}
+
+/// Alt alone is no command here: these windows have no menu, yet Windows went into its menu mode for one, all of GDM
+/// stood still until the next click, and that click was lost. Tauri itself taps Alt when Windows does not let it bring
+/// a window to the front. Alt+Space (a key in `l`) and Alt+F4 stay
+#[cfg(windows)]
+pub fn no_alt_menu(w: &WebviewWindow) {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_SYSCOMMAND};
+    unsafe extern "system" fn sub(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+        if m == WM_SYSCOMMAND && w.0 & 0xFFF0 == SC_KEYMENU as usize && l.0 == 0 {
+            return LRESULT(0);
+        }
+        unsafe { DefSubclassProc(h, m, w, l) }
+    }
+    native(w, |me| unsafe {
+        let _ = SetWindowSubclass(me, Some(sub), 1, 0);
+    });
 }
 
 /// a Win32 call on the window's own thread, in order with tauri's own calls on it (ShowWindowAsync was not in order: a
