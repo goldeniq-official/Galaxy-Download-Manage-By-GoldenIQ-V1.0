@@ -383,7 +383,15 @@ Accept-Ranges: bytes
                 s.write_all(format!("HTTP/1.1 {code} Busy\r\nContent-Length: 0\r\n\r\n").as_bytes()).await?;
                 Ok(true)
             }
-            // 206 with the first `cap` bytes to a request without a Range
+            // 206 with the first `cap` bytes to a request without a Range; star: "bytes 0-9/*", the size is not told
+            "/unasked" if qp.contains_key("star") => {
+                let mut b = vec![0u8; num("cap", 1) as usize];
+                fill(seed, 0, &mut b);
+                s.write_all(format!("HTTP/1.1 206 X\r\nContent-Range: bytes 0-{}/*\r\nContent-Length: {}\r\n\r\n", b.len() - 1, b.len()).as_bytes())
+                    .await?;
+                s.write_all(&b).await?;
+                Ok(true)
+            }
             "/unasked" => self.ranged(s, size, seed, rate, trate, Some((0, Some(num("cap", 1) - 1))), None, head_only, "\"unasked\"").await,
             "/once" => self.ranged(s, size, seed, rate, trate, range, None, head_only, "\"once\"").await,
             // one request at a time: the others are told `code` (a CDN's limit per visitor)

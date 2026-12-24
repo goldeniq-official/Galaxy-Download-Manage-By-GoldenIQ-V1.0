@@ -373,9 +373,9 @@ fn status_err(st: gdm_core::reqwest::StatusCode) -> Option<String> {
     }
 }
 
-/// the answer to a request without a Range is all of the file: "206" with a piece of it would leave a hole
+/// the answer to a request without a Range is all of the file: a "206" must say that it is, or it would leave a hole
 fn is_whole(r: &gdm_core::reqwest::Response) -> bool {
-    gdm_core::http::content_range(r.headers()).is_none_or(|(a, b, total)| a == 0 && total.is_none_or(|t| b + 1 == t))
+    r.status().as_u16() != 206 || gdm_core::http::content_range(r.headers()).is_some_and(|(a, b, total)| a == 0 && total == Some(b + 1))
 }
 
 /// a server's words where a stream's bytes belong: its address counts as expired (`status_err`)
@@ -1563,17 +1563,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_piece_nobody_asked_for_is_refused() {
         let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
-        let url = fx.url("/unasked?size=100000&seed=1&cap=1000");
         let net = Net::new(&fx.url("/"), true).unwrap();
-        for (tag, src) in [
-            ("seg", Src::Segs { segs: vec![Seg { url: url.clone(), key: None, range: None }] }),
-            ("whole", Src::Ranges { url: url.clone(), total: 0 }),
-        ] {
-            let d = tmp(&format!("unasked-{tag}"));
-            let part = Part { file: "video.ts".into(), format: "x".into(), est: None, headers: vec![], src };
-            let e = App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await.unwrap_err();
-            assert!(e.contains("segment-range"), "{tag}: {e}");
-            let _ = std::fs::remove_dir_all(&d);
+        // a piece of a known size, of one it does not tell, and (the control) all of it
+        for (q, whole) in [("cap=1000", false), ("cap=1000&star=1", false), ("cap=100000", true)] {
+            let url = fx.url(&format!("/unasked?size=100000&seed=1&{q}"));
+            for src in [Src::Segs { segs: vec![Seg { url: url.clone(), key: None, range: None }] }, Src::Ranges { url: url.clone(), total: 0 }] {
+                let d = tmp("unasked");
+                let part = Part { file: "video.ts".into(), format: "x".into(), est: None, headers: vec![], src };
+                let r = App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await;
+                assert_eq!(r, if whole { Ok(100_000) } else { Err("segment-range".into()) }, "{q}");
+                let _ = std::fs::remove_dir_all(&d);
+            }
         }
     }
 
