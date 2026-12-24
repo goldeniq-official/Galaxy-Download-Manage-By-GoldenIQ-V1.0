@@ -690,13 +690,28 @@ function wholeSize(status: number, h: (n: string) => string): number | null {
   const raw = status === 206 ? /^bytes\s+\d+-\d+\/(\d+)\s*$/i.exec(h("content-range"))?.[1] : status === 200 ? h("content-length").trim() : undefined;
   return raw && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
 }
-const streams = new Map<number, { url: string; kind: string }[]>();
+/** the page a media file is played on, as a Referer names it: Chrome tells only the frame's origin (`initiator`), so
+ *  the tab's own address stands for a player in the page itself; GDM shortens it for another site as a browser does */
+function playedOn(page: string, frame: string): string | undefined {
+  try {
+    const f = new URL(/^https?:/i.test(frame) ? frame : page);
+    const p = /^https?:/i.test(page) ? new URL(page) : f;
+    const u = p.origin === f.origin ? p : f;
+    return /^https?:$/.test(u.protocol) && u.href.length <= 8192 ? u.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** a tab's title as a file name: whole letters, no control characters (GDM refuses them), at most 250 */
+const titleOf = (t: unknown) => (typeof t === "string" ? [...t.replace(/\p{Cs}/gu, "").replace(/\p{Cc}+/gu, " ").trim()].slice(0, 250).join("") : "");
+type Stream = { url: string; kind: string; from?: string };
+const streams = new Map<number, Stream[]>();
 // kept in storage.session (E5): a paused video lets the worker sleep, and the tab's badge still says "1"
 const saveStreams = () => session.set({ streams: Object.fromEntries(streams) }).catch(() => {});
 const streamsLoaded = session
   .get("streams")
   .then((s) => {
-    for (const [k, v] of Object.entries((s.streams ?? {}) as Record<string, { url: string; kind: string }[]>)) if (!streams.has(+k) && Array.isArray(v)) streams.set(+k, v);
+    for (const [k, v] of Object.entries((s.streams ?? {}) as Record<string, Stream[]>)) if (!streams.has(+k) && Array.isArray(v)) streams.set(+k, v);
   })
   .catch(() => {});
 const players = new Map<number, number>();
@@ -756,7 +771,8 @@ function offer(tabId: number, url: string, kind: string, page: string, frame: st
   const old = list.length >= 20 && manifest ? list.findIndex((s) => s.kind !== "m3u8" && s.kind !== "mpd") : -1;
   if (old >= 0) list.splice(old, 1);
   if (list.length >= 20) return;
-  list.push({ url, kind });
+  const from = playedOn(page, frame);
+  list.push({ url, kind, ...(from ? { from } : {}) });
   streams.set(tabId, list);
   void saveStreams();
   badge(tabId);
@@ -859,9 +875,18 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         const [p] = await Promise.all([hello(), videoReady]);
         if (!p?.video || !videoOn(tabPage)) return;
       }
-      const cookie = await cookieFor(page, (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
-      const r = await send({ t: "video", page, ...(cookie ? { cookie } : {}) });
-      if (r?.error === "rejected" && cookie) await send({ t: "video", page });
+      const got = await cookieFor(page, (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
+      const cookie = got && got.length <= 16 * 1024 ? { cookie: got } : {};
+      // a stream or a media file, not a page: the page that plays it goes along (its server may refuse it without),
+      // and that page's title names the file (IDM parity), where the address only says "master.m3u8"
+      const tab = sender.tab ?? (typeof m.tab === "number" ? await chrome.tabs.get(m.tab).catch(() => undefined) : undefined);
+      await streamsLoaded; // the worker may have slept since the popup listed it
+      const from = sender.tab ? playedOn(sender.tab.url ?? "", sender.url ?? "") : (streams.get(m.tab) ?? []).find((s) => s.url === page)?.from;
+      const title = titleOf(tab?.title);
+      const media = m.media === true ? { ...(from ? { referrer: from } : {}), ...(title ? { title } : {}) } : {};
+      const r = await send({ t: "video", page, ...cookie, ...media, ua: navigator.userAgent });
+      // an older GDM refuses what it does not know
+      if (r?.error === "rejected" && (await send({ t: "video", page, ...cookie }))?.error === "rejected" && cookie.cookie) await send({ t: "video", page });
     })();
   }
 });

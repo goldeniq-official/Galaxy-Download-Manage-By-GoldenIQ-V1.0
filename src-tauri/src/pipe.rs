@@ -368,8 +368,8 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
         Msg::Cli { cmd, url, dir, name, add_only, silent, quit_after } => {
             crate::cli::serve(app, &cmd, url, dir, name, add_only, silent, quit_after).await
         }
-        Msg::Video { page, cookie } => {
-            crate::media::remember_cookie(&page, cookie);
+        Msg::Video { page, cookie, referrer, title, ua } => {
+            crate::media::remember_page(&page, crate::media::Sent { cookie, referrer, title, ua });
             // the user pressed "Download video" on the page or a stream in the popup: the quality list opens at once
             // and looks the video up, like IDM's panel; nothing starts before its Download button. The address comes
             // from the page, so one in LAN form (a router, a NAS) or any address that is not public (169.254.169.254

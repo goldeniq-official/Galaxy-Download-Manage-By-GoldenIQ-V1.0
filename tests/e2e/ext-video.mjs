@@ -98,6 +98,7 @@ try {
   const st = await streamsOf();
   const m3u8 = st.find((s) => s.kind === "m3u8");
   check(!!m3u8 && m3u8.url === `${base}/hls/master.m3u8?token=t1`, `on by default: the HLS manifest fetched by the page is offered (${JSON.stringify(st)})`);
+  check(m3u8?.from === base + "/", `a stream keeps the page that plays it (${JSON.stringify(m3u8)})`);
   check((await badge()) === String(4 + st.length), `badge = 4 players (3 http(s) + 1 MSE blob:, not the empty one) + ${st.length} streams (got "${await badge()}")`);
 
   check((await button()) === null, "no button before the mouse is over a video");
@@ -111,6 +112,10 @@ try {
   await page.mouse.up();
   await until(async () => (await videoSent()).length >= 1, 3000);
   check((await videoSent())[0]?.page === base + "/a.mp4", `a real click on a direct video sends its file (${JSON.stringify(await videoSent())})`);
+  {
+    const m = (await videoSent())[0];
+    check(m.referrer === base + "/" && m.title === "v" && /Mozilla/.test(m.ua), `with its page, the page's title and the browser's User-Agent (${JSON.stringify(m)})`);
+  }
 
   const v2 = await box(2); // blob: (MSE) player
   await page.mouse.move(v2.x + 160, v2.y + 120);

@@ -225,7 +225,7 @@ pub fn tls_config(alpn: &[&[u8]]) -> Result<rustls::ClientConfig, rustls::Error>
 /// `h1_only`: the segmenter uses one TCP per segment like IDM (G3: over h2 all segments became streams on one
 /// TCP, 9.9 MB/s). Otherwise h2 is offered by ALPN.
 pub fn client(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration) -> Result<reqwest::Client, String> {
-    client_ua(policy, h1_only, read_timeout, None, None)
+    build(policy, h1_only, read_timeout, None, Follow::All, None)
 }
 
 /// a browser login's cookies (site grabber), as reqwest asks for them: on every request and on every redirect hop,
@@ -242,28 +242,73 @@ impl reqwest::cookie::CookieStore for Cookies {
 
 pub const DEFAULT_UA: &str = concat!("GalaxyDownloadManager/", env!("CARGO_PKG_VERSION"));
 
-/// `client` with a User-Agent (None = GDM's own, never empty)
+/// a job's client: `client` with a User-Agent (None = GDM's own, never empty), sent with `send`, which carries on
+/// when a redirect leaves the site
 pub fn client_ua(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration, ua: Option<&str>, jar: Option<Jar>) -> Result<reqwest::Client, String> {
-    build(policy, h1_only, read_timeout, ua, true, jar)
+    build(policy, h1_only, read_timeout, ua, Follow::Site, jar)
 }
 
 /// one connection at most (HTTP/1.1, one idle connection kept): NTLM / Negotiate bind the login to the connection,
 /// so every leg of a handshake must reuse it (crate::winauth); a fresh client per request
 pub fn client_single(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>, jar: Option<Jar>) -> Result<reqwest::Client, String> {
-    build_with(policy, true, read_timeout, ua, true, 1, true, jar)
+    build_with(policy, true, read_timeout, ua, Follow::Site, 1, true, jar)
 }
 
 /// a form sent once (a POST download, IDM parity): HTTP/1.1, no connection kept or reused, redirects returned to
 /// the caller, and no retry by reqwest at all (its default sends a request again on some protocol refusals; a
 /// form must go out once). A fresh client per form.
 pub fn client_once(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, String> {
-    build_with(policy, true, read_timeout, ua, false, 0, false, None)
+    build_with(policy, true, read_timeout, ua, Follow::No, 0, false, None)
 }
 
 /// the same client, but redirects are returned to the caller (site grabber F09: every hop is checked against
 /// the project's scope, avoid list and robots.txt before it is requested; the caller applies `redirect_ok`)
 pub fn client_manual(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>, jar: Option<Jar>) -> Result<reqwest::Client, String> {
-    build(policy, false, read_timeout, ua, false, jar)
+    build(policy, false, read_timeout, ua, Follow::No, jar)
+}
+
+/// which redirects reqwest follows by itself (each one checked by `redirect_ok`). Site: those inside one site; the
+/// answer that leaves it is returned, as reqwest would tell the next site the same Referer
+#[derive(Clone, Copy, PartialEq)]
+enum Follow {
+    No,
+    Site,
+    All,
+}
+
+/// send a job's request (`client_ua`, `client_single`; its headers from `creds.headers_for`) and follow it
+pub async fn send(rq: reqwest::RequestBuilder, creds: &Creds) -> reqwest::Result<reqwest::Response> {
+    let (c, req) = rq.build_split();
+    let req = req?;
+    let kept = req.try_clone();
+    let r = c.execute(req).await?;
+    match kept {
+        Some(k) => follow(&c, k, r, creds).await,
+        None => Ok(r),
+    }
+}
+
+/// from an answer that leaves the site on: each next site gets the request with the page and the credentials that
+/// are for it, as a browser does (at most 10 sites)
+pub async fn follow(c: &reqwest::Client, mut req: reqwest::Request, mut r: reqwest::Response, creds: &Creds) -> reqwest::Result<reqwest::Response> {
+    use reqwest::header::{HeaderName, HeaderValue, AUTHORIZATION, COOKIE, LOCATION, REFERER};
+    for _ in 0..10 {
+        let to = r.headers().get(LOCATION).filter(|_| matches!(r.status().as_u16(), 301 | 302 | 303 | 307 | 308));
+        let Some(next) = to.and_then(|l| r.url().join(std::str::from_utf8(l.as_bytes()).ok()?).ok()) else { break };
+        *req.url_mut() = next.clone();
+        let h = req.headers_mut();
+        for k in [AUTHORIZATION, COOKIE, REFERER] {
+            h.remove(k);
+        }
+        for (k, v) in creds.headers_for(&next) {
+            if let (Ok(k), Ok(v)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(&v)) {
+                h.append(k, v);
+            }
+        }
+        let Some(rq) = req.try_clone() else { break };
+        r = c.execute(rq).await?;
+    }
+    Ok(r)
 }
 
 fn build(
@@ -271,7 +316,7 @@ fn build(
     h1_only: bool,
     read_timeout: Duration,
     ua: Option<&str>,
-    follow: bool,
+    follow: Follow,
     jar: Option<Jar>,
 ) -> Result<reqwest::Client, String> {
     build_with(policy, h1_only, read_timeout, ua, follow, crate::seg::MAX_CONNS, true, jar)
@@ -283,7 +328,7 @@ fn build_with(
     h1_only: bool,
     read_timeout: Duration,
     ua: Option<&str>,
-    follow: bool,
+    follow: Follow,
     idle: usize,
     retry: bool,
     jar: Option<Jar>,
@@ -308,13 +353,14 @@ fn build_with(
         .read_timeout(read_timeout)
         .connect_timeout(Duration::from_secs(15))
         .pool_max_idle_per_host(idle)
-        .redirect(if follow {
+        .redirect(if follow == Follow::No {
+            reqwest::redirect::Policy::none()
+        } else {
             reqwest::redirect::Policy::custom(move |att| match redirect_ok(att.previous(), att.url(), &p2) {
+                Ok(()) if follow == Follow::Site && att.previous().last().is_some_and(|p| origin(p) != origin(att.url())) => att.stop(),
                 Ok(()) => att.follow(),
                 Err(e) => att.error(e),
             })
-        } else {
-            reqwest::redirect::Policy::none()
         });
     if h1_only {
         b = b.http1_only();

@@ -72,7 +72,7 @@ void (async () => {
     }
     b.textContent = `${msg("videoStream")} · ${s.kind.toUpperCase()} · ${leaf}`;
     b.onclick = async () => {
-      await chrome.runtime.sendMessage({ t: "video", page: s.url }).catch(() => null);
+      await chrome.runtime.sendMessage({ t: "video", page: s.url, tab: tab?.id, media: true }).catch(() => null);
       window.close();
     };
     const li = document.createElement("li");

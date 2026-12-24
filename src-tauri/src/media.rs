@@ -41,24 +41,31 @@ pub struct SubView {
     pub auto: bool,
 }
 
-/// page -> the cookie the extension sent with the video button click there (memory only, last 20, 30 min)
-static PAGE_COOKIES: std::sync::Mutex<Vec<(String, String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
-const PAGE_COOKIE_TTL: Duration = Duration::from_secs(30 * 60);
+/// what the extension sent with a video button or stream click (`gdm_bridge::Msg::Video`)
+#[derive(Clone, Default)]
+pub struct Sent {
+    pub cookie: Option<String>,
+    pub referrer: Option<String>,
+    pub title: Option<String>,
+    pub ua: Option<String>,
+}
 
-pub fn remember_cookie(page: &str, cookie: Option<String>) {
-    let mut v = lock(&PAGE_COOKIES);
-    v.retain(|(p, _, at)| p != page && at.elapsed() < PAGE_COOKIE_TTL);
-    if let Some(c) = cookie.filter(|c| !c.is_empty()) {
-        v.push((page.to_string(), c, std::time::Instant::now()));
-        let n = v.len();
-        if n > 20 {
-            v.drain(..n - 20);
-        }
+/// page -> what came with its click (memory only, last 20, 30 min)
+static PAGES: std::sync::Mutex<Vec<(String, Sent, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+const PAGE_TTL: Duration = Duration::from_secs(30 * 60);
+
+pub fn remember_page(page: &str, sent: Sent) {
+    let mut v = lock(&PAGES);
+    v.retain(|(p, _, at)| p != page && at.elapsed() < PAGE_TTL);
+    v.push((page.to_string(), sent, std::time::Instant::now()));
+    let n = v.len();
+    if n > 20 {
+        v.drain(..n - 20);
     }
 }
 
-fn page_cookie(page: &str) -> Option<String> {
-    lock(&PAGE_COOKIES).iter().rev().find(|(p, _, at)| p == page && at.elapsed() < PAGE_COOKIE_TTL).map(|(_, c, _)| c.clone())
+fn page_sent(page: &str) -> Sent {
+    lock(&PAGES).iter().find(|(p, _, at)| p == page && at.elapsed() < PAGE_TTL).map(|(_, s, _)| s.clone()).unwrap_or_default()
 }
 
 /// requests/tunnels the last yt-dlp run's relay passed on (E2E evidence for ADR-6)
@@ -560,21 +567,27 @@ impl App {
     }
 
     /// extract-only yt-dlp for a page (with the cookie the extension sent for it, if still in memory)
-    async fn probe_info(&self, page: &str, lan_ok: bool) -> Result<gdm_media::Info, String> {
+    /// `from`: the page that plays `page` when that is a stream or a media file (the click's own, else the row's)
+    async fn probe_info(&self, page: &str, lan_ok: bool, from: Option<&str>) -> Result<gdm_media::Info, String> {
         if !crate::components::has(&self.data, &crate::components::exe("yt-dlp")) {
             return Err("need-component".into());
         }
-        let host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from)).ok_or("bad-url")?;
+        let url = url::Url::parse(page).map_err(|_| "bad-url")?;
+        let host = url.host_str().ok_or("bad-url")?.to_string();
+        let sent = page_sent(page);
+        // only the page's site: yt-dlp repeats it to every host the stream names
+        let referer = sent.referrer.as_deref().or(from).and_then(|p| gdm_core::net::referer(p, &url));
+        let referer = referer.and_then(|r| Some(url::Url::parse(&r).ok()?.join("/").ok()?.to_string()));
         let (relay, _policy, proxy) = self.ytdlp_relay(&host, lan_ok).await?;
         let work = work_dir(&self.data)?;
-        let cookies = match page_cookie(page).map(|c| gdm_media::CookieFile::create(&work, page, &c)).transpose() {
+        let cookies = match sent.cookie.filter(|c| !c.is_empty()).map(|c| gdm_media::CookieFile::create(&work, page, &c)).transpose() {
             Ok(c) => c,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&work);
                 return Err(e);
             }
         };
-        let out = match gdm_media::ytdlp_args_with(page, &proxy, cookies.as_ref()) {
+        let out = match gdm_media::ytdlp_args_with(page, &proxy, cookies.as_ref(), referer.as_deref(), sent.ua.as_deref()) {
             Ok(args) => {
                 run_component(&self.data, &crate::components::exe("yt-dlp"), &args, &work, gdm_media::MAX_JSON, Duration::from_secs(120)).await
             }
@@ -585,7 +598,11 @@ impl App {
         LAST_RELAY_SERVED.store(relay.served.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
         drop(relay);
         let out = out.map_err(|e| if gdm_media::ytdlp_outdated(&e) { "ytdlp-outdated".to_string() } else { e })?;
-        let info = gdm_media::parse_info(&String::from_utf8_lossy(&out))?;
+        let mut info = gdm_media::parse_info(&String::from_utf8_lossy(&out))?;
+        // a stream's own title is its file's ("master"): the page's says what the video is
+        if let Some(t) = sent.title.filter(|t| !t.trim().is_empty()) {
+            info.title = t;
+        }
         if info.drm {
             return Err("drm".into()); // M-04, D10: no DRM, ever
         }
@@ -600,7 +617,7 @@ impl App {
     pub async fn media_probe(self: &Arc<Self>, page: &str, lan_ok: bool) -> Result<Probe, String> {
         // boxed: probe_info's state is ~65 KB, and Tauri builds a command's future on the main thread, already deep
         // in WebView2's message loop: unboxed, [Find video] overflowed the release build's main stack (0xC00000FD)
-        let info = Box::pin(self.probe_info(page, lan_ok)).await?;
+        let info = Box::pin(self.probe_info(page, lan_ok, None)).await?;
         let choices = gdm_media::choices(&info);
         if choices.is_empty() {
             return Err("no-formats".into());
@@ -668,7 +685,14 @@ impl App {
         let name = gdm_core::name::sanitize(&gdm_media::media_name(&p.info.title, &c.container)?);
         let id = self
             .engine
-            .add(gdm_core::NewJob { url: p.page.clone(), dir: cat, name: Some(name), typed: p.lan_ok, ..Default::default() })
+            .add(gdm_core::NewJob {
+                url: p.page.clone(),
+                dir: cat,
+                name: Some(name),
+                referrer: page_sent(&p.page).referrer, // kept with the row: "open the page" and a later new look-up
+                typed: p.lan_ok,
+                ..Default::default()
+            })
             .map_err(|e| e.code())?;
         let m =
             Manifest { container: c.container.clone(), video: c.video_id.is_some(), audio: c.audio_id.is_some() || c.video_id.is_none(), parts, sub };
@@ -737,7 +761,7 @@ impl App {
         // W-02: a row from a page nobody confirmed reaches no private address, also after a refresh; the user's
         // "allow the local network" (job_allow_private) sets the column like for any download
         let lan_ok = lan_ok_for(&job.url, job.allow_private.as_deref());
-        let page = job.url;
+        let (page, from) = (job.url, job.referrer);
         let mp = parts.join("job.json");
         let mut m: Manifest = std::fs::read(&mp).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or("media-manifest")?;
         check_manifest(&m)?;
@@ -745,14 +769,14 @@ impl App {
         let now = gdm_core::store::now();
         let mut refreshed = false;
         if m.parts.iter().any(|p| p.src.url().is_some_and(|u| gdm_media::url_expired(u, now))) {
-            Box::pin(self.media_refresh(&page, lan_ok, &net, &mut m, parts)).await?;
+            Box::pin(self.media_refresh(&page, from.as_deref(), lan_ok, &net, &mut m, parts)).await?;
             refreshed = true;
         }
         let mut files = loop {
             match Box::pin(self.media_fetch(id, &net, parts, &mut m, limit.clone(), live)).await {
                 Err(e) if e.starts_with("expired") && refreshed => return Err("media-expired".into()),
                 Err(e) if e.starts_with("expired") => {
-                    Box::pin(self.media_refresh(&page, lan_ok, &net, &mut m, parts)).await?;
+                    Box::pin(self.media_refresh(&page, from.as_deref(), lan_ok, &net, &mut m, parts)).await?;
                     refreshed = true;
                 }
                 r => break r?,
@@ -779,8 +803,8 @@ impl App {
     /// an address expired (403/410 or a past `expire=`): yt-dlp reads the row's page again and the same format
     /// ids get their new addresses; a part whose size or segment count changed starts over. Format gone =>
     /// "media-expired" (the user opens the page again).
-    async fn media_refresh(&self, page: &str, lan_ok: bool, net: &Net, m: &mut Manifest, dir: &Path) -> Result<(), String> {
-        let info = Box::pin(self.probe_info(page, lan_ok)).await?;
+    async fn media_refresh(&self, page: &str, from: Option<&str>, lan_ok: bool, net: &Net, m: &mut Manifest, dir: &Path) -> Result<(), String> {
+        let info = Box::pin(self.probe_info(page, lan_ok, from)).await?;
         if let Some(s) = m.sub.as_mut().filter(|s| !dir.join(s.file()).exists()) {
             let f = info.subs.iter().find(|f| f.lang == s.lang && f.auto == s.auto).ok_or("media-expired")?;
             s.ext = f.ext.clone();

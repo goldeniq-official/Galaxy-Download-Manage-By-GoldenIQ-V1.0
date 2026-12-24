@@ -88,10 +88,18 @@ pub enum Msg {
     Status {},
     /// popup "download a video from this page" (D5, opt-in per site): GDM asks in its own window (D10)
     /// cookie: that page's own cookie, from the user's click on its video button (yt-dlp, that host only)
+    /// referrer, title: `page` is a stream or a media file: the page that plays it, and that page's title for the
+    /// file's name (IDM parity: a playlist is called "master.m3u8" and its server may refuse it without the page)
     Video {
         page: String,
         #[serde(default)]
         cookie: Option<String>,
+        #[serde(default)]
+        referrer: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        ua: Option<String>,
     },
     /// popup "Use this browser's proxy in GDM" (IDM's "get from browser"): the browser's own proxy setting, read
     /// with chrome.proxy after the user's click. GDM shows it and applies it only when the user says so.
@@ -177,7 +185,13 @@ impl Msg {
                     && ua.as_deref().is_none_or(|s| short(s, MAX_UA))
             }
             Msg::Status {} => true,
-            Msg::Video { page, cookie } => http_url(page) && cookie.as_ref().is_none_or(|c| c.len() <= 16 * 1024),
+            Msg::Video { page, cookie, referrer, title, ua } => {
+                http_url(page)
+                    && cookie.as_ref().is_none_or(|c| c.len() <= 16 * 1024)
+                    && referrer.as_deref().is_none_or(http_url)
+                    && title.as_deref().is_none_or(|s| short(s, MAX_NAME))
+                    && ua.as_deref().is_none_or(|s| short(s, MAX_UA))
+            }
             Msg::Proxy { mode, http, socks, bypass } => {
                 // host:port only: letters, digits, . - : [ ] (an IPv6 literal); a pattern adds * and < > (<local>)
                 let hp = |s: &str| s.len() <= 262 && s.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
@@ -283,6 +297,10 @@ mod tests {
         assert!(serde_json::from_slice::<Msg>(cli).is_ok_and(|m| m.validate().is_ok()), "a well-formed CLI message");
         assert!(parse(cli).is_err(), "I-02: the browser bridge never forwards a CLI message");
         assert!(parse(br#"{"t":"video","page":"https://e.com/watch"}"#).is_ok(), "D5 page video message");
+        let from = r#"{"t":"video","page":"https://cdn.e/m.m3u8","referrer":"https://e.com/watch","title":"វីដេអូ","ua":"Mozilla/5.0"}"#;
+        assert!(parse(from.as_bytes()).is_ok(), "a stream with the page that plays it");
+        assert!(parse(from.replace("https://e.com/watch", "file:///C:/x").as_bytes()).is_err());
+        assert!(parse(from.replace("Mozilla", "a\\r\\nCookie: y").as_bytes()).is_err(), "UA header injection");
         assert!(parse(br#"{"t":"video","page":"file:///C:/x"}"#).is_err() && parse(br#"{"t":"video","page":"https://e.com/","auto":true}"#).is_err());
         assert!(parse(br#"{"t":"handoff","hid":"1","url":"https://e.com/a.zip","name":"a.zip","size":5}"#).is_ok());
         assert!(parse(br#"{"t":"handoff","hid":"1","url":"https://e.com/a.zip","ua":"Mozilla/5.0"}"#).is_ok(), "browser UA");

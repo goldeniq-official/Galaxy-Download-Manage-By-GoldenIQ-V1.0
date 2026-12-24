@@ -99,14 +99,33 @@ async fn w01_the_page_is_sent_as_a_browser_does() {
         assert!(!log.is_empty() && log.iter().all(|q| sent(q) == want), "{page}: {:?}", log.iter().map(sent).collect::<Vec<_>>());
     }
     let link = a.url(&format!("/redirect?token=secret&to={}", pct_encode(&b.url(&file))));
-    for page in [Some("http://page.example/watch?v=1".to_string()), None] {
+    // the last: a page of the link's own site, told in full to that site and only by its origin to the next
+    for (page, want) in [
+        (Some("http://page.example/watch?v=1".to_string()), Some("http://page.example/".to_string())),
+        (None, None),
+        (Some(a.url("/watch?private=1")), Some(a.url("/"))),
+    ] {
         b.clear_log();
-        let want = page.as_ref().map(|_| "http://page.example/".to_string());
         let id = t.engine.add(NewJob { referrer: page, ..t.job(&link) }).unwrap();
         t.engine.run(&id, Unverified::Ask, None).await.unwrap();
         let log = b.log();
         assert!(!log.is_empty() && log.iter().all(|q| sent(q) == want), "{:?}", log.iter().map(sent).collect::<Vec<_>>());
     }
+}
+
+/// a server that gives the file only to a visitor from its page, and one that gives such a visitor the page instead
+#[tokio::test(flavor = "multi_thread")]
+async fn w01_a_server_may_want_the_page_or_not() {
+    let a = fx().await;
+    let t = engine("w01p", quick());
+    for want in ["yes", "no"] {
+        let link = a.url(&format!("/file?size={}&seed=8&page={want}", 3 * MIB));
+        let id = t.engine.add(NewJob { referrer: Some(a.url("/watch")), ..t.job(&link) }).unwrap();
+        let o = t.engine.run(&id, Unverified::Ask, None).await.unwrap();
+        assert_eq!(o.sha256, gdm_fixture::expected_sha256(8, 3 * MIB), "{want}");
+    }
+    let id = t.engine.add(t.job(&a.url("/file?page=yes"))).unwrap();
+    assert!(matches!(t.engine.run(&id, Unverified::Ask, None).await, Err(Fail::Html)), "control: refused without the page");
 }
 
 #[test]

@@ -224,9 +224,14 @@ async fn send(rb: reqwest::RequestBuilder, url: &Url, creds: &Creds, single: &Op
         (Some(w), Some(make)) => {
             let c = make().map_err(Fail::Io)?;
             let req = rb.build().map_err(|e| net_fail(&e))?;
-            crate::winauth::send(&c, req, w, net_fail).await
+            let kept = req.try_clone();
+            let r = crate::winauth::send(&c, req, w, net_fail).await?;
+            match kept {
+                Some(k) => net::follow(&c, k, r, creds).await.map_err(|e| net_fail(&e)),
+                None => Ok(r),
+            }
         }
-        _ => rb.send().await.map_err(|e| net_fail(&e)),
+        _ => net::send(rb, creds).await.map_err(|e| net_fail(&e)),
     }
 }
 
@@ -284,7 +289,7 @@ fn writer(file: Arc<File>, epoch: Arc<AtomicU64>, mut rx: mpsc::Receiver<Chunk>,
     }
 }
 
-pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
+pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
     // L-02: the first connection (the probe, then the first lease) waits for a slot in every shared limit, so
     // the total cap holds even when other jobs already use every slot
     let mut first_permits = Vec::with_capacity(cfg.slots.len());
@@ -343,6 +348,9 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
             continue;
         }
         match http::status(r.status().as_u16(), r.headers()) {
+            // a web page to a visitor who comes from a page, the file to one who does not (SourceForge): once more
+            // without it, and so for the rest of this run
+            Step::Accept if http::content_type(r.headers()).starts_with("text/html") && rq.creds.referrer.take().is_some() => {}
             Step::Accept => break r,
             // the saved redirect target was a short-lived signed link (GitHub release, S3, Drive) that expired:
             // ask the address the user gave again for a fresh one (IDM does the same). The validator and total

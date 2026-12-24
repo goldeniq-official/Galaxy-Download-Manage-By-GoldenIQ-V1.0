@@ -362,6 +362,34 @@ const dl = (o) => ({ id: 1, url: "https://h.test/f/a.zip", finalUrl: "", filenam
   check(!r.streams.some((s) => /post\.m3u8|old\.m3u8x/.test(s.url)), "V1: a POST and a late answer to the page being left are not listed");
 }
 
+// V2: a stream goes to GDM with the page that plays it, that page's title and the browser's User-Agent
+{
+  const S = "https://cdn.test/v/master.m3u8";
+  const go = async (over = {}, msg = {}, sender = {}, title = "Lesson 1\n\u{1F600}\uD83D | Site") => {
+    const w = world(over);
+    w.chrome.tabs.get = async (id) => ({ id, title, url: "https://h.test/watch?v=1" });
+    w.chrome.cookies.getAll = async ({ url }) => (url === S ? [{ name: "k", value: "1" }] : []);
+    w.chrome.webRequest.onBeforeRequest.fns[1]({ tabId: 5, type: "main_frame", method: "GET", url: "https://h.test/watch?v=1" });
+    w.chrome.webRequest.onBeforeRequest.fns[1]({ tabId: 5, type: "xmlhttprequest", method: "GET", url: S, initiator: over.frame ?? "https://h.test" });
+    w.chrome.runtime.onMessage.fns.forEach((f) => f({ t: "video", page: S, tab: 5, media: true, ...msg }, { id: "me", ...sender }, () => {}));
+    await tick();
+    return w.msgs.filter((m) => m.t === "video");
+  };
+  let [v] = await go();
+  check(v.referrer === "https://h.test/watch?v=1" && v.cookie === "k=1" && !!v.ua, `V2: the stream's page, cookie and User-Agent (${JSON.stringify(v)})`);
+  check(v.title === "Lesson 1 \u{1F600} | Site", `V2: the title in whole letters, no line breaks (${JSON.stringify(v.title)})`);
+  [v] = await go({ frame: "https://player.test" });
+  check(v.referrer === "https://player.test/", `V2: an embedded player's own site, not the page around it (${v.referrer})`);
+  [v] = await go({ frame: "null" });
+  check(v.referrer === "https://h.test/watch?v=1", "V2: a sandboxed frame has no site of its own: the tab's page");
+  [v] = await go({}, { page: "https://h.test/watch?v=1", media: undefined });
+  check(!("referrer" in v) && !("title" in v), "V2: a page itself goes without them: yt-dlp knows its title");
+  [v] = await go({ pol: { ...POL, video: true } }, { tab: undefined, page: "https://cdn.test/a.mp4" }, { url: "https://h.test/watch?v=1", tab: { id: 5, url: "https://h.test/watch?v=1", title: "Clip" } });
+  check(v?.referrer === "https://h.test/watch?v=1" && v?.title === "Clip", `V2: the button over a plain <video src>: its page and title (${JSON.stringify(v)})`);
+  const old = await go({ answer: (m) => (m.t === "video" && ("ua" in m || "referrer" in m) ? { ok: false, error: "rejected" } : { ok: true }) });
+  check(old.length === 2 && Object.keys(old[1]).sort().join() === "cookie,page,t", `V2: an older GDM still gets what it knows (${JSON.stringify(old.at(-1))})`);
+}
+
 // ---- downloads that are a form's answer (IDM parity): GDM sends the form once, only on a site the user allowed ----
 {
   const U = "https://h.test/export";

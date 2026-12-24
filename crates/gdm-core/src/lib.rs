@@ -775,7 +775,7 @@ impl Engine {
         for (k, v) in creds.headers_for(&url) {
             rq = rq.header(k.as_str(), v.as_str());
         }
-        let r = rq.send().await.map_err(|e| Fail::Io(e.to_string()))?;
+        let r = net::send(rq, &creds).await.map_err(|e| Fail::Io(e.to_string()))?;
         let st = r.status().as_u16();
         let changed = match st {
             304 => false,
@@ -816,7 +816,7 @@ impl Engine {
             for (k, v) in creds.headers_for(&url) {
                 rq = rq.header(k.as_str(), v.as_str());
             }
-            rq.send()
+            net::send(rq, &creds)
         };
         // (bytes, where they start, size of the whole file); anything but 206 is no preview (a 200 would be the
         // whole file). A server sending more than the range it names, or more than `max`, is cut off, never buffered.
@@ -879,20 +879,16 @@ impl Engine {
         let url = url::Url::parse(new_url).map_err(|e| Fail::Forbidden(format!("bad URL: {e}")))?;
         let policy = Arc::new(net::Policy { allow_private: job.allow_private.iter().filter(|h| !h.is_empty()).cloned().collect() });
         policy.check_url(&url).map_err(|e| Fail::Forbidden(e.0))?;
-        let c = net::client(policy, true, std::time::Duration::from_secs(30)).map_err(Fail::Io)?;
-        let origin = net::origin(&url);
+        let mut creds = net::Creds::new(net::origin(&url), creds.to_vec());
+        creds.referrer = job.referrer.clone();
+        let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref(), None).map_err(Fail::Io)?;
         let hdrs = |mut rq: reqwest::RequestBuilder| {
-            for (k, v) in creds {
-                if net::origin(&url) == origin {
-                    rq = rq.header(k.as_str(), v.as_str());
-                }
+            for (k, v) in creds.headers_for(&url) {
+                rq = rq.header(k, v);
             }
-            if let Some(r) = job.referrer.as_deref().and_then(|p| net::referer(p, &url)) {
-                rq = rq.header("Referer", r);
-            }
-            rq.header("Accept-Encoding", "identity")
+            net::send(rq.header("Accept-Encoding", "identity"), &creds)
         };
-        let r = hdrs(c.get(url.clone()).header("Range", "bytes=0-0")).send().await.map_err(|e| Fail::Io(e.to_string()))?;
+        let r = hdrs(c.get(url.clone()).header("Range", "bytes=0-0")).await.map_err(|e| Fail::Io(e.to_string()))?;
         let st = r.status().as_u16();
         if !(200..300).contains(&st) {
             return Err(match st {
@@ -940,7 +936,7 @@ impl Engine {
                 if b <= a {
                     continue;
                 }
-                let r = hdrs(c.get(url.clone()).header("Range", format!("bytes={a}-{}", b - 1))).send().await.map_err(|e| Fail::Io(e.to_string()))?;
+                let r = hdrs(c.get(url.clone()).header("Range", format!("bytes={a}-{}", b - 1))).await.map_err(|e| Fail::Io(e.to_string()))?;
                 if r.status().as_u16() != 206 {
                     ok = false;
                     break;
@@ -1106,7 +1102,7 @@ impl Engine {
         for (k, v) in creds.headers_for(&u) {
             rq = rq.header(k, v);
         }
-        let r = tokio::time::timeout(std::time::Duration::from_secs(5), rq.send()).await.ok()?.ok()?;
+        let r = tokio::time::timeout(std::time::Duration::from_secs(5), net::send(rq, &creds)).await.ok()?.ok()?;
         if r.status().as_u16() != 200 || net::origin(r.url()) != net::origin(&u) || r.content_length().is_some_and(|n| n > 4096) {
             return None;
         }

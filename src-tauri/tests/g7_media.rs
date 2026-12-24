@@ -374,6 +374,45 @@ async fn f07_real_components_hls_page_and_dash_pair() {
         eprintln!("HLS fMP4 / AAC result: {name}"); // media_job checked the streams with ffprobe (M-06)
     }
 
+    // 4b. a stream picked in the extension's popup: its playlist and every segment are asked for with the page that
+    //     plays it and the browser's own User-Agent, and the file is named after the page, not "v"
+    let headers =
+        |k: &str| -> Vec<Option<String>> { fx.log().iter().map(|q| q.headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())).collect() };
+    let all = |k: &str, want: &str| {
+        let h = headers(k);
+        assert!(!h.is_empty() && h.iter().all(|v| v.as_deref() == Some(want)), "{k}: {h:?}");
+    };
+    let sent = gdm_app::media::Sent {
+        cookie: None,
+        referrer: Some("http://site.example/watch?v=1".into()),
+        title: Some("មេរៀនទី១: Loop".into()),
+        ua: Some("Mozilla/5.0 Test".into()),
+    };
+    gdm_app::media::remember_page(&page, sent);
+    fx.clear_log();
+    let probe = a.media_probe(&page, true).await.unwrap();
+    assert_eq!(probe.title, "មេរៀនទី១: Loop");
+    let pending = lock(&a.media).remove(&probe.token).unwrap();
+    let c = pending.choices[0].clone();
+    let name = a.media_job(&pending, &c, None).await.unwrap();
+    assert!(name.starts_with("មេរៀនទី១_ Loop."), "{name}");
+    all("referer", "http://site.example/");
+    all("user-agent", "Mozilla/5.0 Test");
+    // later (GDM restarted: what the click sent is gone) the address expired: the row still knows its page
+    let id = a.media_add(&pending, &c, None).unwrap();
+    gdm_app::media::remember_page(&page, Default::default());
+    expire(&id, None);
+    fx.clear_log();
+    let parts = gdm_app::media::parts_of(&a.engine, &id).unwrap();
+    a.start(&id, gdm_core::Unverified::Ask);
+    let t = std::time::Instant::now();
+    while a.is_running(&id) {
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "refreshed video did not finish");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(!parts.exists(), "{:?}", a.engine.job(&id));
+    all("referer", "http://site.example/");
+
     // 5. whole files of other types: each result is really what its name says (an MP4 was saved as .mkv, WebM
     //    sound as .opus, and an AVI failed after it was all downloaded)
     //    the last two: the page calls an MP4 something else, and names a type GDM does not know

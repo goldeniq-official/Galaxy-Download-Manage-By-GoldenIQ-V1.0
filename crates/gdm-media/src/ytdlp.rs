@@ -46,11 +46,12 @@ fn http_url(s: &str) -> Option<url::Url> {
 /// Needs yt-dlp >= 2024.10.22 (first release with `--no-plugin-dirs`); an older one stops on the
 /// unknown option, which fails safe.
 pub fn ytdlp_args(url: &str, proxy: &str) -> Result<Vec<String>, String> {
-    ytdlp_args_with(url, proxy, None)
+    ytdlp_args_with(url, proxy, None, None, None)
 }
 
-/// `ytdlp_args` plus `--cookies <file>` when the browser sent a cookie with this handoff (`CookieFile`)
-pub fn ytdlp_args_with(url: &str, proxy: &str, cookies: Option<&CookieFile>) -> Result<Vec<String>, String> {
+/// `ytdlp_args` plus what the browser sent with this handoff: `--cookies <file>` (`CookieFile`), the Referer for the
+/// address (yt-dlp repeats it in every format's headers) and the browser's User-Agent
+pub fn ytdlp_args_with(url: &str, proxy: &str, cookies: Option<&CookieFile>, referer: Option<&str>, ua: Option<&str>) -> Result<Vec<String>, String> {
     let url = http_url(url).ok_or("bad-url")?;
     if !proxy.is_empty() {
         let p = url::Url::parse(proxy).map_err(|_| "bad-proxy")?;
@@ -81,6 +82,13 @@ pub fn ytdlp_args_with(url: &str, proxy: &str, cookies: Option<&CookieFile>) -> 
     let mut out: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     if let Some(p) = cookie_path {
         out.extend(["--cookies".to_string(), p.to_string()]);
+    }
+    // one argument each ("--x=value"): a value can never be read as an option
+    if let Some(r) = referer {
+        out.push(format!("--referer={}", http_url(r).ok_or("bad-url")?));
+    }
+    if let Some(u) = ua.filter(|u| !u.trim().is_empty() && !u.chars().any(char::is_control)) {
+        out.push(format!("--user-agent={u}"));
     }
     out.extend(["--".to_string(), url.to_string()]); // M-01: everything after "--" is a URL, never an option
     Ok(out)
@@ -439,7 +447,7 @@ pub fn choices(info: &Info) -> Vec<Choice> {
         }
     };
     let est = |v: &Format, a: Option<&Format>| match a {
-        Some(a) => v.filesize.zip(a.filesize).map(|(x, y)| x + y),
+        Some(a) => v.filesize.zip(a.filesize).map(|(x, y)| x.saturating_add(y)),
         None => v.filesize,
     };
     let mut out = Vec::new();
@@ -673,13 +681,22 @@ www.site.example	FALSE	/	TRUE	0	pref	x=y
         assert!(std::fs::read_to_string(&p).unwrap().contains("www.site.example	FALSE	/	TRUE	0	sid	a1"));
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&p).unwrap().permissions()) & 0o777, 0o600);
-        let a = ytdlp_args_with("https://www.site.example/watch?v=1", "", Some(&c)).unwrap();
+        let a = ytdlp_args_with("https://www.site.example/watch?v=1", "", Some(&c), None, None).unwrap();
         let i = a.iter().position(|x| x == "--cookies").unwrap();
         assert_eq!((a[i + 1].as_str(), a[i + 2].as_str()), (p.to_str().unwrap(), "--"));
         assert!(!a.iter().any(|x| x == "--cookies-from-browser"));
         drop(c);
         assert!(!p.exists(), "deleted on drop");
         assert!(CookieFile::create(&dir, "file:///x", "a=1").is_err());
+    }
+
+    #[test]
+    fn the_page_that_plays_a_stream_and_the_browser_go_as_one_argument_each() {
+        let f = |r, u| ytdlp_args_with("https://cdn.example/m.m3u8", "", None, r, u);
+        let a = f(Some("https://site.example/"), Some("--exec=calc")).unwrap();
+        assert!(a.ends_with(&["--referer=https://site.example/", "--user-agent=--exec=calc", "--", "https://cdn.example/m.m3u8"].map(String::from)));
+        assert_eq!(f(Some("file:///x"), None), Err("bad-url".into()));
+        assert_eq!(f(None, Some("a\r\nCookie: x")).unwrap(), ytdlp_args("https://cdn.example/m.m3u8", "").unwrap());
     }
 
     #[test]

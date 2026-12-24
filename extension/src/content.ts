@@ -178,8 +178,9 @@ void (async () => {
     e.stopPropagation();
     if (!e.isTrusted || !target) return; // a page script cannot click it for the user
     const src = target.currentSrc || target.src;
-    const page = /^https?:/i.test(src) ? src : location.href;
-    void chrome.runtime.sendMessage({ t: "video", page }).catch(() => {});
+    // the file itself, unless the tab shows just that file: then there is no page around it
+    const media = /^https?:/i.test(src) && src !== location.href;
+    void chrome.runtime.sendMessage({ t: "video", page: media ? src : location.href, media }).catch(() => {});
     hideAt = Date.now();
   });
 })();

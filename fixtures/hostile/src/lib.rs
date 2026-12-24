@@ -201,6 +201,9 @@ impl Fixture {
         let range = hdr("range").and_then(parse_range);
         let head_only = method == "HEAD";
         match path {
+            // page=yes: only to a visitor from a page (hotlink protection); page=no: a visitor from a page gets the
+            // web page (SourceForge)
+            "/file" if qp.get("page").is_some_and(|p| (*p == "yes") != hdr("referer").is_some()) => html(s, "the page").await,
             "/file" => {
                 let etag = format!("\"s{seed}-{size}\"");
                 if hdr("if-none-match") == Some(etag.as_str()) {
