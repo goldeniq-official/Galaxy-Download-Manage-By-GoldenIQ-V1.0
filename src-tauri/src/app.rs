@@ -1116,6 +1116,9 @@ impl App {
                 }
             });
         }
+        if r.is_ok() {
+            crate::offline::job_done(self, id); // a grabber's saved pages link to it now
+        }
         let queue = lock(&self.engine.store).queue_of(id);
         if let Some(q) = queue {
             let sync = self.queue_defs().iter().any(|d| d.id == q && d.sync);

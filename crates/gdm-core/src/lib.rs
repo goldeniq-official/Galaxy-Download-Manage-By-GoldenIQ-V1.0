@@ -16,6 +16,7 @@ pub mod limiter;
 mod macacl;
 pub mod name;
 pub mod net;
+pub mod offline;
 pub mod relay;
 pub mod sched;
 pub mod seg;

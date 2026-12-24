@@ -189,6 +189,7 @@ impl App {
     async fn grab_round_inner(self: &std::sync::Arc<Self>, qid: &str, pid: &str, gen: u64) -> Result<(), String> {
         let first = load(self, pid)?;
         let mut found = None;
+        let mut pages = vec![];
         let mut explored = Ok(());
         if first.round != "checked" && self.round_live(qid, gen) {
             let mut cfg = first.cfg.clone();
@@ -199,7 +200,10 @@ impl App {
                     cfg.creds_path = path;
                     match crate::grab_crawl(cfg).await {
                         Ok(rep) if rep.stop == "cancel" => return Ok(()), // the queue was stopped
-                        Ok(rep) => found = Some(rep.files),
+                        Ok(mut rep) => {
+                            pages = std::mem::take(&mut rep.saved);
+                            found = Some(rep.files);
+                        }
                         Err(e) => explored = Err(e),
                     }
                 }
@@ -234,6 +238,18 @@ impl App {
             }
         }
         save(self, &mut p)?;
+        // the offline copy: new pages are saved again; else the new downloads join the pages already saved
+        let linked: Vec<(String, String)> = p.files.iter().filter_map(|i| Some((i.f.url.clone(), i.job.clone()?))).collect();
+        if pages.is_empty() {
+            crate::offline::add_files(self, pid, linked);
+        } else {
+            let (app, pid, dir) = (self.clone(), pid.to_string(), p.dir.clone());
+            let (gen, busy) = (crate::offline::ticket(), crate::offline::hold());
+            std::thread::spawn(move || {
+                let _b = busy;
+                crate::offline::keep(&app, &pid, gen, &dir, pages, linked)
+            });
+        }
         explored
     }
 }

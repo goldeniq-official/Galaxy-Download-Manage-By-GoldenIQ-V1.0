@@ -13,6 +13,7 @@ pub mod grabproj;
 pub mod hook;
 pub mod import;
 pub mod media;
+pub mod offline;
 pub mod os;
 pub mod pipe;
 pub mod popup;
@@ -628,6 +629,9 @@ static GRAB_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 static GRAB_PROGRESS: Mutex<Option<gdm_core::grab::Progress>> = Mutex::new(None);
 /// the folder chosen with the native picker (X-01: no path ever comes from the WebView)
 static GRAB_DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+/// the wizard's last exploration's pages (start page as typed, pages), for its offline copy at Add; a new
+/// exploration replaces them, Add takes them
+static GRAB_PAGES: Mutex<Option<(String, Vec<gdm_core::offline::Page>)>> = Mutex::new(None);
 
 fn grab_dir() -> std::path::PathBuf {
     lock(&GRAB_DIR).clone().unwrap_or_else(|| app::downloads_dir().join("Grabber"))
@@ -655,7 +659,14 @@ async fn grab_run(
         app.login_set(folder.as_str(), u, password.as_deref().unwrap_or(""))?;
     }
     (cfg.creds, cfg.creds_path) = grab_login(&app, &cfg.start, user, password)?;
-    grab_crawl(cfg).await
+    let start = cfg.start.trim().to_string();
+    *lock(&GRAB_PAGES) = None;
+    let mut rep = grab_crawl(cfg).await?;
+    let pages = std::mem::take(&mut rep.saved);
+    if !pages.is_empty() {
+        *lock(&GRAB_PAGES) = Some((start, pages));
+    }
+    Ok(rep)
 }
 
 /// the Basic login for a crawl and the folder it goes to: the one typed (the start page's origin, W-01), else a
@@ -751,6 +762,27 @@ fn grab_add(app: A, files: Vec<gdm_core::grab::Found>, start_url: String, keep: 
     let (jobs, held) = gdm_core::grab::jobs(&files, &dir, keep, host.as_deref()).map_err(|e| e.code())?;
     let ids = app.engine.add_many(jobs, true).map_err(|e| e.code())?;
     drop(held);
+    // the offline copy: the pages of the exploration just made, with every download they may link to
+    let pages = lock(&GRAB_PAGES).take_if(|(s, _)| s == start_url.trim()).map(|(_, p)| p);
+    let added: Vec<(String, String)> = files.iter().map(|f| f.url.clone()).zip(ids.iter().cloned()).collect();
+    let set = proj.as_ref().map(|p| p.id.clone());
+    let a2 = app.inner().clone();
+    match (pages, set) {
+        (Some(pages), set) => {
+            let set = set.unwrap_or_else(offline::new_set);
+            let mut linked: Vec<(String, String)> =
+                proj.as_ref().map(|p| p.files.iter().filter_map(|i| Some((i.f.url.clone(), i.job.clone()?))).collect()).unwrap_or_default();
+            linked.extend(added);
+            let top = dir.clone();
+            let (gen, busy) = (offline::ticket(), offline::hold());
+            std::thread::spawn(move || {
+                let _b = busy;
+                offline::keep(&a2, &set, gen, &top, pages, linked)
+            });
+        }
+        (None, Some(set)) => offline::add_files(&a2, &set, added),
+        (None, None) => {}
+    }
     if let Some(p) = &mut proj {
         let made: std::collections::HashMap<&str, &String> = files.iter().map(|f| f.url.as_str()).zip(&ids).collect();
         for i in p.files.iter_mut() {
@@ -826,6 +858,7 @@ fn grab_project_save(
 #[tauri::command]
 fn grab_project_delete(app: A, id: String) -> R<()> {
     let _g = grabproj::lock();
+    offline::forget(&app, &id);
     grabproj::delete(&app, &id)
 }
 

@@ -26,6 +26,9 @@ httpdate = "1"
 getrandom = "0.3"
 gdm-auth = { path = "../gdm-auth" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# the grabber's offline copy (offline.rs): both already in the tree through tauri (dom_query: html5ever 0.40)
+dom_query = { version = "0.29", default-features = false }
+cssparser = "0.38"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process", "std"] }

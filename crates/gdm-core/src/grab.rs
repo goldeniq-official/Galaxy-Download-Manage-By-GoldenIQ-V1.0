@@ -90,6 +90,8 @@ pub struct Config {
     pub min_size: u64,
     pub max_size: u64,
     pub files_site_only: bool,
+    /// step 2: keep every page explored, for its offline copy (offline.rs)
+    pub offline: bool,
     pub limits: Limits,
 }
 
@@ -115,6 +117,7 @@ impl Default for Config {
             min_size: 0,
             max_size: 0,
             files_site_only: false,
+            offline: false,
             limits: Limits::default(),
         }
     }
@@ -159,6 +162,10 @@ pub struct Report {
     /// done | pages | requests | bytes | time | urls | cancel
     pub stop: String,
     pub skipped: Vec<Skip>,
+    /// the pages explored (`Config::offline`), for the app to save; never sent to the UI. ponytail: held in memory,
+    /// at most the byte budget (100 MB by default); spill to disk if that budget is raised a lot
+    #[serde(skip)]
+    pub saved: Vec<crate::offline::Page>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1082,6 +1089,9 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
             Fetched::Html(u, h) => (u, h),
         };
         run.r.pages += 1;
+        if c.offline {
+            run.r.saved.push(crate::offline::Page { url: page.to_string(), asked: it.url.to_string(), html: html.clone() });
+        }
         // where the page really is after redirects: the start site resets the other-site count
         let here = if run.scope(&page) == Some(true) { 0 } else { it.other.max(1) };
         for l in links(&html, &page, c.js) {

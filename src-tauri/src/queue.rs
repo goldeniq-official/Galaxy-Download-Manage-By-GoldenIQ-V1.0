@@ -359,6 +359,10 @@ impl App {
     }
 
     async fn queue_finished(self: &Arc<Self>, def: &Queue) {
+        // a grabber's saved pages link to every file that ended before the action when done (shutdown...) runs
+        if crate::offline::pending() {
+            tokio::task::block_in_place(|| crate::offline::flush(self));
+        }
         let (last_file, completed) = {
             let mut qs = lock(&self.qstate);
             let s = qs.entry(def.id.clone()).or_default();
@@ -426,6 +430,9 @@ impl App {
             return;
         }
         let action = st.action.clone().unwrap_or_default();
+        if crate::offline::pending() {
+            tokio::task::block_in_place(|| crate::offline::flush(self)); // the last saved pages, before it
+        }
         let r = if action == "exit" {
             self.finishing.store(false, Ordering::SeqCst);
             crate::request_quit();

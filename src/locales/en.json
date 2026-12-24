@@ -673,7 +673,9 @@
     "rememberS": "Kept as a site login for this site (Windows Credential Manager), so the project can explore again later",
     "open": "Open",
     "del": "Delete project (its downloads stay)",
-    "schedule": "Schedule…"
+    "schedule": "Schedule…",
+    "offline": "Save the pages too, with links made local (offline browsing)",
+    "offlineS": "Pages go next to their files, in the site’s folders. Links point to the files once they are downloaded; scripts and anything that would load from the Internet are left out"
   },
   "win": {
     "min": "Minimise",

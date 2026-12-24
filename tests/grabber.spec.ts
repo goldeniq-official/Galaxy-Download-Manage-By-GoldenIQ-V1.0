@@ -186,3 +186,23 @@ test("g9 grabber project schedule (IDM parity): its own queue, two tries per fil
   await expect(page.locator("nav.rail")).toContainText("Grabber projects");
   await page.screenshot({ path: path.join(SHOTS, "project-rail-en-dark.png") });
 });
+
+test("g9 grabber offline copy (IDM parity): saving the pages needs the site's folders, and goes to the crawl", async ({ page }) => {
+  await open(page, "scene=states&lang=en&theme=dark");
+  await wizard(page);
+  await next(page);
+  const keep = page.getByRole("checkbox", { name: /Keep the site's folder structure/ });
+  const off = page.getByRole("checkbox", { name: /Save the pages too/ });
+  await expect(keep).toHaveAttribute("aria-checked", "false");
+  await off.click();
+  await expect(keep).toHaveAttribute("aria-checked", "true");
+  await keep.click();
+  await expect(off).toHaveAttribute("aria-checked", "false");
+  await off.click();
+  await page.screenshot({ path: path.join(SHOTS, "offline-step2-en-dark.png") });
+  for (let i = 0; i < 3; i++) await next(page);
+  await expect.poll(async () => ((await calls(page, "grab_run")).at(-1)?.cfg as { offline?: boolean } | undefined)?.offline).toBe(true);
+  await expect(page.locator(".modal .mfoot .btn-p")).toContainText("Add");
+  await page.locator(".modal .mfoot .btn-p").click();
+  await expect.poll(async () => (await calls(page, "grab_add")).at(-1)?.keep).toBe(true);
+});

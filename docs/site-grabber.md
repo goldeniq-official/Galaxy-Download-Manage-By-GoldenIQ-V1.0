@@ -43,9 +43,17 @@
 
 ចុច **ឈប់ជួរ** ពេលកំពុងរុករក ⇒ ការរុករកឈប់។ បើរុករកមិនបាន (គេហទំព័រ login ឬថត) GDM ប្រាប់ ហើយឯកសារដែលបានធីកនៅតែទាញយក។
 
+## ច្បាប់ចម្លងសម្រាប់មើលក្រៅបណ្ដាញ
+
+ជំហានទី ២: **រក្សាទុកទំព័រផងដែរ ដោយប្តូរ link ទៅឯកសារក្នុងកុំព្យូទ័រ** (ត្រូវការ «រក្សារចនាសម្ព័ន្ធថត»)។
+- ទំព័រដែលបានរុករកត្រូវបានរក្សាទុកភ្លាមៗ នៅជាមួយឯកសាររបស់វា (`index.html`, `about.html` ...)។ Link ទៅទំព័រផ្សេងប្រើបានភ្លាម; link ទៅឯកសារប្តូរទៅជាឯកសារក្នុងកុំព្យូទ័រ ពេលវាទាញយករួច (មុនសកម្មភាពពេលជួរចប់ ឧ. បិទកុំព្យូទ័រ)។
+- Link ទៅគេហទំព័រផ្សេង នៅតែជាអាសយដ្ឋានលើអ៊ីនធឺណិត។ Stylesheet ដែលបានទាញយក ត្រូវដាក់ចូលក្នុងទំព័រ។
+- **សុវត្ថិភាព:** script, iframe, plugin, កម្មវិធីព្រឹត្តិការណ៍ (`on...`) និងអ្វីទាំងអស់ដែលនឹងផ្ទុកពីអ៊ីនធឺណិត ឬពីកុំព្យូទ័រផ្សេង (`file://`, `\\server`) ត្រូវដកចេញ; ទំព័រមាន CSP និង Mark of the Web។
+- ឯកសារដែលមានស្រាប់ក្នុងថតនោះ ហើយមិនមែនជាទំព័រដែល GDM បានរក្សាទុក មិនត្រូវសរសេរជាន់ទេ (ទំព័រទទួលឈ្មោះ `name_2.html`)។
+
 ## អ្វីដែលមិនទាន់មាន (កំណែនេះ)
 
-បម្លែង link ទៅជា local (មើលក្រៅបណ្ដាញ), ការ render JavaScript, login តាម browser (cookie)/Digest។ (កត់ក្នុង `docs/decisions.md`)
+ការ render JavaScript, login តាម browser (cookie)/Digest, ទំព័រដែលមិនមែន UTF-8 (អក្សរអាចខូច)។ (កត់ក្នុង `docs/decisions.md`)
 
 ---
 
@@ -93,6 +101,14 @@ Step 4 has **Minimum file size (KB)** and **Maximum file size (MB)** (0 = none).
 
 **Stop queue** while it explores stops the exploring. If exploring fails (the site, its login or its folder), GDM says so and the ticked files still download.
 
+## Offline copy
+
+Step 2: **Save the pages too, with links made local (offline browsing)** (needs "Keep the site's folder structure").
+- The pages explored are saved at once, next to their files (`index.html`, `about.html`...). Links between pages work at once; a link to a file points to it on disk once it is downloaded (before a queue's action when done, such as shutdown).
+- Links to other sites stay web addresses. A stylesheet that was downloaded is put into the page.
+- **Safety:** scripts, frames, plugins, event handlers (`on...`) and anything that would load from the Internet or from another computer (`file://`, `\\server`) are left out; pages carry a CSP and the Mark of the Web.
+- A file already in that folder that is not a page GDM saved is never overwritten (the page is saved as `name_2.html`).
+
 ## Not in this version
 
-Converting links for offline browsing, rendering JavaScript, browser (cookie) or Digest logins. (Recorded in `docs/decisions.md`.)
+Rendering JavaScript, browser (cookie) or Digest logins, pages not in UTF-8 (their text may break). (Recorded in `docs/decisions.md`.)

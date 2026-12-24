@@ -1521,6 +1521,8 @@ version = "1.0.0"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "cssparser 0.38.0",
+ "dom_query 0.29.0",
  "futures-util",
  "gdm-auth",
  "gdm-fixture",

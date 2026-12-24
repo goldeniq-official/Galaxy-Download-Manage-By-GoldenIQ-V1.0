@@ -39,6 +39,7 @@ const DEFAULTS: GrabConfig = {
   min_size: 0,
   max_size: 0,
   files_site_only: false,
+  offline: false,
 };
 
 function Check({ on, set, label, sub }: { on: boolean; set: (v: boolean) => void; label: string; sub?: string }) {
@@ -301,7 +302,8 @@ export function GrabberDialog({ project }: { project?: string }) {
               </button>
             </span>
           </label>
-          <Check on={keep} set={setKeep} label={t("grab.keep")} sub={t("grab.keepS")} />
+          <Check on={keep} set={(v) => { setKeep(v); if (!v) set("offline")(false); }} label={t("grab.keep")} sub={t("grab.keepS")} />
+          <Check on={c.offline} set={(v) => { set("offline")(v); if (v) setKeep(true); }} label={t("grab.offline")} sub={t("grab.offlineS")} />
           <Check on={startNow} set={setStartNow} label={t("grab.startNow")} sub={t("grab.startNowS")} />
         </>
       )}
