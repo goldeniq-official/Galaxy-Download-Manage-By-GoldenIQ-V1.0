@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: RPL-1.5
 //! A page's bytes read as the browser reads them (WHATWG order): a byte order mark, then the charset the server
 //! named, then a `<meta>` in the first 1024 bytes; with none, UTF-8 when the bytes are valid UTF-8, else
 //! windows-1252. ponytail: no content sniffing (chardetng) and query strings stay UTF-8-encoded; add both when
