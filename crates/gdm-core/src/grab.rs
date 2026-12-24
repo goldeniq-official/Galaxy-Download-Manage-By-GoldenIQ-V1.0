@@ -91,7 +91,7 @@ pub struct Config {
     pub creds_path: String,
     /// a browser login's cookies, for the start page's origin: each request gets those of its own path
     #[serde(skip)]
-    pub cookies: Vec<net::Cookie>,
+    pub cookies: std::sync::Arc<[net::Cookie]>,
     pub avoid: String,
     /// step 3: explore
     pub depth: u32,
@@ -130,7 +130,7 @@ impl Default for Config {
             typed: true,
             creds: vec![],
             creds_path: String::new(),
-            cookies: vec![],
+            cookies: Default::default(),
             avoid: String::new(),
             depth: 3,
             other_depth: 0,
@@ -821,9 +821,6 @@ impl Run<'_> {
             for (k, v) in self.creds.headers_for(u) {
                 req = req.header(k, v);
             }
-            if let (Some(h), true) = (net::cookie_header(&self.c.cookies, u.path()), self.creds.origin.as_ref() == Some(&net::origin(u))) {
-                req = req.header("cookie", h);
-            }
             // the browser's User-Agent of a browser login (a session may be bound to it), to its origin only
             if let (Some(ua), true) = (&self.creds.ua, self.creds.origin.as_ref() == Some(&net::origin(u))) {
                 req = req.header("user-agent", ua.as_str());
@@ -1050,12 +1047,14 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
     c.start = start.to_string();
     let policy = Policy { allow_private: if c.typed { vec![start.host_str().unwrap_or("").to_string()] } else { vec![] } };
     policy.check_url(&start).map_err(|e| format!("forbidden: {}", e.0))?;
+    let mut creds = Creds::new(net::origin(&start), c.creds.clone());
+    creds.cookies = c.cookies.clone();
     let client = net::client_manual(
         Arc::new(policy.clone()),
         Duration::from_secs(30),
         Some(&format!("GalaxyDownloadManager/{} (site grabber)", env!("CARGO_PKG_VERSION"))),
+        creds.jar(),
     )?;
-    let creds = Creds::new(net::origin(&start), c.creds.clone());
     let avoid = list(&c.avoid);
     let start_dir = {
         let p = start.path();

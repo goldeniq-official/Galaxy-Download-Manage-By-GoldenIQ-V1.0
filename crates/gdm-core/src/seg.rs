@@ -292,10 +292,10 @@ pub async fn download(rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
         first_permits.push(s.clone().acquire_owned().await.map_err(|e| Fail::Io(e.to_string()))?);
     }
     let t0 = Instant::now();
-    let client = net::client_ua(rq.policy.clone(), true, cfg.read_timeout, cfg.user_agent.as_deref()).map_err(Fail::Io)?;
+    let client = net::client_ua(rq.policy.clone(), true, cfg.read_timeout, cfg.user_agent.as_deref(), rq.creds.jar()).map_err(Fail::Io)?;
     let single: Option<Single> = rq.creds.windows.is_some().then(|| {
-        let (p, t, ua) = (rq.policy.clone(), cfg.read_timeout, cfg.user_agent.clone());
-        Arc::new(move || net::client_single(p.clone(), t, ua.as_deref())) as Single
+        let (p, t, ua, jar) = (rq.policy.clone(), cfg.read_timeout, cfg.user_agent.clone(), rq.creds.jar());
+        Arc::new(move || net::client_single(p.clone(), t, ua.as_deref(), jar.clone())) as Single
     });
     rq.policy.check_url(&rq.url).map_err(|e| Fail::Forbidden(e.0))?;
     let resume = rq.resume.clone();

@@ -189,6 +189,7 @@ export function GrabberDialog({ project }: { project?: string }) {
     }
     if (logged.current?.start === start) return void run();
     setErr("");
+    logged.current = null; // a new login window ends the earlier login (its token is no longer valid)
     try {
       await api.grabBrowserOpen(start, loginPage.trim());
       setWaiting(true);

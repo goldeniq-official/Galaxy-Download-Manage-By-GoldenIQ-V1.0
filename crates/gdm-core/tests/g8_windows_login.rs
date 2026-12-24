@@ -199,7 +199,7 @@ async fn windows_login_per_connection_segments_and_no_leak() {
     let copy = held.clone().unwrap();
     gdm_core::net::revoke_windows(&mut held);
     let policy = Arc::new(gdm_core::net::Policy { allow_private: vec!["127.0.0.1".into()] });
-    let c = gdm_core::net::client_single(policy, std::time::Duration::from_secs(10), None).unwrap();
+    let c = gdm_core::net::client_single(policy, std::time::Duration::from_secs(10), None, None).unwrap();
     let req = c.get(&url).build().unwrap();
     let r = gdm_core::winauth::send(&c, req, &copy, |e| Fail::Io(e.to_string())).await.unwrap();
     assert_eq!(r.status().as_u16(), 401);

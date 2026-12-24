@@ -225,39 +225,59 @@ pub fn tls_config(alpn: &[&[u8]]) -> Result<rustls::ClientConfig, rustls::Error>
 /// `h1_only`: the segmenter uses one TCP per segment like IDM (G3: over h2 all segments became streams on one
 /// TCP, 9.9 MB/s). Otherwise h2 is offered by ALPN.
 pub fn client(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration) -> Result<reqwest::Client, String> {
-    client_ua(policy, h1_only, read_timeout, None)
+    client_ua(policy, h1_only, read_timeout, None, None)
+}
+
+/// a browser login's cookies (site grabber), as reqwest asks for them: on every request and on every redirect hop,
+/// each address getting those of its own path (RFC 6265 §5.4), its origin only. A Cookie header set on the request
+/// itself would be carried unchanged through a redirect, so these never go in one. Nothing a server sets is kept.
+pub type Jar = Arc<Cookies>;
+pub struct Cookies(Origin, Arc<[Cookie]>);
+impl reqwest::cookie::CookieStore for Cookies {
+    fn set_cookies(&self, _: &mut dyn Iterator<Item = &reqwest::header::HeaderValue>, _: &Url) {}
+    fn cookies(&self, u: &Url) -> Option<reqwest::header::HeaderValue> {
+        (origin(u) == self.0).then(|| cookie_header(&self.1, u.path())).flatten().and_then(|h| h.parse().ok())
+    }
 }
 
 pub const DEFAULT_UA: &str = concat!("GalaxyDownloadManager/", env!("CARGO_PKG_VERSION"));
 
 /// `client` with a User-Agent (None = GDM's own, never empty)
-pub fn client_ua(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, String> {
-    build(policy, h1_only, read_timeout, ua, true)
+pub fn client_ua(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration, ua: Option<&str>, jar: Option<Jar>) -> Result<reqwest::Client, String> {
+    build(policy, h1_only, read_timeout, ua, true, jar)
 }
 
 /// one connection at most (HTTP/1.1, one idle connection kept): NTLM / Negotiate bind the login to the connection,
 /// so every leg of a handshake must reuse it (crate::winauth); a fresh client per request
-pub fn client_single(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, String> {
-    build_with(policy, true, read_timeout, ua, true, 1, true)
+pub fn client_single(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>, jar: Option<Jar>) -> Result<reqwest::Client, String> {
+    build_with(policy, true, read_timeout, ua, true, 1, true, jar)
 }
 
 /// a form sent once (a POST download, IDM parity): HTTP/1.1, no connection kept or reused, redirects returned to
 /// the caller, and no retry by reqwest at all (its default sends a request again on some protocol refusals; a
 /// form must go out once). A fresh client per form.
 pub fn client_once(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, String> {
-    build_with(policy, true, read_timeout, ua, false, 0, false)
+    build_with(policy, true, read_timeout, ua, false, 0, false, None)
 }
 
 /// the same client, but redirects are returned to the caller (site grabber F09: every hop is checked against
 /// the project's scope, avoid list and robots.txt before it is requested; the caller applies `redirect_ok`)
-pub fn client_manual(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>) -> Result<reqwest::Client, String> {
-    build(policy, false, read_timeout, ua, false)
+pub fn client_manual(policy: Arc<Policy>, read_timeout: Duration, ua: Option<&str>, jar: Option<Jar>) -> Result<reqwest::Client, String> {
+    build(policy, false, read_timeout, ua, false, jar)
 }
 
-fn build(policy: Arc<Policy>, h1_only: bool, read_timeout: Duration, ua: Option<&str>, follow: bool) -> Result<reqwest::Client, String> {
-    build_with(policy, h1_only, read_timeout, ua, follow, crate::seg::MAX_CONNS, true)
+fn build(
+    policy: Arc<Policy>,
+    h1_only: bool,
+    read_timeout: Duration,
+    ua: Option<&str>,
+    follow: bool,
+    jar: Option<Jar>,
+) -> Result<reqwest::Client, String> {
+    build_with(policy, h1_only, read_timeout, ua, follow, crate::seg::MAX_CONNS, true, jar)
 }
 
+#[allow(clippy::too_many_arguments)] // one private builder behind the named ones above
 fn build_with(
     policy: Arc<Policy>,
     h1_only: bool,
@@ -266,6 +286,7 @@ fn build_with(
     follow: bool,
     idle: usize,
     retry: bool,
+    jar: Option<Jar>,
 ) -> Result<reqwest::Client, String> {
     let tls = tls_config(if h1_only { &[b"http/1.1"] } else { &[b"h2", b"http/1.1"] }).map_err(|e| e.to_string())?;
     let p2 = policy.clone();
@@ -300,6 +321,9 @@ fn build_with(
     if !retry {
         b = b.retry(reqwest::retry::never());
     }
+    if let Some(j) = jar {
+        b = b.cookie_provider(j);
+    }
     b.build().map_err(|e| e.to_string())
 }
 
@@ -327,6 +351,9 @@ pub struct Creds {
     pub digest: Option<Arc<Digest>>,
     /// Windows login (NTLM / Negotiate) to the job's own server: every request on its own connection (crate::winauth)
     pub windows: Option<Arc<WinLogin>>,
+    /// a browser login's cookies (site grabber): each request of the origin gets those of its own path, redirects
+    /// and resumes included (RFC 6265 §5.4); one list shared by every file of an exploration
+    pub cookies: Arc<[Cookie]>,
 }
 
 /// a cookie of a browser login, for the start page's origin (its domain, Secure and expiry were checked when it
@@ -393,7 +420,7 @@ impl Creds {
     /// split a "User-Agent" pair out of credential headers (the browser handoff carries it with the cookie)
     pub fn new(origin: Origin, headers: Vec<(String, String)>) -> Creds {
         let (ua, headers): (Vec<_>, Vec<_>) = headers.into_iter().partition(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
-        Creds { origin: Some(origin), headers, ua: ua.into_iter().next().map(|(_, v)| v), digest: None, windows: None }
+        Creds { origin: Some(origin), headers, ua: ua.into_iter().next().map(|(_, v)| v), digest: None, windows: None, cookies: Default::default() }
     }
 
     /// every header for a GET of `u` (nothing for another origin)
@@ -414,6 +441,14 @@ impl Creds {
             v.push(("Authorization".into(), gdm_auth::authorization(&d.challenge, &d.user, &d.pass, "GET", &uri, n, &d.cnonce)));
         }
         v
+    }
+
+    /// the browser login's cookies for the clients of this job (None: it has none)
+    pub fn jar(&self) -> Option<Jar> {
+        match (&self.origin, self.cookies.is_empty()) {
+            (Some(o), false) => Some(Arc::new(Cookies(o.clone(), self.cookies.clone()))),
+            _ => None,
+        }
     }
 
     pub fn for_url(&self, u: &Url) -> &[(String, String)] {
@@ -467,5 +502,23 @@ mod cookie_tests {
         assert_eq!(cookie_header(&jar, "/docs").as_deref(), Some("sid=public"), "/docs/ does not match /docs");
         assert_eq!(cookie_header(&[c("a", "1", "")], "/x").as_deref(), Some("a=1"), "no path: /");
         assert_eq!(cookie_header(&[c("a", "1", "/m/")], "/x"), None);
+    }
+
+    /// a download gets them by the address of each request: a redirect to another folder of the site, or to
+    /// another site, does not carry a folder's cookie along
+    #[test]
+    fn a_downloads_requests_get_the_cookies_of_their_own_path() {
+        let c = |n: &str, p: &str| Cookie { name: n.into(), value: "1".into(), path: p.into() };
+        let u = |s: &str| url::Url::parse(s).unwrap();
+        let mut cr = super::Creds::new(super::origin(&u("https://e.com/m/a.zip")), vec![]);
+        cr.cookies = vec![c("site", "/"), c("m", "/m/")].into();
+        use reqwest::cookie::CookieStore;
+        let jar = cr.jar().unwrap();
+        let cookie = |s: &str| jar.cookies(&u(s)).map(|v| v.to_str().unwrap().to_string());
+        assert!(cr.headers_for(&u("https://e.com/m/a.zip")).is_empty(), "never a fixed Cookie header");
+        assert_eq!(cookie("https://e.com/m/a.zip").as_deref(), Some("m=1; site=1"));
+        assert_eq!(cookie("https://e.com/public/a.zip").as_deref(), Some("site=1"), "redirected to another folder");
+        assert_eq!(cookie("https://cdn.e.com/m/a.zip"), None, "redirected to another host");
+        assert_eq!(cookie("http://e.com/m/a.zip"), None, "never over http");
     }
 }

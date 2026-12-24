@@ -1410,7 +1410,8 @@ impl App {
         // again until the download starts (a copied link must not leave empty category folders behind)
         let made = !dir.exists();
         std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
-        let id = self.engine.add(NewJob { url: nj_url.into(), dir: dir.clone(), name, referrer, creds, sha256: None, typed });
+        let id =
+            self.engine.add(NewJob { url: nj_url.into(), dir: dir.clone(), name, referrer, creds, cookies: Default::default(), sha256: None, typed });
         if made && (!start || id.is_err()) {
             let _ = std::fs::remove_dir(&dir);
         }
@@ -1605,9 +1606,9 @@ impl App {
     /// old one removed (a folder that is refused must not cost the user the download)
     pub async fn relocate(self: &Arc<Self>, id: &str, dir: PathBuf, name: String) -> Result<String, String> {
         let j = self.engine.job(id).map_err(|e| e.code())?;
-        // the browser's cookie follows the job; a login is applied again by `start` (never copied)
-        let creds: Vec<(String, String)> =
-            self.engine.creds_of(id).into_iter().filter(|(k, _)| k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("user-agent")).collect();
+        // the browser's cookie follows the job (read before a rename in place removes the old one); a login is
+        // applied again by `start` (never copied)
+        let (creds, cookies) = self.engine.carried(id, &j.url);
         let (queue, about) = {
             let s = lock(&self.engine.store);
             (s.queue_of(id), s.rows(&[id.to_string()])?.pop().and_then(|r| r.description))
@@ -1629,6 +1630,7 @@ impl App {
                     name: Some(name),
                     referrer: j.referrer,
                     creds,
+                    cookies,
                     sha256: j.sha256_expected,
                     typed: j.allow_private.is_some(),
                 },

@@ -39,6 +39,13 @@ async fn process_javascript_runs_scripts_with_no_network() {
     assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
     let dom = run(page.clone(), "<script>document.write('<a href=again.zip>a</a>')</script>".into()).await.expect("next page");
     assert!(dom.contains("again.zip"));
+
+    // the crawler stops waiting first (its own time is up): that browser, still stuck, never gets the next page
+    assert!(tokio::time::timeout(Duration::from_secs(1), run(page.clone(), "<script>while (true) {}</script>".into())).await.is_err());
+    let t = Instant::now();
+    let dom = run(page.clone(), "<script>document.write('<a href=fresh.zip>a</a>')</script>".into()).await.expect("a fresh browser");
+    assert!(dom.contains("fresh.zip"));
+    assert!(t.elapsed() < Duration::from_secs(8), "waited for the stuck one: {:?}", t.elapsed());
     assert!(f.log().is_empty());
 }
 

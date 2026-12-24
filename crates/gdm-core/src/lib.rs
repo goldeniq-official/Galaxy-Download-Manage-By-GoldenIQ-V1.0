@@ -153,6 +153,8 @@ pub struct NewJob {
     pub referrer: Option<String>,
     /// Cookie and/or Authorization (nothing else) for the URL's own origin only (W-01); memory only, never persisted
     pub creds: Vec<(String, String)>,
+    /// a browser login's cookies (site grabber), for the URL's own origin, each by its path; memory only
+    pub cookies: Arc<[net::Cookie]>,
     pub sha256: Option<String>,
     /// the user typed this URL (a LAN NAS is fine without asking, W-02)
     pub typed: bool,
@@ -426,8 +428,21 @@ impl Engine {
             let dirh = &dirs[&nj.dir];
             let id = new_id();
             let dir_id = self.st().dir_id(&dirh.path).map_err(Fail::Io)?;
-            if !nj.creds.is_empty() {
-                creds.push((id.clone(), net::Creds::new(net::origin(&url), nj.creds)));
+            // the same rule as a header (W-04): plain visible ASCII, no ; in a value
+            let plain = |t: &str, extra: &[char]| t.bytes().all(|b| (0x20..0x7f).contains(&b)) && !t.contains(extra);
+            if nj
+                .cookies
+                .iter()
+                .any(|c| c.name.is_empty() || !plain(&c.name, &['=', ';', ' ']) || !plain(&c.value, &[';']) || !plain(&c.path, &[';']))
+            {
+                return Err(Fail::Forbidden("bad cookie".into()));
+            }
+            if !nj.creds.is_empty() || (!ftp && !nj.cookies.is_empty()) {
+                let mut c = net::Creds::new(net::origin(&url), nj.creds);
+                if !ftp {
+                    c.cookies = nj.cookies;
+                }
+                creds.push((id.clone(), c));
             }
             jobs.push(store::Job {
                 id,
@@ -747,7 +762,7 @@ impl Engine {
         policy.check_url(&url).map_err(|e| Fail::Forbidden(e.0))?;
         let creds = self.creds.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned().unwrap_or_default();
         // the browser's UA and a Digest login too, as the download itself sends them (headers_for, not for_url)
-        let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref()).map_err(Fail::Io)?;
+        let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref(), creds.jar()).map_err(Fail::Io)?;
         let mut rq = c.get(url.clone()).header("Range", "bytes=0-0");
         match job.validator.as_deref() {
             Some(v) if v.starts_with('"') => rq = rq.header("If-None-Match", v),
@@ -792,7 +807,7 @@ impl Engine {
         policy.check_url(&url).map_err(|e| Fail::Forbidden(e.0))?;
         let creds = self.creds.lock().unwrap_or_else(|p| p.into_inner()).get(id).cloned().unwrap_or_default();
         // the browser's UA and a Digest login too, as the download itself sends them (headers_for, not for_url)
-        let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref()).map_err(Fail::Io)?;
+        let c = net::client_ua(policy, true, std::time::Duration::from_secs(30), creds.ua.as_deref(), creds.jar()).map_err(Fail::Io)?;
         let get = |range: String| {
             let mut rq = c.get(url.clone()).header("Range", range).header("Accept-Encoding", "identity");
             for (k, v) in creds.headers_for(&url) {
@@ -1078,10 +1093,10 @@ impl Engine {
         u.set_query(None);
         let policy = Arc::new(net::Policy { allow_private: job.allow_private.iter().filter(|h| !h.is_empty()).cloned().collect() });
         policy.check_url(&u).ok()?; // IP literals never reach the resolver: check before sending (W-02)
-        let c = net::client(policy, true, std::time::Duration::from_secs(5)).ok()?;
-        // the job's own credentials (cookie / site login) for the same origin: a protected folder needs them too
-        let mut rq = c.get(u.clone());
+                                    // the job's own credentials (cookie / site login) for the same origin: a protected folder needs them too
         let creds = self.creds.lock().unwrap_or_else(|p| p.into_inner()).get(&job.id).cloned().unwrap_or_default();
+        let c = net::client_ua(policy, true, std::time::Duration::from_secs(5), None, creds.jar()).ok()?;
+        let mut rq = c.get(u.clone());
         for (k, v) in creds.headers_for(&u) {
             rq = rq.header(k, v);
         }
@@ -1101,6 +1116,19 @@ impl Engine {
         let c = self.creds.lock().unwrap_or_else(|p| p.into_inner());
         let Some(c) = c.get(id) else { return vec![] };
         c.headers.iter().cloned().chain(c.ua.clone().map(|u| ("User-Agent".to_string(), u))).collect()
+    }
+
+    /// what a moved or renamed job takes along: the browser's Cookie and User-Agent headers and a browser login's
+    /// cookies, read together and only while they belong to `url`'s origin (the address may have been refreshed to
+    /// another site meanwhile: then nothing goes along). A typed or saved login is applied again by `start`.
+    pub fn carried(&self, id: &str, url: &str) -> (Vec<(String, String)>, Arc<[net::Cookie]>) {
+        let c = self.creds.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(c) = c.get(id).filter(|c| url::Url::parse(url).is_ok_and(|u| c.origin.as_ref() == Some(&net::origin(&u)))) else {
+            return Default::default();
+        };
+        let h =
+            c.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("cookie")).cloned().chain(c.ua.clone().map(|u| ("User-Agent".to_string(), u)));
+        (h.collect(), c.cookies.clone())
     }
 
     pub fn is_running(&self, id: &str) -> bool {

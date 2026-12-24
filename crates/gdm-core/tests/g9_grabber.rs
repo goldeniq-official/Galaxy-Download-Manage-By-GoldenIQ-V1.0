@@ -643,7 +643,7 @@ async fn g02_a_browser_logins_cookies_go_by_path() {
     f.add_blob("ck/pub/p.html", b"p".to_vec());
     let mut c = cfg(f.url("/static/ck/index.html"));
     let ck = |n: &str, v: &str, p: &str| Cookie { name: n.into(), value: v.into(), path: p.into() };
-    c.cookies = vec![ck("sid", "site", "/"), ck("sid", "members", "/static/ck/members/")];
+    c.cookies = vec![ck("sid", "site", "/"), ck("sid", "members", "/static/ck/members/")].into();
     c.creds = vec![("User-Agent".into(), "Mozilla/5.0 (test) Edg/1".into())];
     run(&c).await;
     let sent = |p: &str| {

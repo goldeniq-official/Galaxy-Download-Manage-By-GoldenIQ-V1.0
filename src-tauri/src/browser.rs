@@ -51,6 +51,8 @@ enum Cmd {
 pub struct Browser {
     tx: mpsc::Sender<Cmd>,
     gone: Arc<AtomicBool>,
+    /// a page was sent and its answer not taken yet (renderer)
+    busy: Arc<AtomicBool>,
 }
 
 impl Browser {
@@ -65,7 +67,7 @@ impl Browser {
         if started.is_err() {
             gone.store(true, Ordering::SeqCst);
         }
-        Browser { tx, gone }
+        Browser { tx, gone, busy: Arc::default() }
     }
 
     /// the window was closed (by the user), or the browser failed
@@ -83,19 +85,26 @@ impl Browser {
 
 /// the crawler's "Process Javascript" browser: one closed browser, made again after a page it could not finish
 pub fn renderer() -> gdm_core::grab::Renderer {
+    // busy: a page was sent and its answer not taken yet; one the crawler stopped waiting for leaves it set, and
+    // that browser (maybe still stuck in a script) is not given the next page
     let cur: Arc<Mutex<Option<Browser>>> = Arc::default();
     gdm_core::grab::Renderer(Some(Arc::new(move |u: url::Url, html: String| {
         let (t, r) = tokio::sync::oneshot::channel();
-        {
-            let mut b = cur.lock().unwrap_or_else(|e| e.into_inner());
-            if b.as_ref().is_none_or(Browser::gone) {
-                *b = Some(Browser::open(Kind::Closed, None, false));
-            }
-            if let Some(b) = b.as_ref() {
-                let _ = b.tx.send(Cmd::Render(u, html, t));
-            }
-        }
-        Box::pin(async move { r.await.ok().flatten() })
+        let busy = {
+            let mut cur = cur.lock().unwrap_or_else(|e| e.into_inner());
+            let b = match cur.take() {
+                Some(b) if !b.gone() && !b.busy.load(Ordering::SeqCst) => cur.insert(b),
+                _ => cur.insert(Browser::open(Kind::Closed, None, false)),
+            };
+            b.busy.store(true, Ordering::SeqCst);
+            let _ = b.tx.send(Cmd::Render(u, html, t));
+            b.busy.clone()
+        };
+        Box::pin(async move {
+            let got = r.await.ok().flatten();
+            busy.store(false, Ordering::SeqCst);
+            got
+        })
     })))
 }
 
@@ -615,7 +624,8 @@ unsafe fn cookies(v: &View, start: &url::Url) -> Option<Login> {
                 out.push(gdm_core::net::Cookie { name, value, path });
             }
         }
-        if out.iter().map(|c| c.name.len() + c.value.len() + 2).sum::<usize>() > 32 * 1024 {
+        // the whole header: "name=value" each, "; " between
+        if out.iter().map(|c| c.name.len() + c.value.len() + 3).sum::<usize>() > 32 * 1024 + 2 {
             return None;
         }
         let s2: ICoreWebView2Settings2 = v.core.Settings().ok()?.cast().ok()?;

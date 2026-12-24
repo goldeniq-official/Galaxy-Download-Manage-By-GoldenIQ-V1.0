@@ -50,6 +50,33 @@ async fn w01_same_origin_segments_keep_credentials() {
     );
 }
 
+/// a browser login's cookies (site grabber) go by the path of every request: a redirect to another folder of the
+/// same site gets that folder's cookies, never the first address's (reqwest alone would carry its header along)
+#[tokio::test(flavor = "multi_thread")]
+async fn w01_a_redirect_gets_the_cookies_of_its_own_path() {
+    let a = fx().await;
+    let t = engine("w01c", quick());
+    let target = a.url(&format!("/p/{}/8/0/a.bin", MIB));
+    let ck = |n: &str, p: &str| net::Cookie { name: n.into(), value: "1".into(), path: p.into() };
+    let cookies = vec![ck("site", "/"), ck("r", "/redirect"), ck("p", "/p/")].into();
+    let id = t.engine.add(NewJob { cookies, ..t.job(&a.url(&format!("/redirect?to={}", pct_encode(&target)))) }).unwrap();
+    let o = t.engine.run(&id, Unverified::Ask, None).await.unwrap();
+    assert_eq!(o.sha256, gdm_fixture::expected_sha256(8, MIB));
+    let sent = |q: &gdm_fixture::ReqLog| q.headers.iter().find(|(k, _)| k == "cookie").map(|(_, v)| v.clone());
+    let log = a.log();
+    let (hop, file): (Vec<_>, Vec<_>) = log.iter().partition(|q| q.target.starts_with("/redirect"));
+    assert!(
+        !hop.is_empty() && hop.iter().all(|q| sent(q).as_deref() == Some("r=1; site=1")),
+        "{:?}",
+        hop.iter().map(|q| sent(q)).collect::<Vec<_>>()
+    );
+    assert!(
+        !file.is_empty() && file.iter().all(|q| sent(q).as_deref() == Some("p=1; site=1")),
+        "{:?}",
+        file.iter().map(|q| sent(q)).collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn w01_creds_scoped_to_scheme_host_port() {
     let c = Creds { origin: Some(net::origin(&Url::parse("https://drive.example.com/a").unwrap())), headers: creds(), ..Default::default() };
@@ -141,6 +168,12 @@ async fn w01_browser_user_agent_follows_the_job() {
     c.push(("User-Agent".into(), ua.into()));
     let id = t.engine.add(NewJob { creds: c, ..t.job(&a.url(&format!("/redirect?to={}", pct_encode(&target)))) }).unwrap();
     assert!(t.engine.creds_of(&id).iter().any(|(k, v)| k == "User-Agent" && v == ua), "a renamed/moved job carries the UA");
+    // a moved job takes the browser's cookie and UA along, never a login, and only to the address they came with
+    let start = a.url(&format!("/redirect?to={}", pct_encode(&target)));
+    let (h, _) = t.engine.carried(&id, &start);
+    assert!(h.iter().any(|(k, v)| k == "User-Agent" && v == ua) && h.iter().any(|(k, _)| k == "Cookie"));
+    assert!(!h.iter().any(|(k, _)| k == "Authorization"), "{h:?}");
+    assert!(t.engine.carried(&id, &target).0.is_empty(), "refreshed to another site meanwhile: nothing goes along");
     t.engine.run(&id, Unverified::Ask, None).await.unwrap();
     for f in [&a, &b] {
         let log = f.log();
