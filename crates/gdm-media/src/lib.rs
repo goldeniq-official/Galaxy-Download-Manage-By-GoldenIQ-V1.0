@@ -81,12 +81,25 @@ pub fn url_expired(u: &str, now: i64) -> bool {
     t.and_then(|(_, v)| v.parse::<i64>().ok()).is_some_and(|t| t <= now + 60)
 }
 
-/// yt-dlp's own words for "my extractor no longer matches the site" (a newer yt-dlp usually fixes it).
-pub fn ytdlp_outdated(err: &str) -> bool {
+/// what a yt-dlp failure means to the user: a code the app has words for (vid.e.*), None = nobody knows, its own
+/// text is shown. The first line that fits wins: a site that refuses also gets "please report this issue", and a
+/// refusal of GDM's own relay (no route, no such host) says 403 too.
+pub fn ytdlp_why(err: &str) -> Option<&'static str> {
+    const WHY: &[(&str, &[&str])] = &[
+        ("drm", &["[drm]", "drm protect"]),
+        (
+            "offline",
+            &["proxyerror", "connect to proxy", "tunnel", "failed to resolve", "transporterror", "timed out", "http error 5", ".exe timeout"],
+        ),
+        ("geo", &["in your country", "your location", "your region", "geo restrict", "geo-restrict"]),
+        ("login", &["--cookies", "logged-in", "logged in", "log in", "sign in", "login required", "registered users", "subscribers"]),
+        ("site-refused", &["ip address is blocked", "ip may be blocked", "http error 403", "http error 429", "too many requests"]),
+        ("ytdlp-outdated", &["yt-dlp -u", "please report this issue", "unable to extract", "nsig extraction failed", "signature extraction failed"]),
+        ("gone", &["http error 404", "http error 410", "not found", "unavailable", "removed", "deleted", "no longer available", "does not exist"]),
+        ("no-formats", &["unsupported url", "no video"]),
+    ];
     let e = err.to_ascii_lowercase();
-    ["yt-dlp -u", "please report this issue", "unable to extract", "nsig extraction failed", "signature extraction failed"]
-        .iter()
-        .any(|k| e.contains(k))
+    WHY.iter().find(|(_, words)| words.iter().any(|w| e.contains(w))).map(|(code, _)| *code)
 }
 
 #[cfg(test)]
@@ -120,10 +133,30 @@ mod tests {
 
     #[test]
     fn outdated_extractor_detected() {
-        assert!(ytdlp_outdated("yt-dlp.exe failed: ERROR: [youtube] abc: Unable to extract nsig; please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U"));
-        assert!(ytdlp_outdated("ERROR: [vimeo] 1: Unable to extract info"));
-        assert!(!ytdlp_outdated("ERROR: Unsupported URL: https://example.com/"));
-        assert!(!ytdlp_outdated("ERROR: [youtube] abc: Video unavailable"));
+        // yt-dlp 2026.12.12's own lines, taken from the sites (and, for the last three, through a relay that refuses)
+        for (line, why) in [
+            ("[youtube] abc: Unable to extract nsig; please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U", Some("ytdlp-outdated")),
+            ("[vimeo] 1: Unable to extract info", Some("ytdlp-outdated")),
+            ("Unsupported URL: https://example.com/", Some("no-formats")),
+            ("[twitter] 643211948184596480: No video could be found in this tweet", Some("no-formats")),
+            ("[youtube] aaaaaaaaaaa: This video is unavailable", Some("gone")),
+            ("[dailymotion] xnotthere: Not found.", Some("gone")),
+            ("[bbc.co.uk] b00yng5w: Unable to download webpage: HTTP Error 404: Not Found (caused by <HTTPError 404: Not Found>)", Some("gone")),
+            ("[vimeo] 76979871: The web client only works when logged-in. Use --cookies, --cookies-from-browser, --username and --password", Some("login")),
+            ("[Reddit] 6rrwyj: Account authentication is required. Use --cookies-from-browser or --cookies for the authentication.", Some("login")),
+            ("[youtube] yZIXLfi8CZQ: Private video. If the owner of this video has granted you access, please sign in. Use --cookies-from-browser", Some("login")),
+            ("[youtube] x: The uploader has not made this video available in your country", Some("geo")),
+            ("[TikTok] 1: Your IP address is blocked from accessing this post", Some("site-refused")),
+            ("[vimeo] 76979871: Got HTTP Error 403 when using impersonate target \"chrome-152:windows-10\". If you are using a data center IP or VPN/proxy, your IP may be blocked; please report this issue on", Some("site-refused")),
+            ("[DRM] The requested site is known to use DRM protection. It will NOT be supported.", Some("drm")),
+            ("[generic] v: Unable to download webpage: Failed to resolve 'nosuchhost.invalid' ([Errno 11001] getaddrinfo failed)", Some("offline")),
+            ("[vimeo] 1: Unable to download webpage: Failed to perform, curl: (7) CONNECT tunnel failed, response 403. (caused by ProxyError('Failed", Some("offline")),
+            ("[generic] x: Unable to download webpage: ('Unable to connect to proxy', RemoteDisconnected('Remote end closed", Some("offline")),
+            ("[generic] x: Unable to download webpage: HTTP Error 503: Service Unavailable", Some("offline")),
+            ("[x] 1: something new", None),
+        ] {
+            assert_eq!(ytdlp_why(&format!("yt-dlp.exe failed: ERROR: {line}")), why, "{line}");
+        }
     }
 
     #[test]

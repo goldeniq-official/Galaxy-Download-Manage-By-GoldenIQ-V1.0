@@ -942,6 +942,25 @@ test("v2 video helper: an outdated helper says so and updates; up to date is sai
   await expect(page.locator(".toast")).toContainText("Video helper is up to date");
 });
 
+test("video: a page the helper cannot read says in plain words what is wrong and what to do, never cut off", async ({ page }) => {
+  const todo = { en: ["Sign in in your browser", "press the GDM button", "internet connection"], km: ["សូម login ក្នុង browser", "រួចចុចប៊ូតុង GDM", "អ៊ីនធឺណិត"] };
+  for (const lang of ["en", "km"] as const) {
+    await open(page, `scene=states&lang=${lang}`, 1100, 700);
+    await tasks(page, 1);
+    const err = page.locator(".modal .err-line");
+    for (const why of ["login", "site-refused", "offline", "geo", "gone", "drm", "live", "none", "outdated"]) {
+      await page.locator(".modal input").fill("https://video.example.org/" + why);
+      await expect(err).toBeEmpty();
+      await page.keyboard.press("Enter");
+      await expect(err).not.toBeEmpty();
+      expect(await err.textContent()).not.toMatch(/vid\.|:/); // words of the app, not a code or yt-dlp's text
+      expect(await err.evaluate((e) => e.scrollWidth <= e.clientWidth), `${lang} ${why} is cut off`).toBe(true);
+      const at = ["login", "site-refused", "offline"].indexOf(why);
+      if (at >= 0) await expect(page.locator(".modal .url .meta")).toContainText(todo[lang][at]);
+    }
+  }
+});
+
 test("v2 import: skipped lines are counted in the preview", async ({ page }) => {
   await open(page, "scene=states&lang=en&skipped=4", 1100, 700);
   await tasks(page, 2);

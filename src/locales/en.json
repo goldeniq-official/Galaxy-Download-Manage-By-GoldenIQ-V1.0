@@ -441,7 +441,17 @@
       "no-formats": "No downloadable video was found on this page.",
       "need-component": "Video download needs two free programs first.",
       "bad-url": "Not a valid link",
-      "ytdlp-outdated": "This site changed; update the video helper"
+      "ytdlp-outdated": "This site changed; update the video helper",
+      "login": "Only signed-in users can see this video.",
+      "site-refused": "This site refused GDM for now.",
+      "geo": "This video is not available in your country.",
+      "gone": "This video does not exist, or it was removed.",
+      "offline": "Could not reach this site."
+    },
+    "do": {
+      "login": "Sign in in your browser, open the video there, then press the GDM button on it.",
+      "site-refused": "Open the video in your browser and press the GDM button on it, or try again later.",
+      "offline": "Check the address and your internet connection, then try again."
     },
     "notice": "Video downloads use the free helpers yt-dlp and FFmpeg (~200 MB, once, signature-checked). Only download what you have the right to; DRM-protected video is never downloaded.",
     "install": "Set up the video helpers (~200 MB)",

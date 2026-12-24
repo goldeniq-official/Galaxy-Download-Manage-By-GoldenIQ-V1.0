@@ -511,7 +511,7 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const known = ["drm", "live", "no-formats", "need-component", "bad-url", "ytdlp-outdated"];
+  const known = ["drm", "live", "no-formats", "need-component", "bad-url", "ytdlp-outdated", "login", "site-refused", "geo", "gone", "offline"];
   // a subtitle goes into a video file only (mp4/mkv/webm); the app's language first, the rest as the site lists them
   const canSub = !!pr && ["mp4", "mkv", "webm"].includes(pr.choices[pick]?.container ?? "");
   const lang = i18n.language.split("-")[0];
@@ -543,7 +543,7 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
       )}
       {!pr && err !== "need-component" && (
         <div className="url lines grow">
-          <div className="meta">{t("vid.hint")}</div>
+          <div className="meta">{t(`vid.do.${err}`, { defaultValue: t("vid.hint") })}</div>
         </div>
       )}
       {pr && (

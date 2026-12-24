@@ -68,6 +68,13 @@ export function view(r: Row, live?: Live): View {
       return { key: "postAgain", tone: "warn", action: "openBrowser" };
     case "post-broken":
       return { key: "postBroken", tone: "err", action: "openBrowser" };
+    // its address expired, and the page did not give a new one: the page itself says why
+    case "login":
+    case "site-refused":
+    case "geo":
+    case "gone":
+    case "no-formats":
+    case "ytdlp-outdated":
     case "media-expired":
       return { key: "mediaExpired", tone: "warn", action: "openBrowser", bar, barTone: "warn" };
     case "media-manifest":

@@ -611,6 +611,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       if (u.includes("drm")) return fail("drm");
       if (u.includes("outdated")) return fail("ytdlp-outdated");
       if (u.includes("live")) return fail("live");
+      for (const why of ["login", "site-refused", "geo", "gone", "offline"]) if (u.endsWith("/" + why)) return fail(why);
       if (u.includes("none")) return fail("no-formats");
       return {
         token: "t-1", title: "វគ្គសិក្សា Python មេរៀនទី៤ - Loop",

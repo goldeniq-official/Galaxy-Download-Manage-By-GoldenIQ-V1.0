@@ -544,7 +544,10 @@ pub async fn run_component(data: &Path, exe: &str, args: &[String], cwd: &Path, 
         let st = child.wait().await.map_err(|e| e.to_string())?;
         if !st.success() {
             let e = err_task.await.unwrap_or_default();
-            let last = String::from_utf8_lossy(&e).lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(300).collect::<String>();
+            // yt-dlp's "ERROR:" line, which it may explain on more lines below; else the last one (ffmpeg)
+            let e = String::from_utf8_lossy(&e);
+            let last = e.lines().rev().find(|l| l.starts_with("ERROR:")).or(e.lines().rev().find(|l| !l.trim().is_empty())).unwrap_or("");
+            let last = last.chars().take(300).collect::<String>();
             return Err(format!("{exe} failed: {last}"));
         }
         Ok(buf)
@@ -597,7 +600,7 @@ impl App {
         let _ = std::fs::remove_dir_all(&work);
         LAST_RELAY_SERVED.store(relay.served.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
         drop(relay);
-        let out = out.map_err(|e| if gdm_media::ytdlp_outdated(&e) { "ytdlp-outdated".to_string() } else { e })?;
+        let out = out.map_err(|e| gdm_media::ytdlp_why(&e).map(String::from).unwrap_or(e))?;
         let mut info = gdm_media::parse_info(&String::from_utf8_lossy(&out))?;
         // a stream's own title is its file's ("master"): the page's says what the video is
         if let Some(t) = sent.title.filter(|t| !t.trim().is_empty()) {
