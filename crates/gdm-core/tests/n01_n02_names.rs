@@ -239,6 +239,14 @@ fn long_names_are_cut_between_whole_letters() {
     let fam = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
     let e = sanitize(&format!("{}{fam}{}.mp4", "a".repeat(190), "a".repeat(50)));
     assert!(!stem(&e).ends_with('\u{200D}') && (stem(&e).ends_with(fam) || stem(&e) == "a".repeat(190)), "{e}");
+    // one huge cluster (not a letter anyone reads) is cut by characters: never a device name left ("CON.txt"),
+    // and sanitizing the result again changes nothing
+    for huge in [format!("CONa{}.txt", "\u{301}".repeat(400)), format!("NUL{}.txt", "ក\u{17D2}".repeat(200))] {
+        let n = sanitize(&huge);
+        assert!(!n.to_ascii_uppercase().starts_with("CON.") && !n.to_ascii_uppercase().starts_with("NUL."), "{n}");
+        assert!(n.encode_utf16().count() <= 200 && n.ends_with(".txt"), "{n}");
+        assert_eq!(sanitize(&n), n, "idempotent");
+    }
 }
 
 /// stable stand-in for the weekly cargo-fuzz campaign: 200 000 seeded random names built from hostile pieces

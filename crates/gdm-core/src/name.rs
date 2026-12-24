@@ -131,6 +131,10 @@ pub fn sanitize(raw: &str) -> String {
         s.insert(0, '_');
     }
     let mut s = truncate(s);
+    // again on the cut name: a cut can leave a device name ("CON" + one huge cluster + ".txt" -> "CON.txt")
+    if reserved(&s) {
+        s.insert(0, '_');
+    }
     // the engine's own working names (`x.part`, `x.part.gdm`, `.tmp`, `.probe`) are never a final name,
     // so no final file can ever collide with another job's working file
     let l = s.to_ascii_lowercase();
@@ -179,6 +183,17 @@ fn truncate(s: String) -> String {
         }
         let w = l.encode_utf16().count();
         if n + w > room || out.len() + l.len() > room_bytes {
+            // no real letter is this long (hundreds of combining marks, a COENG chain): cut it by characters,
+            // as before, so the name keeps what fits
+            if w > 32 {
+                for c in l.chars() {
+                    if n + c.len_utf16() > room || out.len() + c.len_utf8() > room_bytes {
+                        break;
+                    }
+                    n += c.len_utf16();
+                    out.push(c);
+                }
+            }
             break;
         }
         n += w;
