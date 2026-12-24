@@ -155,6 +155,7 @@ pub struct Format {
     pub vcodec: Option<String>,
     pub acodec: Option<String>,
     pub height: Option<u32>,
+    pub width: Option<u32>,
     pub tbr: Option<f64>,
     /// yt-dlp's `language_preference`: 10 = the original sound, below 0 = dubbed or described; unset = -1
     pub lang: f64,
@@ -297,6 +298,7 @@ fn format(v: &Value) -> Option<Format> {
         vcodec: s(v, "vcodec"),
         acodec: s(v, "acodec"),
         height: v.get("height").and_then(Value::as_u64).and_then(|h| u32::try_from(h).ok()),
+        width: v.get("width").and_then(Value::as_u64).and_then(|w| u32::try_from(w).ok()),
         tbr: v.get("tbr").and_then(Value::as_f64),
         lang: v.get("language_preference").and_then(Value::as_f64).unwrap_or(-1.0),
         filesize: size("filesize").or_else(|| size("filesize_approx")),
@@ -425,7 +427,8 @@ pub fn choices(info: &Info) -> Vec<Choice> {
             None => v.filesize,
         };
         out.push(Choice {
-            label: format!("{h}p {}", container.to_uppercase()),
+            // the short side, as people name a quality: a portrait 720x1280 video (TikTok, Shorts) is "720p"
+            label: format!("{}p", v.width.filter(|w| *w > 0).map_or(h, |w| w.min(h))),
             height: Some(h),
             video_id: Some(v.id.clone()),
             audio_id: a.map(|a| a.id.clone()),
@@ -438,7 +441,7 @@ pub fn choices(info: &Info) -> Vec<Choice> {
         let unknown = ok.iter().copied().filter(|f| !is_none(&f.vcodec) && f.height.is_none());
         if let Some(v) = best(unknown, |_| 0) {
             out.push(Choice {
-                label: "Best MKV".into(),
+                label: "best".into(),
                 height: None,
                 video_id: Some(v.id.clone()),
                 audio_id: None,
@@ -449,7 +452,7 @@ pub fn choices(info: &Info) -> Vec<Choice> {
     }
     if let Some((a, c)) = best_audio(AAC).map(|a| (a, "m4a")).or_else(|| best_audio(&["opus"]).map(|a| (a, "opus"))) {
         out.push(Choice {
-            label: format!("Audio only {}", c.to_uppercase()),
+            label: "audio".into(),
             height: None,
             video_id: None,
             audio_id: Some(a.id.clone()),
@@ -536,12 +539,20 @@ mod tests {
         }
     }
 
+    /// a portrait video is named by its short side (TikTok: 720x1280 is "720p", 576x1024 "576p")
+    #[test]
+    fn a_portrait_quality_is_named_by_its_short_side() {
+        let i = parse_info(r#"{"title":"t","formats":[{"format_id":"a","ext":"mp4","url":"https://h/a","protocol":"https","vcodec":"h264","acodec":"aac","width":720,"height":1280},{"format_id":"b","ext":"mp4","url":"https://h/b","protocol":"https","vcodec":"h264","acodec":"aac","width":1920,"height":1080}]}"#).unwrap();
+        let labels: Vec<String> = choices(&i).into_iter().map(|c| c.label).collect();
+        assert_eq!(labels, ["720p", "1080p"]);
+    }
+
     #[test]
     fn unknown_height_gets_one_best_choice() {
         let i = parse_info(r#"{"title":"t","formats":[{"format_id":"0","ext":"mp4","url":"https://h/v.m3u8","protocol":"m3u8_native"}]}"#).unwrap();
         let c = choices(&i);
         assert_eq!(c.len(), 1);
-        assert_eq!((c[0].label.as_str(), c[0].container.as_str(), c[0].video_id.as_deref()), ("Best MKV", "mkv", Some("0")));
+        assert_eq!((c[0].label.as_str(), c[0].container.as_str(), c[0].video_id.as_deref()), ("best", "mkv", Some("0")));
     }
 
     #[test]
@@ -652,7 +663,7 @@ www.site.example	FALSE	/	TRUE	0	pref	x=y
     fn m06_choices() {
         let c = choices(&parse_info(J).unwrap());
         let labels: Vec<&str> = c.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["1440p MKV", "1080p MP4", "720p MP4", "360p MP4", "Audio only M4A"], "no 2160 (DRM), no 480 (DASH)");
+        assert_eq!(labels, ["1440p", "1080p", "720p", "360p", "audio"], "no 2160 (DRM), no 480 (DASH)");
         assert_eq!((c[0].video_id.as_deref(), c[0].audio_id.as_deref(), c[0].est_size), (Some("303"), Some("251"), Some(80900)));
         assert_eq!((c[1].video_id.as_deref(), c[1].audio_id.as_deref(), c[1].est_size), (Some("137"), Some("140"), Some(51000)));
         assert_eq!((c[2].video_id.as_deref(), c[2].audio_id.as_deref()), (Some("hls-720"), None), "muxed HLS needs no audio");

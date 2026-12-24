@@ -618,7 +618,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
           { label: "1080p", height: 1080, container: "mp4", est_size: 412 * MB },
           { label: "720p", height: 720, container: "mp4", est_size: 198 * MB },
           { label: "480p", height: 480, container: "webm", est_size: 96 * MB },
-          { label: "Audio", height: null, container: "m4a", est_size: null },
+          { label: "audio", height: null, container: "m4a", est_size: null },
         ],
         subs: P.get("nosubs") ? [] : [
           { name: "English", lang: "en", auto: false },

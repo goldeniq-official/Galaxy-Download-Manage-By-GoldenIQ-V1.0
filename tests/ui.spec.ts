@@ -442,6 +442,9 @@ test("video subtitles (IDM parity): none by default, the app's language first, o
   await page.locator(".modal input").fill("https://video.example.org/watch?v=abc");
   await page.keyboard.press("Enter");
   await expect(page.locator(".modal [role=radio]")).toHaveCount(4);
+  // the quality says its container once, and an audio-only choice in the UI's own language (the engine sends
+  // "audio", never English text)
+  await expect(page.locator(".modal [role=radio] .clip1")).toHaveText(["1080p · mp4", "720p · mp4", "480p · webm", "សំឡេងតែប៉ុណ្ណោះ · m4a"]);
   const sel = page.locator(".modal select");
   await expect(sel).toHaveValue("-1");
   // Khmer UI: the Khmer track is listed first, machine captions are marked

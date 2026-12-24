@@ -556,7 +556,7 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
               <button key={i} type="button" className="fx check" role="radio" aria-checked={pick === i} onClick={() => setPick(i)}>
                 <i>{pick === i && <Icon n="check" />}</i>
                 <span className="clip1">
-                  {c.label} · {c.container}
+                  {c.label === "audio" ? t("vid.audio") : c.label === "best" ? t("vid.best") : c.label} · {c.container}
                 </span>
                 <span className="num">{c.est_size ? "≈ " + bytes(c.est_size) : t("vid.unknown")}</span>
               </button>

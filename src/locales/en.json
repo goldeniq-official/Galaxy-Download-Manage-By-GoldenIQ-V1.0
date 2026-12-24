@@ -426,6 +426,8 @@
     "find": "Find video",
     "busy": "Looking for the video on this page…",
     "quality": "Quality",
+    "audio": "Audio only",
+    "best": "Best quality",
     "subs": "Subtitles",
     "noSubs": "No subtitles",
     "autoSub": "{{name}} (automatic)",
