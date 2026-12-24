@@ -102,9 +102,16 @@ switch ($cmd) {
     if ($same) { "blank" } else { "ok" }
   }
   "click" {
-    [W]::SetCursorPos([int]$a1, [int]$a2) | Out-Null; Start-Sleep -Milliseconds 120
+    # the host's own mouse, moved over the Sandbox window, takes the pointer away: wait until it stays (2 s at most)
+    $moved = 0
+    do {
+      [W]::SetCursorPos([int]$a1, [int]$a2) | Out-Null; Start-Sleep -Milliseconds 120
+      $p = [System.Windows.Forms.Cursor]::Position
+      $there = [math]::Abs($p.X - [int]$a1) -le 2 -and [math]::Abs($p.Y - [int]$a2) -le 2
+      if (-not $there) { $moved++ }
+    } until ($there -or $moved -ge 16)
     [W]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60; [W]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
-    "ok"
+    if ($moved) { "moved $moved" } else { "ok" }
   }
   "fg" {
     $h = [W]::GetForegroundWindow(); $id = 0; [W]::GetWindowThreadProcessId($h, [ref]$id) | Out-Null

@@ -133,6 +133,10 @@ async function cdpClick(c, sel) {
   const x = b.x + b.w / 2, y = b.y + b.h / 2;
   for (const type of ["mousePressed", "mouseReleased"]) await c.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
 }
+const osPress = (x, y) => {
+  const r = win("click", x, y);
+  if (r !== "ok") rec("NOTE", "UX", "the host's mouse was over the Sandbox window during a click", r);
+};
 // the real Windows mouse on an element: the page's viewport origin on screen comes from the window rectangle
 // (a frameless WebView2 window: the client area; Chromium: below its toolbar, equal side borders)
 async function osClick(c, sel, proc) {
@@ -150,7 +154,7 @@ async function osClick(c, sel, proc) {
     ox = wx + side;
     oy = wy + wh - b.ih * b.dpr - side;
   }
-  win("click", Math.round(ox + (b.x + b.w / 2) * b.dpr), Math.round(oy + (b.y + b.h / 2) * b.dpr));
+  osPress(Math.round(ox + (b.x + b.w / 2) * b.dpr), Math.round(oy + (b.y + b.h / 2) * b.dpr));
 }
 const visible = (c, sel) => box(c, sel).then((b) => b?.on ?? false, () => false);
 
@@ -381,7 +385,7 @@ async function dlClick(c, sel) {
   // more than one on screen: the one nearest to where this page says it is
   const [sx, sy] = await c.eval("[screenX * devicePixelRatio, screenY * devicePixelRatio]").catch(() => [0, 0]);
   const w = ws.sort((p, q) => Math.hypot(p.cx - sx, p.cy - sy) - Math.hypot(q.cx - sx, q.cy - sy))[0];
-  win("click", Math.round(w.cx + (b.x + b.w / 2) * b.dpr), Math.round(w.cy + (b.y + b.h / 2) * b.dpr));
+  osPress(Math.round(w.cx + (b.x + b.w / 2) * b.dpr), Math.round(w.cy + (b.y + b.h / 2) * b.dpr));
 }
 const BTN = { download: ".pacts .btn-p", later: ".pacts .btn-s", cancel: ".pacts .btn-g", pause: ".pacts .btn-s", hide: ".pacts .btn-s:last-child", folder: ".pacts button:has(svg)" };
 const explorerDirs = () => pwsh("(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Document.Folder.Self.Path }").split(/\r?\n/).filter(Boolean);
