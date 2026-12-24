@@ -9,13 +9,16 @@
 - **ផ្ទាំងទាញយកតូច:** ចុច link ក្នុង browser ហើយមានតែផ្ទាំងតូចមួយបើក មិនមែនកម្មវិធីទាំងមូលទេ។ វាសួរមុនដូច IDM៖ ជ្រើសឈ្មោះ និង folder រួចចុច "ទាញយក"។ ពេលរួច អ្នកអាចអូសឯកសារពីផ្ទាំងនោះទៅ Explorer ឬកម្មវិធីផ្សេង។
 - **Smart Folders:** GDM ស្គាល់ប្រភេទឯកសារជាង 2,000 ហើយដាក់ឯកសារចូល folder ត្រឹមត្រូវដោយខ្លួនឯង។ អ្នកកែ ឬបង្កើត folder ថ្មីបាន។
 - **Extension:** ចាប់គ្រប់ប្រភេទឯកសារ, ប៊ូតុងលើវីដេអូ និងសំឡេង, ទាញ link ដែលបានជ្រើសទាំងអស់ម្ដង។
-- **វីដេអូ:** ផ្អាក បន្ត និងទាញច្រើនផ្នែកស្របគ្នាបាន។
+- **វីដេអូ:** ផ្អាក បន្ត និងទាញច្រើនផ្នែកស្របគ្នាបាន រួមទាំងវីដេអូ stream។ បើទំព័រមួយអានមិនបាន GDM ប្រាប់មូលហេតុ និងអ្វីដែលត្រូវធ្វើ។
 - **បញ្ជី:** រត់រលូនទោះមានការទាញយករាប់លាន, ជ្រើសជួរឈរ, អូសឯកសារចូល queue។
 - **ថ្មីទៀត:** មើលមាតិកាឯកសារ .zip មុនទាញ, "បើកជាមួយ…", គោលដៅទម្លាក់ link លើអេក្រង់, ប៉ារ៉ាម៉ែត្រសម្រាប់កម្មវិធីកម្ចាត់មេរោគ។
 - **ការកំណត់** ពី 12 ទំព័រមកនៅ 5។
 
 ## បានជួសជុល
 
+- ពេល server ផ្ញើចម្លើយទទេ ឬសារកំហុស ("Not found") ជំនួសកម្មវិធី ឯកសារ .zip ឬវីដេអូ GDM លែងរាប់ថាទាញរួច។
+- វីដេអូពី Instagram, TED និងគេហទំព័រស្រដៀងគ្នា ចេញជា `.mp4` មិនមែន `.mkv`។
+- គេហទំព័រដែលពិនិត្យថា link មកពីទំព័រណា លែងបដិសេធ GDM។
 - Edge លែងទាញឯកសារតូចៗខ្លួនឯងមុន GDM ពេល browser ទំនេរមួយរយៈ។
 - ផ្ទាំង terminal ខ្មៅលែងលោតឡើងពេលចុច ឬពេលពិនិត្យមេរោគ។
 - ផ្អាក បន្ត និងចាប់ផ្ដើមឡើងវិញ ធ្វើការត្រឹមត្រូវ ទោះ server ប្ដូរឯកសារ ឬឆ្លើយតែមួយផ្នែក។
@@ -43,13 +46,16 @@ Your downloads and settings from 1.0.0 are kept. If you loaded the extension by 
 - **A small download window:** clicking a link in the browser opens one small window, not the whole app. It asks first, like IDM: choose the name and folder, then press Download. When the file is done you can drag it from that window to Explorer or another app.
 - **Smart Folders:** GDM knows more than 2,000 file types and puts each file in the right folder by itself. You can edit the folders or add your own.
 - **Extension:** catches every file type, shows a button on video and audio, and downloads all the links in a selection at once.
-- **Video:** downloads can be paused and resumed, and fetch several parts in parallel.
+- **Video:** downloads can be paused and resumed, and fetch several parts in parallel, streams included. When a page cannot be read, GDM says why and what to do.
 - **List:** stays smooth with millions of downloads; choose the columns; drag files into a queue.
 - **Also new:** look inside a .zip before downloading it, "Open with…", an on-screen drop target for links, and your own parameters for the virus scanner.
 - **Settings** went from 12 pages to 5.
 
 ### Fixed
 
+- When a server sends nothing, or an error text ("Not found"), in place of a program, a .zip or a video, GDM no longer counts it as downloaded.
+- Videos from Instagram, TED and similar sites are saved as `.mp4`, not `.mkv`.
+- Sites that check which page a link came from no longer refuse GDM.
 - Edge no longer finishes small files by itself before GDM can take them after the browser has been idle.
 - Black terminal windows no longer flash on clicks or virus scans.
 - Pause, resume and start over work correctly even when the server changes the file or answers with only a part of it.
