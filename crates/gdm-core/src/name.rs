@@ -286,15 +286,29 @@ pub fn file_name(content_disposition: Option<&str>, url: &url::Url) -> String {
     sanitize(&pct_decode(seg))
 }
 
+/// a server script's name says nothing of the file it answers with (download.php -> a zip); same list as the
+/// extension's (extension/src/background.ts SCRIPT)
+const SCRIPT_EXTS: &[&str] = &["php", "asp", "aspx", "ashx", "jsp", "cgi", "pl", "do", "action"];
+
 /// the name a job named from its URL takes from the server once the first response is in: the
-/// Content-Disposition name, plus an extension from Content-Type when the name has none. None = keep the
-/// job's name (the user or the browser chose it, or the server adds nothing).
-pub fn server_name(job_name: &str, url: &url::Url, content_disposition: Option<&str>, content_type: &str) -> Option<String> {
+/// Content-Disposition name; else, as a browser does, the name of the address the redirects ended at, when the
+/// address given says nothing of the file (no type, or a script's: sourceforge's ".../download") and that one
+/// does; plus an extension from Content-Type when the name has none. None = keep the job's name (the user or
+/// the browser chose it, or the server adds nothing).
+pub fn server_name(job_name: &str, url: &url::Url, final_url: &url::Url, content_disposition: Option<&str>, content_type: &str) -> Option<String> {
     let base = file_name(None, url);
     if job_name != base && !(1..=100).any(|n| with_counter(&base, n) == job_name) {
         return None;
     }
-    let n = with_mime_ext(file_name(content_disposition, url), content_type);
+    let says = |n: &str| ext_start(n).is_some() && !SCRIPT_EXTS.contains(&real_extension(n).as_str());
+    let mut n = file_name(content_disposition, url);
+    if n == base && !says(&base) {
+        let f = file_name(None, final_url);
+        if says(&f) {
+            n = f;
+        }
+    }
+    let n = with_mime_ext(n, content_type);
     (n != base).then_some(n)
 }
 
@@ -436,30 +450,47 @@ mod tests {
         let enc: String = km.bytes().map(|b| format!("%{b:02X}")).collect();
         let cd = format!("attachment; filename=\"fallback.pdf\"; filename*=UTF-8''{enc}");
         let url = u("https://h/download.php?id=7");
-        assert_eq!(server_name("download.php", &url, Some(&cd), "application/pdf").as_deref(), Some(km));
-        assert_eq!(server_name("download (2).php", &url, Some(&cd), "").as_deref(), Some(km), "counter name is still from the URL");
-        assert_eq!(server_name("download.php", &url, Some("attachment; filename=\"a/../b.zip\""), "").as_deref(), Some("b.zip"));
-        assert_eq!(server_name("mine.pdf", &url, Some(&cd), ""), None, "the user's name wins");
-        assert_eq!(server_name("download.php", &url, Some("inline"), "application/pdf"), None, "has an extension: kept");
-        assert_eq!(server_name("download.php", &url, None, ""), None);
+        assert_eq!(server_name("download.php", &url, &url, Some(&cd), "application/pdf").as_deref(), Some(km));
+        assert_eq!(server_name("download (2).php", &url, &url, Some(&cd), "").as_deref(), Some(km), "counter name is still from the URL");
+        assert_eq!(server_name("download.php", &url, &url, Some("attachment; filename=\"a/../b.zip\""), "").as_deref(), Some("b.zip"));
+        assert_eq!(server_name("mine.pdf", &url, &url, Some(&cd), ""), None, "the user's name wins");
+        assert_eq!(server_name("download.php", &url, &url, Some("inline"), "application/pdf"), None, "has an extension: kept");
+        assert_eq!(server_name("download.php", &url, &url, None, ""), None);
     }
 
     #[test]
     fn mime_extension_only_when_none() {
         let url = u("https://drive.example/uc?id=1");
-        assert_eq!(server_name("uc", &url, None, "application/zip").as_deref(), Some("uc.zip"));
-        assert_eq!(server_name("uc", &url, None, "Video/MP4; codecs=avc1").as_deref(), Some("uc.mp4"));
-        assert_eq!(server_name("uc", &url, Some("attachment; filename=report"), "application/pdf").as_deref(), Some("report.pdf"));
-        assert_eq!(server_name("uc", &url, None, "application/octet-stream"), None);
-        assert_eq!(server_name("uc", &url, Some("attachment; filename=r.docx"), "application/pdf").as_deref(), Some("r.docx"));
+        assert_eq!(server_name("uc", &url, &url, None, "application/zip").as_deref(), Some("uc.zip"));
+        assert_eq!(server_name("uc", &url, &url, None, "Video/MP4; codecs=avc1").as_deref(), Some("uc.mp4"));
+        assert_eq!(server_name("uc", &url, &url, Some("attachment; filename=report"), "application/pdf").as_deref(), Some("report.pdf"));
+        assert_eq!(server_name("uc", &url, &url, None, "application/octet-stream"), None);
+        assert_eq!(server_name("uc", &url, &url, Some("attachment; filename=r.docx"), "application/pdf").as_deref(), Some("r.docx"));
         assert_eq!(mime_ext("application/vnd.android.package-archive"), Some("apk"));
         assert_eq!(mime_ext("application/x-iso9660-image"), Some("iso"));
         assert_eq!(mime_ext("binary/octet-stream"), None);
         assert_eq!(mime_ext("application/octet-stream"), None);
         assert_eq!(mime_ext("application/x-bittorrent"), Some("torrent"), "from the mime-db table");
         assert_eq!(mime_ext("image/AVIF"), Some("avif"));
-        assert_eq!(server_name("uc", &url, None, "application/vnd.ms-excel").as_deref(), Some("uc.xls"));
+        assert_eq!(server_name("uc", &url, &url, None, "application/vnd.ms-excel").as_deref(), Some("uc.xls"));
         assert_eq!(with_mime_ext("a.zip".into(), "image/png"), "a.zip", "a name with a type keeps it");
+        // no Content-Disposition: the address the redirects ended at names the file when the given one says nothing
+        let sf = u("https://sourceforge.net/projects/sevenzip/files/7-Zip/24.09/7z2409-x64.exe/download");
+        let mirror = u("https://onboardcloud.dl.sourceforge.net/project/sevenzip/7-Zip/24.09/7z2409-x64.exe?viasf=1");
+        assert_eq!(server_name("download", &sf, &mirror, None, "application/octet-stream").as_deref(), Some("7z2409-x64.exe"));
+        let php = u("https://h/get.php?id=4");
+        assert_eq!(server_name("get.php", &php, &u("https://cdn.h/files/r%C3%A9sum%C3%A9.pdf"), None, "").as_deref(), Some("résumé.pdf"));
+        assert_eq!(server_name("a.zip", &u("https://h/a.zip"), &u("https://cdn.h/8f3a2c"), None, ""), None, "a named address keeps its name");
+        assert_eq!(
+            server_name("download", &sf, &u("https://m.h/x/fetch.php"), None, "application/zip").as_deref(),
+            Some("download.zip"),
+            "a script there says nothing either"
+        );
+        assert_eq!(
+            server_name("download", &sf, &mirror, Some("attachment; filename=\"7z.exe\""), "").as_deref(),
+            Some("7z.exe"),
+            "the server's own name first"
+        );
     }
 
     #[test]

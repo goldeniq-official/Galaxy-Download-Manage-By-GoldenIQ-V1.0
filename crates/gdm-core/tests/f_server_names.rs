@@ -51,3 +51,25 @@ async fn content_type_adds_a_missing_extension_only() {
     let id = t.engine.add(gdm_core::NewJob { name: Some("mine".into()), ..t.job(&format!("{base}/uc?id=3")) }).unwrap();
     assert_eq!(t.engine.run(&id, gdm_core::Unverified::Ask, None).await.unwrap().name, "mine", "the user's name is kept");
 }
+
+/// the server names it in other letter case: that is the job's own name (its own .part is not another file),
+/// so no "(1)" (aka.ms "vc_redist.x64.exe" -> Microsoft's "VC_redist.x64.exe")
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_in_other_case_is_the_jobs_own() {
+    let t = engine("casename", quick());
+    let base = serve("Content-Disposition: attachment; filename=VC_redist.x64.exe\r\n").await;
+    let (_, r) = t.get(&format!("{base}/vc_redist.x64.exe")).await;
+    assert_eq!(r.unwrap().name, "VC_redist.x64.exe");
+    assert_eq!(t.files(), ["VC_redist.x64.exe"]);
+}
+
+/// no Content-Disposition: an address that says nothing of the file (sourceforge's ".../download") is named by
+/// the address its redirects ended at, as a browser does
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_names_a_file_the_address_did_not() {
+    let t = engine("redirname", quick());
+    let f = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+    let to = f.url("/p/1000/3/0/7z2409-x64.exe");
+    let (_, r) = t.get(&f.url(&format!("/redirect?to={}", gdm_fixture::pct_encode(&to)))).await;
+    assert_eq!(r.unwrap().name, "7z2409-x64.exe");
+}

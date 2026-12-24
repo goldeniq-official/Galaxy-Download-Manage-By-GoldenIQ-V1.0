@@ -715,10 +715,12 @@ impl Engine {
         drop(file); // the writer thread has exited: this was the last handle
         failpoint::hit("before_finalizing");
         self.st().set_state(id, "finalizing", None).map_err(Fail::Io)?;
-        let name = match name::server_name(&job.name, &url::Url::parse(&job.url).map_err(s)?, done.disposition.as_deref(), &done.content_type) {
-            Some(n) => self.claim_name(&job, &dir, &n)?,
-            None => job.name.clone(),
-        };
+        let final_url = url::Url::parse(&done.final_url).or_else(|_| url::Url::parse(&job.url)).map_err(s)?;
+        let name =
+            match name::server_name(&job.name, &url::Url::parse(&job.url).map_err(s)?, &final_url, done.disposition.as_deref(), &done.content_type) {
+                Some(n) => self.claim_name(&job, &dir, &n)?,
+                None => job.name.clone(),
+            };
         let fin = {
             let (dir, part, exp, url, refr, repl) =
                 (&dir, part.clone(), job.sha256_expected.clone(), job.url.clone(), job.referrer.clone(), job.replaces.clone());
@@ -1191,6 +1193,11 @@ impl Engine {
     fn claim_name(&self, job: &store::Job, dir: &fsx::Dir, want: &str) -> Result<String, Fail> {
         for n in 0..100 {
             let cand = if n == 0 { want.to_string() } else { name::with_counter(want, n) };
+            // the job's own name in other letter case ("vc_redist.x64.exe" -> "VC_redist.x64.exe"): the .part found
+            // there is this job's own, and the name is already reserved for it (names are keyed without case)
+            if store::name_key(&cand) == store::name_key(&job.name) {
+                return Ok(cand);
+            }
             if dir.exists(&cand) || dir.exists(&format!("{cand}.part")) || dir.exists(&sidecar::leaf(&cand)) {
                 continue;
             }
