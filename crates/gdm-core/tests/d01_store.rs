@@ -264,3 +264,24 @@ fn d01_busy_database_is_never_quarantined() {
     let (_, rep) = Store::open(&db).unwrap();
     assert!(rep.quarantined.is_none() && rep.restored_from.is_none());
 }
+
+/// "average · took" in the Download complete window: only the time the file was downloading. It counted from the
+/// moment the link was added, so a 2 MB file the user had thought about for 20 s "took 24 s"
+#[test]
+fn busy_secs_leaves_out_waiting_and_pauses() {
+    let (st, _) = Store::open(&tmpdir("busy").join("gdm.db")).unwrap();
+    let run = |rows: &[(&str, i64)]| {
+        st.conn.execute("DELETE FROM history", []).unwrap();
+        for (event, at) in rows {
+            st.conn.execute("INSERT INTO history(job_id, at, event) VALUES ('j', ?2, ?1)", (event, at)).unwrap();
+        }
+        st.busy_secs("j").unwrap()
+    };
+    let first = [("added", 0), ("downloading", 20), ("paused", 25), ("downloading", 900), ("finalizing", 903), ("complete", 904)];
+    assert_eq!(run(&first), Some(8));
+    // a sync queue fetched the file again: only the new file counts
+    assert_eq!(run(&[&first[..], &[("sync-changed", 5000), ("downloading", 5010), ("complete", 5012)]].concat()), Some(2));
+    // GDM was killed in the first run: its end is not known, so no number is made up
+    assert_eq!(run(&[("added", 0), ("downloading", 1), ("downloading", 900), ("complete", 903)]), None);
+    assert_eq!(run(&[("added", 0), ("complete", 5)]), Some(0));
+}

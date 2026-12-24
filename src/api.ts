@@ -90,7 +90,7 @@ export interface SiteLogin { id: string; prefix: string; user: string }
 export interface MediaChoice { label: string; height: number | null; container: string; est_size: number | null }
 export interface MediaSub { name: string; lang: string; auto: boolean }
 export interface Probe { token: string; title: string; choices: MediaChoice[]; subs: MediaSub[] }
-export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][]; limit_kbps: number }
+export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][]; secs: number | null; limit_kbps: number }
 /** available: GDM can add its extension there today (false = no store item yet: "coming soon") */
 export interface Browser { key: string; name: string; installed: boolean; connected: boolean; available: boolean }
 export interface FolderCheck { fs: string; free: number; dir: string }

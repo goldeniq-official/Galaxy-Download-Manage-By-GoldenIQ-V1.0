@@ -68,6 +68,13 @@ function win() {
   }
 }
 
+/** show first: a window GDM showed without taking the keyboard counts as hidden in Tauri, and minimizing it hid it */
+async function minimize() {
+  const w = win();
+  await w?.show();
+  await w?.minimize();
+}
+
 /** GDM's own title bar: drag anywhere on it, double-click maximises (main window). The window buttons stay usable above
  *  every dialog and are not Tab stops, like a Windows title bar's (Win+arrows, Alt+F4). The download windows pass their
  *  own title and close action (close there means Cancel, Hide or Dismiss, never a plain window close). */
@@ -83,7 +90,7 @@ export function TitleBar({ title = "Galaxy Download Manager", ver, min = true, m
       <span className="sp" data-tauri-drag-region />
       <div className="wctl">
         {min && (
-          <button type="button" tabIndex={-1} aria-label={t("win.min")} data-tip={t("win.min")} data-tip-side="bottom" onClick={() => void win()?.minimize()}>
+          <button type="button" tabIndex={-1} aria-label={t("win.min")} data-tip={t("win.min")} data-tip-side="bottom" onClick={() => void minimize()}>
             <Icon n="minus" />
           </button>
         )}

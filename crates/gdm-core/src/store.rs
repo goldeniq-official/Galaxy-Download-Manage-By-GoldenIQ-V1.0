@@ -830,6 +830,27 @@ impl Store {
         tx.commit().map_err(err)
     }
 
+    /// seconds a finished job was really downloading: not the time it waited for the user, a queue or a pause. None
+    /// when one run has no known end (GDM or the PC stopped in it)
+    pub fn busy_secs(&self, id: &str) -> Result<Option<i64>, String> {
+        let mut q = self.conn.prepare("SELECT event, at FROM history WHERE job_id = ?1 ORDER BY id").map_err(err)?;
+        let v: Vec<(String, i64)> = q.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.flatten().collect();
+        let (mut sum, mut from) = (Some(0), None);
+        for (event, at) in v {
+            match event.as_str() {
+                "sync-changed" => (sum, from) = (Some(0), None), // a new file
+                "added" | "refreshed" | "sync-check" => {}
+                "downloading" => {
+                    if from.replace(at).is_some() {
+                        sum = None;
+                    }
+                }
+                _ => sum = sum.map(|n| n + from.take().map_or(0, |f: i64| (at - f).max(0))),
+            }
+        }
+        Ok(sum)
+    }
+
     pub fn history(&self, id: &str) -> Result<Vec<(String, Option<String>)>, String> {
         let mut q = self.conn.prepare("SELECT event, detail FROM history WHERE job_id = ?1 ORDER BY id").map_err(err)?;
         let v = q.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?.flatten().collect();

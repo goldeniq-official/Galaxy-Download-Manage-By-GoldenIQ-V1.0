@@ -1484,6 +1484,8 @@ struct Detail {
     sha256: Option<String>,
     segments: Vec<[u64; 3]>,
     history: Vec<(String, Option<String>)>,
+    /// how long it was downloading (None = not known)
+    secs: Option<i64>,
     /// this download's own speed limit while it runs (0 = none)
     limit_kbps: u64,
 }
@@ -1501,6 +1503,7 @@ fn job_detail(app: A, w: tauri::WebviewWindow, id: String) -> R<Detail> {
         sha256: j.sha256,
         segments: st.segments(&id)?,
         history: st.history(&id)?,
+        secs: st.busy_secs(&id)?,
         limit_kbps: app.job_limit(&id),
     })
 }
@@ -1771,7 +1774,13 @@ fn attach_main(h: &AppHandle, w: &tauri::WebviewWindow) {
     let w2 = w.clone();
     w.on_window_event(move |e| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = e {
-            api.prevent_close(); // closing the window is not quitting (§07): GDM stays in the tray
+            // closing the window is not quitting (§07): GDM stays in the tray
+            api.prevent_close();
+            // minimized by Windows (Win+D, Win+M) and closed from the taskbar: tao does not know it is minimized,
+            // hides it without that bit, and it came back from the tray as an 83x28 strip. Told first, it is restored
+            if w2.is_minimized().unwrap_or(false) {
+                let _ = w2.minimize();
+            }
             let _ = w2.hide();
         }
     });

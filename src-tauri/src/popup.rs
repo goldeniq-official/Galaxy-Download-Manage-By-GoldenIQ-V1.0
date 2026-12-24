@@ -70,26 +70,41 @@ pub fn build(h: &AppHandle, i: usize) -> tauri::Result<WebviewWindow> {
 }
 
 /// the window is hidden before the slot is emptied: emptied first, a new capture could take slot 0 and then be
-/// hidden by this call
+/// hidden by this call. All of it on the main thread at once: what the main thread does itself runs at once, before
+/// anything queued for it, so a hide still in the queue could reach a window just shown for another job
 fn free(h: &AppHandle, i: usize) {
-    if let Some(w) = h.get_webview_window(&label(i)) {
-        if i == 0 {
+    if i > 0 {
+        if let Some(w) = h.get_webview_window(&label(i)) {
+            let _ = w.destroy();
+        }
+        lock(&SLOTS)[i] = None;
+        return;
+    }
+    let (h2, job) = (h.clone(), lock(&SLOTS)[0].clone());
+    let _ = h.run_on_main_thread(move || {
+        if lock(&SLOTS)[0] != job {
+            return;
+        }
+        if let Some(w) = h2.get_webview_window(&label(0)) {
+            #[cfg(windows)]
+            use windows::Win32::UI::WindowsAndMessaging::*;
+            // never hidden while minimized: tao's hide() and show() write the style without that bit, and the next
+            // capture then stayed at -32000, off every screen
+            #[cfg(windows)]
+            native(&w, |me| unsafe {
+                if IsIconic(me).as_bool() {
+                    let _ = ShowWindow(me, SW_SHOWNOACTIVATE);
+                }
+            });
             let _ = w.hide();
             // shown by show_quiet, tao still thinks it is hidden and its hide() changes nothing
             #[cfg(windows)]
-            if let Ok(hwnd) = w.hwnd() {
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindowAsync(
-                        windows::Win32::Foundation::HWND(hwnd.0),
-                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                    );
-                }
-            }
-        } else {
-            let _ = w.destroy();
+            native(&w, |me| unsafe {
+                let _ = ShowWindow(me, SW_HIDE);
+            });
         }
-    }
-    lock(&SLOTS)[i] = None;
+        lock(&SLOTS)[0] = None;
+    });
 }
 
 /// popup_close: frees the slot, the job goes on. `job`: what the window showed; a late close from a window that
@@ -166,8 +181,8 @@ pub fn open_focused(h: &AppHandle, job: &str) -> bool {
             let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
         }
     }
+    let _ = w.unminimize(); // before show(), see `free`
     let _ = w.show();
-    let _ = w.unminimize();
     let _ = w.set_always_on_top(true);
     let _ = w.set_always_on_top(false);
     let _ = w.set_focus();
@@ -205,17 +220,47 @@ pub fn open_done(h: &AppHandle, job: &str) -> bool {
     true
 }
 
-/// tao's show() activates the window (SW_SHOW); a finished download must not take the keyboard from the user
+/// a Win32 call on the window's own thread, in order with tauri's own calls on it (ShowWindowAsync was not in order: a
+/// late hide could reach the window after the next capture had shown it)
+#[cfg(windows)]
+fn native(w: &WebviewWindow, f: impl FnOnce(windows::Win32::Foundation::HWND) + Send + 'static) {
+    if let Ok(me) = w.hwnd() {
+        let me = me.0 as isize;
+        let _ = w.run_on_main_thread(move || f(windows::Win32::Foundation::HWND(me as *mut _)));
+    }
+}
+
+/// tao's show() activates the window (SW_SHOW); a finished download must not take the keyboard from the user, nor
+/// cover the small window they are in: it came up over the [Download] button of the next file, on a laptop's screen
 fn show_quiet(w: &WebviewWindow) {
     #[cfg(windows)]
-    if let Ok(hwnd) = w.hwnd() {
-        use windows::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_SHOWNOACTIVATE};
-        // async: posted to the window's own thread, never a cross-thread wait
-        unsafe {
-            let _ = ShowWindowAsync(windows::Win32::Foundation::HWND(hwnd.0), SW_SHOWNOACTIVATE);
-        }
-        return;
+    {
+        use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let h = w.app_handle().clone();
+        native(w, move |me| unsafe {
+            let front = GetForegroundWindow();
+            let over = (0..N).filter_map(|i| h.get_webview_window(&label(i))?.hwnd().ok()).any(|o| o.0 == front.0 && front != me);
+            if !over || IsIconic(me).as_bool() {
+                let _ = ShowWindow(me, SW_SHOWNOACTIVATE);
+            }
+            // Windows puts a window shown without the keyboard under the one another program has in front: the user in
+            // the browser never saw it. Topmost for a moment brings it up, still without the keyboard; not over a film,
+            // a game or a presentation on the whole screen
+            let full = SHQueryUserNotificationState().is_ok_and(|s| [QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE].contains(&s));
+            let after = if over {
+                vec![front]
+            } else if full {
+                vec![]
+            } else {
+                vec![HWND_TOPMOST, HWND_NOTOPMOST]
+            };
+            for a in after {
+                let _ = SetWindowPos(me, Some(a), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        });
     }
+    #[cfg(not(windows))]
     let _ = w.show();
 }
 

@@ -387,7 +387,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return { fs: "NTFS", free: 120 * 1024 * MB, dir: settings.download_dir };
     case "job_detail": {
       const j = jobs.find((x) => x.id === args.id)!;
-      return { url: j.url, final_url: j.url, referrer: null, dir: j.dir, sha256: j.sha256, segments: [], history: [], limit_kbps: Number(P.get("limit") ?? 0) };
+      return { url: j.url, final_url: j.url, referrer: null, dir: j.dir, sha256: j.sha256, segments: [], history: [], secs: j.finished_at ? j.finished_at - j.created_at : null, limit_kbps: Number(P.get("limit") ?? 0) };
     }
     case "info_confirm":
     case "info_cancel": {

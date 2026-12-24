@@ -717,6 +717,66 @@ await step("D10", async () => {
   rec("NOTE", "D10", "worker after stop", (await extWorker()) ? "still listed" : "stopped");
   verify("D10", await captureAndStart("D10", "#gdm_qa_f_zip", "gdm-qa-f.zip"), "gdm-qa-f.zip");
 });
+await step("D20", async () => {
+  // the keyboard alone, the window as it came up: Esc = Cancel, Enter = Download, Esc closes "Download complete"
+  const key = (k) => pwsh(`Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${k}')`);
+  const a = await capture("D20", "#gdm_qa_b_zip", "gdm-qa-b.zip");
+  if (!a) return;
+  await sleep(500);
+  key("{ESC}");
+  check("D20", !!(await closed(a.c)), "Esc closes the small window");
+  await sleep(2000);
+  await gdmReady();
+  check("D20", !(await jobBy("gdm-qa-b.zip")), "Esc = Cancel: no job");
+  const b = await capture("D20", "#gdm_qa_b_zip", "gdm-qa-b.zip");
+  if (!b) return;
+  await sleep(500);
+  key("{ENTER}");
+  const c = await waitOn(b.c, "c", 90000, true);
+  check("D20", !!c, "Enter = Download, up to 'Download complete'", c ? "" : JSON.stringify(await viewOf(b.c)));
+  verify("D20", await jobBy("gdm-qa-b.zip"), "gdm-qa-b.zip");
+  key("{ESC}");
+  check("D20", !!(await closed(b.c)), "Esc closes 'Download complete'");
+});
+await step("D21", async () => {
+  // minimized and back. The "Download complete" window that came up by itself: its [-] made it vanish, and minimized by
+  // Windows (Win+M, Win+D) it was opened again off every screen; the main window came back as an 83x28 strip
+  const a = await capture("D21", "#gdm_qa_e_zip", /^gdm-qa-e/);
+  if (!a) return;
+  await sleep(500);
+  await dlClick(a.c, BTN.download);
+  await waitOn(a.c, "b", 8000);
+  await clearDl(); // closed while it downloads; the user goes on in the browser
+  win("front", BP);
+  const c = await until(async () => (await dlPages()).find((p) => p.v === "c" && /^gdm-qa-e/.test(p.name)), 60000, 500);
+  if (!check("D21", !!c && dlShown().length === 1, "its window comes up again when the file is done", win("list", "gdm"))) return;
+  check("D21", win("fg").startsWith(`${BP}|`), "without taking the keyboard from the browser", win("fg"));
+  rec("NOTE", "D21", "over the browser", shot("D21", "done-over-browser"));
+  const min = () => win("list", "gdm").includes(" min");
+  await dlClick(c.c, ".wctl button:first-child");
+  check("D21", !!(await until(min, 5000, 500)), "[-] puts it on the taskbar", win("list", "gdm"));
+  await gdmReady();
+  const back = async (what) => {
+    await inv("popup_open", { id: c.id });
+    check("D21", !!(await until(() => dlShown().length === 1, 5000, 500)), `${what}, then opened from the list: on screen`, win("list", "gdm"));
+  };
+  await back("minimized with [-]");
+  win("front", BP);
+  await back("minimized by Windows");
+  win("front", BP);
+  win("close", "gdm");
+  check("D21", !!(await until(() => !win("list", "gdm").includes("Tauri Window"), 5000, 500)), "closed from the taskbar while minimized", win("list", "gdm"));
+  await inv("show_main_job", { id: c.id });
+  await until(mainShown, 5000, 500);
+  win("front", BP);
+  win("close", "gdm");
+  await sleep(1000);
+  await inv("show_main_job", { id: c.id });
+  check("D21", !!(await until(mainShown, 5000, 500)), "the main window, minimized by Windows and closed from the taskbar, comes back whole", win("list", "gdm"));
+  rec("NOTE", "D21", "main window", shot("D21", "main-back"));
+  win("close", "gdm");
+  await until(() => !mainShown(), 5000, 500);
+});
 await step("D17", async () => {
   // a 3 MB file at full loopback speed, with the extension's worker asleep (any click after ~30 s idle): the
   // browser must not finish it before GDM takes it. Edge kept 15 of 15 such files until 2026-12-15
@@ -1014,9 +1074,10 @@ await step("P", async () => {
   check("P8", (await err(inv("open_link", { key: "nope" }))).includes("unknown link"), "open_link refuses an unknown key");
   const edges = () => +pwsh("@(Get-Process msedge -ErrorAction SilentlyContinue).Count");
   const killEdge = () => pwsh("Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1");
-  // a Sandbox image without a working Edge has no program at all for a web address (ShellExecute 31)
-  if (pwsh(`Test-Path "\${env:ProgramFiles(x86)}\\Microsoft\\Edge\\Application\\msedge.exe"`) !== "True") {
-    rec("NOTE", "P8", "no Edge in this Sandbox: opening a web page is not tested", await err(inv("open_link", { key: "privacy" })));
+  // some Sandbox images have no program for a web address (ShellExecute 31), with msedge.exe there or not: ask Windows
+  // itself, without GDM
+  if (pwsh("try { Start-Process 'https://example.invalid/' -ErrorAction Stop; 'opens' } catch { 'no: ' + $_ }") !== "opens") {
+    rec("NOTE", "P8", "Windows here opens no web address, also without GDM: not tested", String(await err(inv("open_link", { key: "privacy" }))));
   } else {
     killEdge();
     await inv("open_link", { key: "privacy" });

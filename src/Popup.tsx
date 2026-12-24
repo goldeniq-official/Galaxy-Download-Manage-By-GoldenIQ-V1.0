@@ -554,7 +554,11 @@ function ViewC({ r }: { r: Row }) {
   const { t } = useTranslation();
   const [ask, setAsk] = useState<Ask>(null);
   const size = r.size ?? r.done;
-  const secs = r.finished_at ? r.finished_at - r.created_at : 0;
+  // the time it was downloading, not the time since the link was added (it may have waited for hours)
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    void api.detail(r.id).then((d) => setSecs(d.secs ?? 0), () => {});
+  }, [r.id]);
   // the progress view's rows with their final values: completing changes numbers, not the layout
   const meta = [host(r.url), scheme(r.url)].join(" · ");
   const close = () => void api.popupClose();

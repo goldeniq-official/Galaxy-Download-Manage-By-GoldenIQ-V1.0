@@ -58,6 +58,20 @@ public static class W {
     return best;
   }
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  // taskbar > Close window, on every app window of the process (minimized ones too)
+  public static int CloseAll(string name) {
+    int n = 0;
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var c = new StringBuilder(256); GetClassName(h, c, 256); if (c.ToString() != "Tauri Window") return true;
+      int pid; GetWindowThreadProcessId(h, out pid);
+      try { if (!string.Equals(System.Diagnostics.Process.GetProcessById(pid).ProcessName, name, StringComparison.OrdinalIgnoreCase)) return true; } catch { return true; }
+      PostMessage(h, 0x112, (IntPtr)0xF060, IntPtr.Zero); n++;
+      return true;
+    }, IntPtr.Zero);
+    return n;
+  }
   // every visible top-level window of the process: "class|title|x,y wxh"
   public static string List(string name) {
     var o = new StringBuilder();
@@ -139,6 +153,7 @@ switch ($cmd) {
     "ok"
   }
   "list" { [W]::List($a1) }
+  "close" { [W]::CloseAll($a1) }
   "tray" {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $AE = [System.Windows.Automation.AutomationElement]
