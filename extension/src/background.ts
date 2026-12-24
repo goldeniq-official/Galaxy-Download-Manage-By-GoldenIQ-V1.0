@@ -10,14 +10,32 @@ const HOST = "com.goldeniq.gdm";
 const VER = chrome.runtime.getManifest().version;
 
 // mode: "all" = every download that is a file, not a page; "list" = only `exts` (IDM's way; a GDM before v2 sends no mode)
-interface Catch { enabled: boolean; mode?: "all" | "list"; exts: string[]; min_kb: number; skip: string[]; force: string; bypass: string; video?: boolean }
+interface Catch {
+  enabled: boolean;
+  mode?: "all" | "list";
+  exts: string[];
+  min_kb: number;
+  skip: string[];
+  force: string;
+  bypass: string;
+  video?: boolean;
+}
 let policy: Catch | null = null; // null = GDM not reachable: catch nothing
 let lastHello = 0;
 let lastError = ""; // "untrusted" = the pipe is served by a GDM that is not the installed one, "offline" = none
 
-const within = <T>(p: Promise<T>, ms: number): Promise<T | null> => Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
-const send = (msg: object, ms = 3000): Promise<Record<string, unknown> | null> =>
-  within(chrome.runtime.sendNativeMessage(HOST, msg).catch(() => null) as Promise<Record<string, unknown> | null>, ms);
+const within = <T>(p: Promise<T>, ms: number): Promise<T | null> =>
+  Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
+const send = (
+  msg: object,
+  ms = 3000,
+): Promise<Record<string, unknown> | null> =>
+  within(
+    chrome.runtime
+      .sendNativeMessage(HOST, msg)
+      .catch(() => null) as Promise<Record<string, unknown> | null>,
+    ms,
+  );
 /** the store updates the extension before the user updates GDM: a GDM older than 0.9.1 refuses the newer
  * fields (unknown fields reject the message, B-01), so it gets the message again without them */
 const sendCompat = async (msg: Record<string, unknown>, ms = 3000) => {
@@ -35,10 +53,18 @@ let quietAt = 0; // a quiet hello found no GDM: quiet ones wait 5 s, a download 
 /** single flight: downloads that start while GDM is still starting all wait for that one answer.
  * quiet (E3): a page loading or the browser starting only asks; it never starts a GDM the user quit */
 function hello(force = false, quiet = false): Promise<Catch | null> {
-  if (asking) return quiet || !askingQuiet ? asking : asking.then((p) => p ?? hello(true));
+  if (asking)
+    return quiet || !askingQuiet
+      ? asking
+      : asking.then((p) => p ?? hello(true));
   // a failure is retried soon: once the user opens GDM (or closes the wrong copy) the next download is caught
   const now = Date.now();
-  if (!force && (now - lastHello < (policy ? 60_000 : 5_000) || (quiet && now - quietAt < 5_000))) return Promise.resolve(policy);
+  if (
+    !force &&
+    (now - lastHello < (policy ? 60_000 : 5_000) ||
+      (quiet && now - quietAt < 5_000))
+  )
+    return Promise.resolve(policy);
   askingQuiet = quiet;
   asking = ask(quiet).finally(() => {
     if (quiet && !policy) quietAt = Date.now();
@@ -49,10 +75,21 @@ function hello(force = false, quiet = false): Promise<Catch | null> {
 }
 
 async function ask(quiet: boolean): Promise<Catch | null> {
-  const browser = BUILD === "firefox" ? "firefox" : navigator.userAgent.includes("Edg/") ? "edge" : navigator.userAgent.includes("OPR/") ? "opera" : "chrome";
+  const browser =
+    BUILD === "firefox"
+      ? "firefox"
+      : navigator.userAgent.includes("Edg/")
+        ? "edge"
+        : navigator.userAgent.includes("OPR/")
+          ? "opera"
+          : "chrome";
   // the bridge may have to start GDM first (up to 15 s); the browser download runs on meanwhile
-  let r = await send({ t: "hello", browser, ver: VER, ...(quiet ? { quiet } : {}) }, 20_000);
-  if (quiet && r?.error === "rejected") r = await send({ t: "hello", browser, ver: VER }, 20_000); // a GDM before E3
+  let r = await send(
+    { t: "hello", browser, ver: VER, ...(quiet ? { quiet } : {}) },
+    20_000,
+  );
+  if (quiet && r?.error === "rejected")
+    r = await send({ t: "hello", browser, ver: VER }, 20_000); // a GDM before E3
   // GDM is quit and nobody asked for it: not an error to show (the next download starts it)
   if (quiet && !r?.ok && r?.error !== "untrusted") return (policy = null);
   policy = r && r.ok ? (r.catch as Catch) : null;
@@ -64,15 +101,26 @@ async function ask(quiet: boolean): Promise<Catch | null> {
 
 /** never fail silently (owner 2026-11-14): "!" while downloads are not caught, "↓" after one went to the browser */
 async function badges() {
-  void chrome.action.setBadgeText({ text: lastError ? "!" : notice ? "↓" : "" }).catch(() => {});
+  void chrome.action
+    .setBadgeText({ text: lastError ? "!" : notice ? "↓" : "" })
+    .catch(() => {});
   // every open tab: a tab's own text (kept by the browser across worker restarts) would hide the global one
-  for (const t of await chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[])) if (t.id != null) badge(t.id);
+  for (const t of await chrome.tabs
+    .query({})
+    .catch(() => [] as chrome.tabs.Tab[]))
+    if (t.id != null) badge(t.id);
 }
 
 // ---- evidence that a URL is a plain GET (C-02) and which modifier the user held (C-04) ----
 // `method` comes only from the network (webRequest); a click on <a href> is weaker evidence of a GET and never
 // overrides an observed method (a click handler may submit a POST to the same URL)
-type Ev = { method?: string; click?: boolean; key?: string | null; at: number; get?: number };
+type Ev = {
+  method?: string;
+  click?: boolean;
+  key?: string | null;
+  at: number;
+  get?: number;
+};
 const seen = new Map<string, Ev>();
 function note(url: string, v: Omit<Ev, "at">) {
   const now = Date.now();
@@ -90,36 +138,63 @@ let postQ: Promise<unknown> = Promise.resolve();
 type Posts = Record<string, [url: string, at: number]>;
 const openPosts = async (): Promise<Posts> => {
   const got: unknown = (await chrome.storage.session.get("posts")).posts;
-  return Object.fromEntries(Object.entries(got ?? {}).filter(([, v]) => Array.isArray(v) && Date.now() - v[1] <= POST_TTL)) as Posts;
+  return Object.fromEntries(
+    Object.entries(got ?? {}).filter(
+      ([, v]) => Array.isArray(v) && Date.now() - v[1] <= POST_TTL,
+    ),
+  ) as Posts;
 };
-/** a non-GET request was sent to `url`, or (no url) its answer is known: no download of it will come */
+/** the non-GET requests to `url` whose answer is not known yet: their ids and times */
+const openFor = async (url: string) => {
+  await postQ;
+  return Object.entries(await openPosts().catch(() => ({}) as Posts))
+    .filter(([, p]) => p[0] === url)
+    .map(([rid, p]) => ({ rid, at: p[1] }));
+};
+/** a non-GET request was sent to `url`, or (no url) its answer is known: no other download of it will come */
 function rememberPost(rid: string, url?: string) {
-  postQ = postQ.then(async () => {
-    const posts = await openPosts();
-    if (url) posts[rid] = [url, Date.now()];
-    else if (!(rid in posts)) return;
-    else delete posts[rid];
-    const keep = Object.entries(posts).sort((a, b) => b[1][1] - a[1][1]).slice(0, 1000);
-    await chrome.storage.session.set({ posts: Object.fromEntries(keep) });
-  }).catch(() => {});
+  postQ = postQ
+    .then(async () => {
+      const posts = await openPosts();
+      if (url) posts[rid] = [url, Date.now()];
+      else if (!(rid in posts)) return;
+      else delete posts[rid];
+      const keep = Object.entries(posts)
+        .sort((a, b) => b[1][1] - a[1][1])
+        .slice(0, 1000);
+      await chrome.storage.session.set({ posts: Object.fromEntries(keep) });
+    })
+    .catch(() => {});
 }
 // the last GET for an address: a GET after a form to the same address does not make the form's download look like a
 // link (fail closed: which request the file answers is then unknown)
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
-    if (d.tabId >= 0) note(d.url, d.method === "GET" ? { method: d.method, get: Date.now() } : { method: d.method });
+    if (d.tabId >= 0)
+      note(
+        d.url,
+        d.method === "GET"
+          ? { method: d.method, get: Date.now() }
+          : { method: d.method },
+      );
     if (d.tabId >= 0 && d.method !== "GET") rememberPost(d.requestId, d.url);
     if (d.tabId >= 0 && d.method === "POST") keepForm(d);
     return undefined;
   },
-  { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] },
+  {
+    urls: ["http://*/*", "https://*/*"],
+    types: ["main_frame", "sub_frame", "other"],
+  },
   ["requestBody"],
 );
 chrome.webRequest.onBeforeSendHeaders.addListener(
   (d) => {
     if (d.method !== "POST") return undefined;
     const f = [...forms.values()].flat().find((x) => x.rid === d.requestId);
-    if (f) f.ctype = d.requestHeaders?.find((h) => h.name.toLowerCase() === "content-type")?.value?.slice(0, 128);
+    if (f)
+      f.ctype = d.requestHeaders
+        ?.find((h) => h.name.toLowerCase() === "content-type")
+        ?.value?.slice(0, 128);
     return undefined;
   },
   { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] },
@@ -130,7 +205,13 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
 // 30 s (a form may hold a token or a password): a worker restart forgets them and the browser keeps the download.
 // Only urlencoded and text/plain forms, exactly as the browser sent them or rebuilt from their fields; a form with a
 // file (multipart) never leaves the browser.
-type Form = { at: number; rid: string; ctype?: string; body?: Uint8Array; from?: string };
+type Form = {
+  at: number;
+  rid: string;
+  ctype?: string;
+  body?: Uint8Array;
+  from?: string;
+};
 const forms = new Map<string, Form[]>();
 const MAX_FORM = 512 * 1024;
 const FORM_TTL = 30_000;
@@ -148,13 +229,26 @@ function keepForm(d: chrome.webRequest.OnBeforeRequestDetails) {
   const rb = d.type === "main_frame" ? d.requestBody : undefined;
   let body: Uint8Array | undefined;
   const fd = rb?.formData;
-  if (fd && !rb.raw && Object.values(fd).every((vs) => vs.every((v) => typeof v === "string"))) {
+  if (
+    fd &&
+    !rb.raw &&
+    Object.values(fd).every((vs) => vs.every((v) => typeof v === "string"))
+  ) {
     const q = new URLSearchParams();
-    for (const [k, vs] of Object.entries(fd)) for (const v of vs) q.append(k, v as string);
+    for (const [k, vs] of Object.entries(fd))
+      for (const v of vs) q.append(k, v as string);
     body = new TextEncoder().encode(q.toString());
-  } else if (rb?.raw && rb.raw.every((p: chrome.webRequest.UploadData) => p.bytes && !p.file)) {
-    const parts = rb.raw.map((p: chrome.webRequest.UploadData) => new Uint8Array(p.bytes as ArrayBuffer));
-    body = new Uint8Array(parts.reduce((n: number, p: Uint8Array) => n + p.length, 0));
+  } else if (
+    rb?.raw &&
+    rb.raw.every((p: chrome.webRequest.UploadData) => p.bytes && !p.file)
+  ) {
+    const parts = rb.raw.map(
+      (p: chrome.webRequest.UploadData) =>
+        new Uint8Array(p.bytes as ArrayBuffer),
+    );
+    body = new Uint8Array(
+      parts.reduce((n: number, p: Uint8Array) => n + p.length, 0),
+    );
     let o = 0;
     for (const p of parts) {
       body.set(p, o);
@@ -162,10 +256,13 @@ function keepForm(d: chrome.webRequest.OnBeforeRequestDetails) {
     }
   }
   // too big, or this worker already holds 8 MiB of forms: kept as a form without bytes (the browser keeps it)
-  if (body && (body.length > MAX_FORM || total + body.length > 8 << 20)) body = undefined;
+  if (body && (body.length > MAX_FORM || total + body.length > 8 << 20))
+    body = undefined;
   const l = forms.get(d.url) ?? [];
   // the page that sent it (Chromium: initiator, Firefox: originUrl)
-  const from = (d as { initiator?: string }).initiator ?? (d as { originUrl?: string }).originUrl;
+  const from =
+    (d as { initiator?: string }).initiator ??
+    (d as { originUrl?: string }).originUrl;
   l.push({ at: now, rid: d.requestId, body, from });
   forms.set(d.url, l.slice(-5));
 }
@@ -178,40 +275,61 @@ const originOf = (u?: string) => {
     return "";
   }
 };
-const formType = (ct?: string) => /^(application\/x-www-form-urlencoded|text\/plain)\s*(;|$)/i.test(ct ?? "");
+const formType = (ct?: string) =>
+  /^(application\/x-www-form-urlencoded|text\/plain)\s*(;|$)/i.test(ct ?? "");
 /** the one form this download answers, on a site the user lets GDM take form downloads from; null = the browser
  * keeps it (another form or a link to the same address meanwhile, no bytes, a file in it, not allowed) */
-async function formFor(item: chrome.downloads.DownloadItem): Promise<Form | null> {
+async function formFor(
+  item: chrome.downloads.DownloadItem,
+): Promise<Form | null> {
   if ((item.finalUrl || item.url) !== item.url) return null; // a redirected form (307/308): GDM follows none
   const now = Date.now();
   const l = (forms.get(item.url) ?? []).filter((x) => now - x.at <= FORM_TTL);
   const ev = seen.get(item.url);
-  if (l.length !== 1 || (ev?.get && ev.get >= l[0].at) || !l[0].body || !formType(l[0].ctype)) return null;
+  if (
+    l.length !== 1 ||
+    (ev?.get && ev.get >= l[0].at) ||
+    !l[0].body ||
+    !formType(l[0].ctype)
+  )
+    return null;
   // an older form to this address (in a frame, a slow report) may still wait for its file: this one may be that
-  await postQ;
-  const open = Object.entries(await openPosts().catch(() => ({}) as Posts)).filter(([, p]) => p[0] === item.url);
-  if (open.length !== 1 || open[0][0] !== l[0].rid) return null;
+  const open = await openFor(item.url);
+  if (open.length !== 1 || open[0].rid !== l[0].rid) return null;
   // only a form the site's own page sent: GDM sends the site's cookies, which the browser may have kept from a form
   // another site posted here (SameSite); unknown sender = the browser keeps it
   const own = originOf(item.url);
   if (!own || originOf(l[0].from) !== own) return null;
-  const sites = ((await chrome.storage.local.get("formSites")).formSites as string[] | undefined) ?? [];
+  const sites =
+    ((await chrome.storage.local.get("formSites")).formSites as
+      | string[]
+      | undefined) ?? [];
   if (!sites.includes(hostOf(item.url))) return null;
   forms.delete(item.url); // one download per form
   return l[0];
 }
 const b64 = (b: Uint8Array) => {
   let s = "";
-  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  for (let i = 0; i < b.length; i += 0x8000)
+    s += String.fromCharCode(...b.subarray(i, i + 0x8000));
   return btoa(s);
 };
 chrome.runtime.onMessage.addListener((m, sender) => {
-  if (sender.id !== chrome.runtime.id || !m || typeof m.url !== "string") return;
-  if (m.t === "click") note(m.url, { key: typeof m.key === "string" ? m.key : null, click: true });
+  if (sender.id !== chrome.runtime.id || !m || typeof m.url !== "string")
+    return;
+  if (m.t === "click")
+    note(m.url, { key: typeof m.key === "string" ? m.key : null, click: true });
 });
 
 function glob(pat: string, s: string) {
-  const re = new RegExp("^" + pat.toLowerCase().replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
+  const re = new RegExp(
+    "^" +
+      pat
+        .toLowerCase()
+        .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/\*/g, ".*") +
+      "$",
+  );
   return re.test(s.toLowerCase());
 }
 // the type a download is caught by = gdm-core name::type_extension (same vectors: tests/e2e/ext-handoff.mjs and
@@ -231,7 +349,12 @@ const decode = (s: string) => {
     return s; // a malformed %-escape (e.g. "%E0.zip") must not throw out of onCreated
   }
 };
-const nameOf = (item: chrome.downloads.DownloadItem) => (item.filename ? item.filename.split(/[\\/]/).pop()! : decode(new URL(item.finalUrl || item.url).pathname.split("/").pop() || ""));
+const nameOf = (item: chrome.downloads.DownloadItem) =>
+  item.filename
+    ? item.filename.split(/[\\/]/).pop()!
+    : decode(
+        new URL(item.finalUrl || item.url).pathname.split("/").pop() || "",
+      );
 const hostOf = (u?: string) => {
   try {
     return u && /^https?:/i.test(u) ? new URL(u).host : "";
@@ -246,23 +369,25 @@ async function localSkip(): Promise<{ paused: boolean; sites: string[] }> {
 }
 
 const fresh = (e?: Ev) => (e && Date.now() - e.at <= 30_000 ? e : undefined); // stale evidence never steers a later download
-const keyOf = (item: chrome.downloads.DownloadItem) => fresh(seen.get(item.url))?.key ?? fresh(seen.get(item.finalUrl || item.url))?.key;
+const keyOf = (item: chrome.downloads.DownloadItem) =>
+  fresh(seen.get(item.url))?.key ??
+  fresh(seen.get(item.finalUrl || item.url))?.key;
 // the final URL first: a POST form that redirects (303) to a GET file is a GET by the time the file comes;
 // then a non-GET kept across a worker restart (rememberPost); nothing seen at all = a plain GET (a link)
 async function methodOf(item: chrome.downloads.DownloadItem): Promise<string> {
   const url = item.finalUrl || item.url;
-  await postQ;
-  const posts = Object.values(await openPosts().catch(() => ({}) as Posts));
-  const posted = (u: string) => posts.some((p) => p[0] === u);
   // a slow report: the page opened again (a GET of the same address) before its form's file came
-  if (posted(url)) return "POST";
+  if ((await openFor(url)).length) return "POST";
   const ev = fresh(seen.get(url)) ?? fresh(seen.get(item.url));
-  return ev?.method ?? (posted(item.url) ? "POST" : "GET");
+  return ev?.method ?? ((await openFor(item.url)).length ? "POST" : "GET");
 }
 
 /** why a download is left to the browser, from local facts only (no GDM round trip): "" = ask GDM.
  * Reasons in SILENT are the user's own choices; the others are shown in the popup (owner: never fail silently). */
-async function early(item: chrome.downloads.DownloadItem, bypass = policy?.bypass ?? "alt"): Promise<string> {
+async function early(
+  item: chrome.downloads.DownloadItem,
+  bypass = policy?.bypass ?? "alt",
+): Promise<string> {
   if (item.incognito || item.byExtensionId) return "other";
   const url = item.finalUrl || item.url;
   if (!/^https?:/i.test(url)) return "local"; // blob:, data:, file:
@@ -271,14 +396,27 @@ async function early(item: chrome.downloads.DownloadItem, bypass = policy?.bypas
   if (paused) return "paused";
   // "don't catch on this site" is set from the popup for the PAGE's host; the file itself often comes from a
   // CDN host (github.com -> objects.githubusercontent.com), so both hosts count
-  if (sites.includes(hostOf(url)) || (hostOf(item.referrer) && sites.includes(hostOf(item.referrer)))) return "site";
+  if (
+    sites.includes(hostOf(url)) ||
+    (hostOf(item.referrer) && sites.includes(hostOf(item.referrer)))
+  )
+    return "site";
   const key = keyOf(item);
   if (key && key === bypass) return "bypass";
   return (await methodOf(item)) === "GET" ? "" : "post"; // POST/PUT: never replayed by GDM
 }
 /** the policy rules that need no GDM round trip and no file name from the browser. "" = may be caught */
-function cheap(item: chrome.downloads.DownloadItem, p: Catch, early = false): string {
-  if (p.skip.some((s) => glob(s, (item.finalUrl || item.url).replace(/^https?:\/\//i, "")))) return "skip";
+function cheap(
+  item: chrome.downloads.DownloadItem,
+  p: Catch,
+  early = false,
+): string {
+  if (
+    p.skip.some((s) =>
+      glob(s, (item.finalUrl || item.url).replace(/^https?:\/\//i, "")),
+    )
+  )
+    return "skip";
   const key = keyOf(item);
   if (key && key === p.force) return "";
   const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
@@ -286,21 +424,36 @@ function cheap(item: chrome.downloads.DownloadItem, p: Catch, early = false): st
   // before the pause only the browser's own name counts: a URL ending in .html may still be served as a zip
   if (early && !item.filename) return "";
   const ext = extOf(nameOf(item));
-  if (p.mode === "all") return item.filename && PAGE_EXT.test(ext) ? "type" : "";
+  if (p.mode === "all")
+    return item.filename && PAGE_EXT.test(ext) ? "type" : "";
   return ext && !SCRIPT.test(ext) && !p.exts.includes(ext) ? "type" : "";
 }
-const SILENT = new Set(["other", "paused", "site", "bypass", "disabled", "skip", "small", "type"]);
-const TEXT = /^(text\/|application\/(json|xml|javascript|ecmascript|xhtml\+xml)|[^;]*\+(json|xml)\b)/i;
+const SILENT = new Set([
+  "other",
+  "paused",
+  "site",
+  "bypass",
+  "disabled",
+  "skip",
+  "small",
+  "type",
+]);
+const TEXT =
+  /^(text\/|application\/(json|xml|javascript|ecmascript|xhtml\+xml)|[^;]*\+(json|xml)\b)/i;
 // a server script name says nothing about the file it returns (download.php -> a zip)
 const SCRIPT = /^(php|aspx?|ashx|jsp|cgi|pl|do|action)$/;
 // catch mode "all": a page or a page's own resource (a web API answer) is not a file the user downloads; a
 // "+json"/"+xml" type is a file when its name says what it is (a notebook .ipynb, a map .kml)
-const PAGE = /^(text\/(html|css|javascript|ecmascript|xml|json)|application\/(xhtml\+xml|javascript|ecmascript|x-javascript|json|xml))\s*(;|$)/i;
+const PAGE =
+  /^(text\/(html|css|javascript|ecmascript|xml|json)|application\/(xhtml\+xml|javascript|ecmascript|x-javascript|json|xml))\s*(;|$)/i;
 const API = /^(text|application)\/[^;]*\+(json|xml)\s*(;|$)/i;
 const PAGE_EXT = /^(html?|xhtml|shtml|css|m?js|json|xml)$/;
 
 /** C-01/C-02/C-04/C-05: catch only what the user clicked, with a GET, of the size, and a file (mode all) or a listed type. "" = catch */
-async function decide(item: chrome.downloads.DownloadItem, form = false): Promise<string> {
+async function decide(
+  item: chrome.downloads.DownloadItem,
+  form = false,
+): Promise<string> {
   const p = await hello();
   if (!p) return "offline";
   if (!p.enabled) return "disabled";
@@ -313,16 +466,26 @@ async function decide(item: chrome.downloads.DownloadItem, form = false): Promis
   const size = item.fileSize > 0 ? item.fileSize : item.totalBytes;
   const ext = extOf(nameOf(item));
   const mime = item.mime || "";
-  if (p.mode === "all") return PAGE.test(mime) || (API.test(mime) && (!ext || SCRIPT.test(ext))) || (!mime && PAGE_EXT.test(ext)) ? "type" : "";
+  if (p.mode === "all")
+    return PAGE.test(mime) ||
+      (API.test(mime) && (!ext || SCRIPT.test(ext))) ||
+      (!mime && PAGE_EXT.test(ext))
+      ? "type"
+      : "";
   if (p.exts.includes(ext)) return size > 0 || !TEXT.test(mime) ? "" : "type";
   // no type in the name (or a script's): an octet-stream or other binary answer is a file, a page is not
   return (!ext || SCRIPT.test(ext)) && mime && !TEXT.test(mime) ? "" : "type";
 }
 
-async function cookieFor(url: string, storeId?: string): Promise<string | undefined> {
+async function cookieFor(
+  url: string,
+  storeId?: string,
+): Promise<string | undefined> {
   try {
     // Firefox containers: the cookie of the download's own container, not the default one
-    const cs = await chrome.cookies.getAll(storeId ? { url, storeId } : { url });
+    const cs = await chrome.cookies.getAll(
+      storeId ? { url, storeId } : { url },
+    );
     const s = cs.map((c) => `${c.name}=${c.value}`).join("; ");
     return s && s.length <= 32 * 1024 ? s : undefined;
   } catch {
@@ -333,7 +496,10 @@ async function cookieFor(url: string, storeId?: string): Promise<string | undefi
 // Chromium asks for the file name before a download may finish, and waits for the answer. Holding that answer until
 // GDM has decided means no file, however small or fast, finishes in the browser first. Pausing alone loses that
 // race: Edge kept a 3 MB file whose click had to wake the worker (Sandbox QA 2026-12-15). Firefox has no such event.
-const naming = new Map<number, { item: chrome.downloads.DownloadItem; go: () => void }>();
+const naming = new Map<
+  number,
+  { item: chrome.downloads.DownloadItem; go: () => void }
+>();
 const settled = new Set<number>();
 chrome.downloads.onDeterminingFilename?.addListener((item, suggest) => {
   if (settled.has(item.id)) return; // decided already: the browser names it
@@ -352,8 +518,14 @@ function settle(id: number) {
 
 /** Chromium fills `filename` a moment after onCreated; the final URL of a CDN redirect often has no extension,
  * so the real name (Content-Disposition / save name) is needed to apply the type rule (found in the G6 Edge test) */
-async function withName(item: chrome.downloads.DownloadItem): Promise<chrome.downloads.DownloadItem> {
-  for (let i = 0; i < 20 && !item.filename && item.state === "in_progress"; i++) {
+async function withName(
+  item: chrome.downloads.DownloadItem,
+): Promise<chrome.downloads.DownloadItem> {
+  for (
+    let i = 0;
+    i < 20 && !item.filename && item.state === "in_progress";
+    i++
+  ) {
     const asked = naming.get(item.id)?.item;
     if (asked?.filename) return asked; // while it waits for our answer, search() has no name yet
     await new Promise((r) => setTimeout(r, 100));
@@ -376,7 +548,8 @@ const session = chrome.storage.session;
 const loaded = session
   .get(["handled", "holding", "heldForms", "went", "notice"])
   .then(async (s) => {
-    for (const id of Array.isArray(s.handled) ? (s.handled as number[]) : []) handled.add(id);
+    for (const id of Array.isArray(s.handled) ? (s.handled as number[]) : [])
+      handled.add(id);
     went = Array.isArray(s.went) ? (s.went as Went[]) : [];
     notice = !!s.notice;
     const formIds = Array.isArray(s.heldForms) ? (s.heldForms as number[]) : [];
@@ -387,7 +560,16 @@ const loaded = session
     await session.set({ holding: [], heldForms: [] });
   })
   .catch(() => {});
-const save = () => session.set({ handled: [...handled].slice(-500), holding: [...holding], heldForms: [...heldForms], went, notice }).catch(() => {});
+const save = () =>
+  session
+    .set({
+      handled: [...handled].slice(-500),
+      holding: [...holding],
+      heldForms: [...heldForms],
+      went,
+      notice,
+    })
+    .catch(() => {});
 
 const restarting = new Set<string>(); // URLs this worker restarts in the browser: their new download is not caught
 
@@ -397,14 +579,17 @@ async function unpause(item: chrome.downloads.DownloadItem): Promise<string> {
   await chrome.downloads.resume(item.id).catch(() => {});
   for (let i = 0; i < 10; i++) {
     await new Promise((r) => setTimeout(r, 300)); // a failed resume shows as "interrupted" a moment later
-    const [now] = await chrome.downloads.search({ id: item.id }).catch(() => [] as chrome.downloads.DownloadItem[]);
+    const [now] = await chrome.downloads
+      .search({ id: item.id })
+      .catch(() => [] as chrome.downloads.DownloadItem[]);
     if (!now || now.state === "complete") return "";
     if (now.state === "in_progress" && !now.paused) return "";
     if (now.state === "interrupted" && !now.canResume) break;
     await chrome.downloads.resume(item.id).catch(() => {}); // still paused, or interrupted but resumable
   }
   // never left paused or interrupted in the browser: start it again (GET only) or tell the user
-  if ((await methodOf(item)) !== "GET") return "lost-resume";
+  if (heldForms.has(item.id) || (await methodOf(item)) !== "GET")
+    return "lost-resume";
   return startAgain(item);
 }
 /** the worker that held this download's name (see `naming`) died: nobody will answer for it, so it would wait for
@@ -412,12 +597,16 @@ async function unpause(item: chrome.downloads.DownloadItem): Promise<string> {
  * is told to send the form again */
 async function orphan(id: number, form: boolean) {
   await new Promise((r) => setTimeout(r, 1000)); // a download that is not waiting has its name by then
-  const [now] = await chrome.downloads.search({ id }).catch(() => [] as chrome.downloads.DownloadItem[]);
+  const [now] = await chrome.downloads
+    .search({ id })
+    .catch(() => [] as chrome.downloads.DownloadItem[]);
   if (now?.state !== "in_progress" || now.filename) return;
   if (!form && (await methodOf(now)) === "GET") await startAgain(now);
   else await leave(now, "lost-resume", false);
 }
-async function startAgain(item: chrome.downloads.DownloadItem): Promise<string> {
+async function startAgain(
+  item: chrome.downloads.DownloadItem,
+): Promise<string> {
   await chrome.downloads.cancel(item.id).catch(() => {});
   const url = item.finalUrl || item.url;
   restarting.add(url);
@@ -431,22 +620,37 @@ async function startAgain(item: chrome.downloads.DownloadItem): Promise<string> 
 }
 
 /** the browser keeps this download: unpause it if we paused it, and say why unless the user chose it */
-async function leave(item: chrome.downloads.DownloadItem, why: string, paused: boolean) {
+async function leave(
+  item: chrome.downloads.DownloadItem,
+  why: string,
+  paused: boolean,
+): Promise<string> {
   if (paused) why = (await unpause(item)) || why;
   holding.delete(item.id);
-  heldForms.delete(item.id);
+  heldForms.delete(item.id); // after unpause: it asks
   if (why && !SILENT.has(why)) {
     // a form's download names its site: the popup offers to let GDM take that site's form downloads
-    went = [{ name: nameOf(item).slice(0, 200), why, at: Date.now(), ...(why === "post" ? { host: hostOf(item.url) } : {}) }, ...went].slice(0, 10);
+    went = [
+      {
+        name: nameOf(item).slice(0, 200),
+        why,
+        at: Date.now(),
+        ...(why === "post" ? { host: hostOf(item.url) } : {}),
+      },
+      ...went,
+    ].slice(0, 10);
     notice = true;
     void badges();
   }
   await save();
+  return why;
 }
 
 const HOLD = 20_000; // the file is safe while paused, so GDM gets longer than the old 3 s to answer
 
-chrome.downloads.onCreated.addListener((created) => caught(created).finally(() => settle(created.id)));
+chrome.downloads.onCreated.addListener((created) =>
+  caught(created).finally(() => settle(created.id)),
+);
 async function caught(created: chrome.downloads.DownloadItem) {
   await loaded;
   if (restarting.delete(created.url)) handled.add(created.id); // our own restart after a failed resume
@@ -457,7 +661,17 @@ async function caught(created: chrome.downloads.DownloadItem) {
   const p = policy && Date.now() - lastHello < 60_000 ? policy : null;
   const first = await early(created);
   const form = first === "post" ? await formFor(created) : null;
-  const pre = (form ? "" : first) || (p ? (p.enabled ? cheap(created, p, true) : "disabled") : "");
+  if (["post", "paused", "site", "bypass"].includes(first)) {
+    // this is that form's file: the next form or link to the address is a new one (several forms open, or a GET
+    // since: unknown which one it answers)
+    const url = created.finalUrl || created.url;
+    const open = await openFor(url);
+    if (open.length === 1 && (seen.get(url)?.get ?? 0) < open[0].at)
+      answered(open[0].rid);
+  }
+  const pre =
+    (form ? "" : first) ||
+    (p ? (p.enabled ? cheap(created, p, true) : "disabled") : "");
   if (pre) return leave(created, pre, false);
   // pause BEFORE anything waits on GDM: a small file must not finish in the browser meanwhile
   try {
@@ -475,12 +689,23 @@ async function caught(created: chrome.downloads.DownloadItem) {
   const hid = crypto.randomUUID();
   const url = item.finalUrl || item.url;
   const storeId = (item as { cookieStoreId?: string }).cookieStoreId;
-  const msg = { t: "handoff", hid, url, referrer: /^https?:/.test(item.referrer) ? item.referrer : null, name: nameOf(item) || null, size: item.totalBytes > 0 ? item.totalBytes : null, mime: item.mime || null, cookie: (await cookieFor(url, storeId)) ?? null, ua: navigator.userAgent };
+  const msg = {
+    t: "handoff",
+    hid,
+    url,
+    referrer: /^https?:/.test(item.referrer) ? item.referrer : null,
+    name: nameOf(item) || null,
+    size: item.totalBytes > 0 ? item.totalBytes : null,
+    mime: item.mime || null,
+    cookie: (await cookieFor(url, storeId)) ?? null,
+    ua: navigator.userAgent,
+  };
   const end = Date.now() + HOLD;
   let r = await sendCompat(msg, 8000);
   // no answer: GDM may have quit or restarted since the cached hello. Ask afresh and send the SAME hid again:
   // GDM answers a repeated hid with the job it already made, so a slow first answer never makes two jobs
-  if (!r && (await within(hello(true), Math.max(0, end - Date.now())))) r = await sendCompat(msg, Math.max(1000, end - Date.now()));
+  if (!r && (await within(hello(true), Math.max(0, end - Date.now()))))
+    r = await sendCompat(msg, Math.max(1000, end - Date.now()));
   if (!r) {
     // B-06: the browser downloads after all. A late GDM may still have made the job: withdraw it
     // (the pipe is serial, so this dup is served after that handoff)
@@ -518,7 +743,8 @@ async function takeForm(item: chrome.downloads.DownloadItem, form: Form) {
     void send({ t: "dup", hid }, 10_000);
     return leave(item, "noanswer", true);
   }
-  if (!r.ok) return leave(item, r.error === "rejected" ? "post" : "refused", true); // a GDM without form downloads
+  if (!r.ok)
+    return leave(item, r.error === "rejected" ? "post" : "refused", true); // a GDM without form downloads
   let st = r.state;
   while (st === "waiting" && Date.now() < end) {
     await new Promise((ok) => setTimeout(ok, 400));
@@ -540,16 +766,22 @@ async function handOver(item: chrome.downloads.DownloadItem, hid: string) {
   } catch {
     cancelled = false;
   }
+  const [now] = await chrome.downloads
+    .search({ id: item.id })
+    .catch(() => [] as chrome.downloads.DownloadItem[]);
+  // GDM keeps the job unless the browser really finished (or still runs) its own copy: never lose both
+  if (
+    now?.state === "complete" ||
+    (!cancelled && now?.state !== "interrupted")
+  ) {
+    // the browser cannot go on with its copy either: then GDM keeps the one it has
+    if ((await leave(item, "", now?.state !== "complete")) !== "lost-resume")
+      await send({ t: "dup", hid });
+    return;
+  }
   holding.delete(item.id);
   heldForms.delete(item.id);
   await save();
-  const [now] = await chrome.downloads.search({ id: item.id }).catch(() => [] as chrome.downloads.DownloadItem[]);
-  // GDM keeps the job unless the browser really finished (or still runs) its own copy: never lose both
-  if (now?.state === "complete" || (!cancelled && now?.state !== "interrupted")) {
-    if (now?.state !== "complete") await leave(item, "", true);
-    await send({ t: "dup", hid });
-    return;
-  }
   await chrome.downloads.erase({ id: item.id }).catch(() => {}); // history cleanup only
 }
 
@@ -560,13 +792,26 @@ function menus() {
     // data: source cannot be fetched again, so the patterns leave it out
     // ftp:// links too (IDM parity; browsers no longer open them). A browser that refuses the ftp pattern still
     // gets the menu for http(s)
-    const link = (p: string[]) => chrome.contextMenus.create({ id: "gdm-link", title: chrome.i18n.getMessage("menuLink"), contexts: ["link", "video", "audio"], targetUrlPatterns: p }, () => void chrome.runtime.lastError);
+    const link = (p: string[]) =>
+      chrome.contextMenus.create(
+        {
+          id: "gdm-link",
+          title: chrome.i18n.getMessage("menuLink"),
+          contexts: ["link", "video", "audio"],
+          targetUrlPatterns: p,
+        },
+        () => void chrome.runtime.lastError,
+      );
     try {
       link(["http://*/*", "https://*/*", "ftp://*/*"]);
     } catch {
       link(["http://*/*", "https://*/*"]);
     }
-    chrome.contextMenus.create({ id: "gdm-all", title: chrome.i18n.getMessage("menuAll"), contexts: ["page", "selection"] });
+    chrome.contextMenus.create({
+      id: "gdm-all",
+      title: chrome.i18n.getMessage("menuAll"),
+      contexts: ["page", "selection"],
+    });
   });
 }
 // hello at once: GDM's Settings › Browsers says "Connected" right after install and after each browser start
@@ -579,35 +824,69 @@ chrome.runtime.onStartup.addListener(ready);
 // M-07: every Chrome path refuses YouTube, its embedded player (youtube-nocookie.com), short links (youtu.be) and
 // its media hosts (googlevideo.com); youtube.com alone let an embedded player and youtu.be links through
 const onYouTube = (u?: string | null) =>
-  BUILD === "chrome" && !!u && /^https?:\/\/([^/?#]+\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com)(:\d+)?([/?#]|$)/i.test(u);
+  BUILD === "chrome" &&
+  !!u &&
+  /^https?:\/\/([^/?#]+\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be|googlevideo\.com)(:\d+)?([/?#]|$)/i.test(
+    u,
+  );
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (onYouTube(tab?.url)) return;
   // the frame the user clicked in is the referrer a file host checks (a download widget in an iframe), else the tab
-  const referrer = [info.frameUrl, tab?.url].find((u) => !!u && /^https?:/i.test(u)) ?? null;
+  const referrer =
+    [info.frameUrl, tab?.url].find((u) => !!u && /^https?:/i.test(u)) ?? null;
   let urls: string[] = [];
   // a video's own address; a blob:/data: video inside a link (a hover preview) gives the link instead of nothing
-  const media = (info.mediaType === "video" || info.mediaType === "audio") && /^https?:/i.test(info.srcUrl ?? "");
+  const media =
+    (info.mediaType === "video" || info.mediaType === "audio") &&
+    /^https?:/i.test(info.srcUrl ?? "");
   const one = media ? info.srcUrl : info.linkUrl;
   if (info.menuItemId === "gdm-link" && one) urls = [one];
   else if (info.menuItemId === "gdm-all" && tab?.id != null) {
     // only the clicked frame answers: every frame runs the content script and the first answer won (an ad iframe)
-    const got: unknown = await chrome.tabs.sendMessage(tab.id, { t: "collect", selection: !!info.selectionText }, { frameId: info.frameId ?? 0 }).catch(() => []);
+    const got: unknown = await chrome.tabs
+      .sendMessage(
+        tab.id,
+        { t: "collect", selection: !!info.selectionText },
+        { frameId: info.frameId ?? 0 },
+      )
+      .catch(() => []);
     urls = Array.isArray(got) ? got : [];
   }
-  await sendLinks(pageLinks(urls), referrer, (tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
+  await sendLinks(
+    pageLinks(urls),
+    referrer,
+    (tab as { cookieStoreId?: string } | undefined)?.cookieStoreId,
+  );
 });
 
 /** links that came from a page: http(s) or ftp(s), bounded, no duplicates, never YouTube (M-07) */
-const pageLinks = (urls: unknown[]) => [...new Set(urls.filter((u): u is string => typeof u === "string" && /^(https?|ftps?):/i.test(u) && u.length <= 8192 && !onYouTube(u)))].slice(0, 500);
+const pageLinks = (urls: unknown[]) =>
+  [
+    ...new Set(
+      urls.filter(
+        (u): u is string =>
+          typeof u === "string" &&
+          /^(https?|ftps?):/i.test(u) &&
+          u.length <= 8192 &&
+          !onYouTube(u),
+      ),
+    ),
+  ].slice(0, 500);
 
 /** links go with the browser's session like a caught download (IDM parity: a logged-in link must not give a
  * login page): one message per origin and cookie (a cookie may be for one folder only); split so no message nears
  * MAX_MSG */
-async function sendLinks(urls: string[], referrer: string | null, storeId?: string) {
+async function sendLinks(
+  urls: string[],
+  referrer: string | null,
+  storeId?: string,
+) {
   const groups = new Map<string, { cookie: string | null; list: string[] }>();
   // an FTP server never gets the browser's cookies
-  const cookies = await Promise.all(urls.map((u) => (/^https?:/i.test(u) ? cookieFor(u, storeId) : undefined)));
+  const cookies = await Promise.all(
+    urls.map((u) => (/^https?:/i.test(u) ? cookieFor(u, storeId) : undefined)),
+  );
   urls.forEach((u, i) => {
     const cookie = cookies[i] ?? null;
     const k = `${new URL(u).origin} ${cookie}`;
@@ -618,7 +897,14 @@ async function sendLinks(urls: string[], referrer: string | null, storeId?: stri
     let chunk: string[] = [];
     let bytes = 0;
     const flush = async () => {
-      if (chunk.length) await sendCompat({ t: "links", urls: chunk, referrer, cookie, ua: navigator.userAgent });
+      if (chunk.length)
+        await sendCompat({
+          t: "links",
+          urls: chunk,
+          referrer,
+          cookie,
+          ua: navigator.userAgent,
+        });
       chunk = [];
       bytes = 0;
     };
@@ -642,17 +928,40 @@ const VIDEO = /\.(mp4|webm|m4v|mov)$/i;
 const AUDIO = /\.(mp3|m4a|aac|ogg|oga|opus|flac|wav)$/i;
 // IDM parity: a playlist served from an address with no extension (/play?id=1) is known by its Content-Type (RFC 8216 §4)
 const MANIFEST_MIME: Record<string, string> = {
-  "application/vnd.apple.mpegurl": "m3u8", "application/x-mpegurl": "m3u8", "application/mpegurl": "m3u8", "audio/mpegurl": "m3u8", "audio/x-mpegurl": "m3u8",
+  "application/vnd.apple.mpegurl": "m3u8",
+  "application/x-mpegurl": "m3u8",
+  "application/mpegurl": "m3u8",
+  "audio/mpegurl": "m3u8",
+  "audio/x-mpegurl": "m3u8",
   "application/dash+xml": "mpd",
 };
 const DIRECT_MIME: Record<string, string> = {
-  "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov", "video/x-m4v": "m4v", "video/ogg": "ogv", "video/x-matroska": "mkv", "video/mpeg": "mpeg",
-  "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a", "audio/aac": "aac", "audio/x-aac": "aac", "audio/ogg": "ogg", "audio/opus": "opus",
-  "audio/flac": "flac", "audio/x-flac": "flac", "audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav", "audio/webm": "webm",
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+  "video/quicktime": "mov",
+  "video/x-m4v": "m4v",
+  "video/ogg": "ogv",
+  "video/x-matroska": "mkv",
+  "video/mpeg": "mpeg",
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/aac": "aac",
+  "audio/x-aac": "aac",
+  "audio/ogg": "ogg",
+  "audio/opus": "opus",
+  "audio/flac": "flac",
+  "audio/x-flac": "flac",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/wave": "wav",
+  "audio/webm": "webm",
 };
 // the pieces of a stream a player fetches one by one (hundreds per video): never a file the user wants on its own
 const SEGMENT_MIME = /^(video\/mp2t|(video|audio|application)\/iso\.segment)$/;
-const SEGMENT = /\.(ts|m2ts|m4s|cmf[vatm]|m4f)$|(^|\/)(init|seg|segment|chunk|frag|fragment)[-_.]?\d*\.(mp4|webm|m4a|aac)$/i;
+const SEGMENT =
+  /\.(ts|m2ts|m4s|cmf[vatm]|m4f)$|(^|\/)(init|seg|segment|chunk|frag|fragment)[-_.]?\d*\.(mp4|webm|m4a|aac)$/i;
 const SEGMENT_Q = /[?&](seg|segment|chunk|frag|fragment|range|bytes|sq)=/i;
 /** a response on the network -> the kind to list in the popup, "" = not a video or audio the user would download.
  * size: the whole file's size from the headers, null = unknown. A direct file is listed from min_kb up (GDM's own
@@ -660,29 +969,60 @@ const SEGMENT_Q = /[?&](seg|segment|chunk|frag|fragment|range|bytes|sq)=/i;
  * only a video named by its path is (a server that streams it without a length). */
 /** chrome.proxy's setting -> what GDM can use: a fixed HTTP or SOCKS5 proxy (+ bypass in GDM's list form) or the
  *  Windows setting; anything else is a reason: "direct" (no proxy), "pac" (a script decides), "unsupported" */
-function proxyMsg(v: unknown): { mode: string; http: string; socks: string; bypass: string[] } | string {
+function proxyMsg(
+  v: unknown,
+): { mode: string; http: string; socks: string; bypass: string[] } | string {
   const c = (v ?? {}) as { mode?: string; rules?: Record<string, unknown> };
-  if (c.mode === "system") return { mode: "system", http: "", socks: "", bypass: [] };
+  if (c.mode === "system")
+    return { mode: "system", http: "", socks: "", bypass: [] };
   if (!c.mode || c.mode === "direct") return "direct";
   if (c.mode !== "fixed_servers") return "pac";
   const r = (c.rules ?? {}) as { bypassList?: unknown; [k: string]: unknown };
-  const one = (r.singleProxy ?? r.proxyForHttps ?? r.proxyForHttp ?? r.fallbackProxy) as { scheme?: string; host?: unknown; port?: unknown } | undefined;
-  if (!one || typeof one.host !== "string" || !/^[A-Za-z0-9.\-:]{1,253}$/.test(one.host)) return "unsupported";
+  const one = (r.singleProxy ??
+    r.proxyForHttps ??
+    r.proxyForHttp ??
+    r.fallbackProxy) as
+    | { scheme?: string; host?: unknown; port?: unknown }
+    | undefined;
+  if (
+    !one ||
+    typeof one.host !== "string" ||
+    !/^[A-Za-z0-9.\-:]{1,253}$/.test(one.host)
+  )
+    return "unsupported";
   const scheme = one.scheme ?? "http";
   if (scheme !== "http" && scheme !== "socks5") return "unsupported"; // https/socks4/quic: GDM's relay has no such route
-  const port = typeof one.port === "number" && one.port > 0 && one.port < 65536 ? one.port : scheme === "socks5" ? 1080 : 80;
+  const port =
+    typeof one.port === "number" && one.port > 0 && one.port < 65536
+      ? one.port
+      : scheme === "socks5"
+        ? 1080
+        : 80;
   const hp = `${one.host.includes(":") ? `[${one.host}]` : one.host}:${port}`;
   const bypass = (Array.isArray(r.bypassList) ? r.bypassList : [])
     .filter((b): b is string => typeof b === "string")
     .map((b) => (b.startsWith(".") ? "*" + b : b))
     .filter((b) => /^[A-Za-z0-9.\-:[\]*<>_]{1,253}$/.test(b)) // CIDR (a/16) and scheme rules: GDM's list has no such form
     .slice(0, 100);
-  return { mode: "manual", http: scheme === "http" ? hp : "", socks: scheme === "socks5" ? hp : "", bypass };
+  return {
+    mode: "manual",
+    http: scheme === "http" ? hp : "",
+    socks: scheme === "socks5" ? hp : "",
+    bypass,
+  };
 }
 
-function classify(url: string, status: number, method: string, mime: string, size: number | null, minKb: number): string {
+function classify(
+  url: string,
+  status: number,
+  method: string,
+  mime: string,
+  size: number | null,
+  minKb: number,
+): string {
   if (method !== "GET" || (status !== 200 && status !== 206)) return "";
-  let path = "", query = "";
+  let path = "",
+    query = "";
   try {
     ({ pathname: path, search: query } = new URL(url));
   } catch {
@@ -690,21 +1030,39 @@ function classify(url: string, status: number, method: string, mime: string, siz
   }
   mime = mime.split(";", 1)[0].trim().toLowerCase();
   // own keys only: the server writes this header ("constructor" must not find Object's own)
-  const own = (o: Record<string, string>) => (Object.prototype.hasOwnProperty.call(o, mime) ? o[mime] : "");
+  const own = (o: Record<string, string>) =>
+    Object.prototype.hasOwnProperty.call(o, mime) ? o[mime] : "";
   if (own(MANIFEST_MIME)) return own(MANIFEST_MIME);
-  if (SEGMENT_MIME.test(mime) || SEGMENT.test(path) || SEGMENT_Q.test(query)) return "";
+  if (SEGMENT_MIME.test(mime) || SEGMENT.test(path) || SEGMENT_Q.test(query))
+    return "";
   const byPath = path.match(VIDEO)?.[1] ?? path.match(AUDIO)?.[1];
   // a path says what it is only when the answer does not contradict it (a login page or a picture at /movie.mp4)
-  const generic = !mime || mime === "application/octet-stream" || mime === "binary/octet-stream";
-  const kind = byPath && (generic || mime.startsWith("video/") || mime.startsWith("audio/")) ? byPath.toLowerCase() : !byPath ? own(DIRECT_MIME) : "";
+  const generic =
+    !mime ||
+    mime === "application/octet-stream" ||
+    mime === "binary/octet-stream";
+  const kind =
+    byPath &&
+    (generic || mime.startsWith("video/") || mime.startsWith("audio/"))
+      ? byPath.toLowerCase()
+      : !byPath
+        ? own(DIRECT_MIME)
+        : "";
   if (!kind) return "";
   if (size != null) return size >= minKb * 1024 ? kind : "";
   return minKb === 0 || (byPath && VIDEO.test(path)) ? kind : "";
 }
 /** the whole file's size: a player asks by range (206), so it is after the "/" of Content-Range, never the part's length */
 function wholeSize(status: number, h: (n: string) => string): number | null {
-  const raw = status === 206 ? /^bytes\s+\d+-\d+\/(\d+)\s*$/i.exec(h("content-range"))?.[1] : status === 200 ? h("content-length").trim() : undefined;
-  return raw && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+  const raw =
+    status === 206
+      ? /^bytes\s+\d+-\d+\/(\d+)\s*$/i.exec(h("content-range"))?.[1]
+      : status === 200
+        ? h("content-length").trim()
+        : undefined;
+  return raw && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw))
+    ? Number(raw)
+    : null;
 }
 /** the page a media file is played on, as a Referer names it: Chrome tells only the frame's origin (`initiator`), so
  *  the tab's own address stands for a player in the page itself; GDM shortens it for another site as a browser does */
@@ -713,21 +1071,37 @@ function playedOn(page: string, frame: string): string | undefined {
     const f = new URL(/^https?:/i.test(frame) ? frame : page);
     const p = /^https?:/i.test(page) ? new URL(page) : f;
     const u = p.origin === f.origin ? p : f;
-    return /^https?:$/.test(u.protocol) && u.href.length <= 8192 ? u.href : undefined;
+    return /^https?:$/.test(u.protocol) && u.href.length <= 8192
+      ? u.href
+      : undefined;
   } catch {
     return undefined;
   }
 }
 /** a tab's title as a file name: whole letters, no control characters (GDM refuses them), at most 250 */
-const titleOf = (t: unknown) => (typeof t === "string" ? [...t.replace(/\p{Cs}/gu, "").replace(/\p{Cc}+/gu, " ").trim()].slice(0, 250).join("") : "");
+const titleOf = (t: unknown) =>
+  typeof t === "string"
+    ? [
+        ...t
+          .replace(/\p{Cs}/gu, "")
+          .replace(/\p{Cc}+/gu, " ")
+          .trim(),
+      ]
+        .slice(0, 250)
+        .join("")
+    : "";
 type Stream = { url: string; kind: string; from?: string };
 const streams = new Map<number, Stream[]>();
 // kept in storage.session (E5): a paused video lets the worker sleep, and the tab's badge still says "1"
-const saveStreams = () => session.set({ streams: Object.fromEntries(streams) }).catch(() => {});
+const saveStreams = () =>
+  session.set({ streams: Object.fromEntries(streams) }).catch(() => {});
 const streamsLoaded = session
   .get("streams")
   .then((s) => {
-    for (const [k, v] of Object.entries((s.streams ?? {}) as Record<string, Stream[]>)) if (!streams.has(+k) && Array.isArray(v)) streams.set(+k, v);
+    for (const [k, v] of Object.entries(
+      (s.streams ?? {}) as Record<string, Stream[]>,
+    ))
+      if (!streams.has(+k) && Array.isArray(v)) streams.set(+k, v);
   })
   .catch(() => {});
 const players = new Map<number, number>();
@@ -735,16 +1109,31 @@ const top = new Map<number, string>(); // tab -> the page it shows
 // the video button and stream detection are on everywhere (owner 2026-12-14, IDM parity) except the sites the user
 // turned off in the popup ("videoOff"; the old opt-in list "videoSites" is no longer read)
 let videoOff = new Set<string>();
-const loadVideoOff = () => chrome.storage.local.get("videoOff").then((v) => (videoOff = new Set(Array.isArray(v.videoOff) ? (v.videoOff as string[]) : [])));
+const loadVideoOff = () =>
+  chrome.storage.local
+    .get("videoOff")
+    .then(
+      (v) =>
+        (videoOff = new Set(
+          Array.isArray(v.videoOff) ? (v.videoOff as string[]) : [],
+        )),
+    );
 const videoReady = loadVideoOff();
 chrome.storage.onChanged.addListener((c) => {
   if (c.videoOff) void loadVideoOff();
 });
-const videoOn = (page: string) => !videoOff.has(hostOf(page)) && !onYouTube(page);
+const videoOn = (page: string) =>
+  !videoOff.has(hostOf(page)) && !onYouTube(page);
 const badge = (tabId: number) => {
   const n = (players.get(tabId) ?? 0) + (streams.get(tabId)?.length ?? 0);
   // a tab's text overrides the global one: the not-connected "!" wins over a stream count
-  const text = lastError ? "!" : n > 0 ? String(Math.min(n, 99)) : notice ? "↓" : "";
+  const text = lastError
+    ? "!"
+    : n > 0
+      ? String(Math.min(n, 99))
+      : notice
+        ? "↓"
+        : "";
   void chrome.action.setBadgeText({ tabId, text }).catch(() => {});
 };
 chrome.webRequest.onBeforeRequest.addListener(
@@ -767,24 +1156,40 @@ chrome.webRequest.onBeforeRequest.addListener(
     if (m) offer(d.tabId, d.url, m[1], ...pageOf(d));
     return undefined;
   },
-  { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "media", "xmlhttprequest", "other"] },
+  {
+    urls: ["http://*/*", "https://*/*"],
+    types: ["main_frame", "media", "xmlhttprequest", "other"],
+  },
 );
 // the site is the TAB's page (what the user turned on in the popup), not the frame that asked: players are often
 // iframes from another host (a news site embedding a CDN player). The frame is the fallback after a worker restart.
 const pageOf = (d: { tabId: number; initiator?: string }): [string, string] => {
-  const frame = (d as { documentUrl?: string }).documentUrl ?? d.initiator ?? "";
+  const frame =
+    (d as { documentUrl?: string }).documentUrl ?? d.initiator ?? "";
   return [top.get(d.tabId) ?? frame, frame];
 };
 // a late answer to the page the tab is leaving (Chrome tells): its media must not join the next page's list
-const leaving = (d: object) => (d as { documentLifecycle?: string }).documentLifecycle === "pending_deletion";
-function offer(tabId: number, url: string, kind: string, page: string, frame: string) {
+const leaving = (d: object) =>
+  (d as { documentLifecycle?: string }).documentLifecycle ===
+  "pending_deletion";
+function offer(
+  tabId: number,
+  url: string,
+  kind: string,
+  page: string,
+  frame: string,
+) {
   kind = kind.toLowerCase(); // MASTER.M3U8
-  if (!videoOn(page) || onYouTube(frame) || onYouTube(url) || url.length > 8192) return;
+  if (!videoOn(page) || onYouTube(frame) || onYouTube(url) || url.length > 8192)
+    return;
   const list = streams.get(tabId) ?? [];
   if (list.some((s) => s.url === url)) return;
   // full: a playlist (the whole video, every quality) takes the place of the oldest single file
   const manifest = kind === "m3u8" || kind === "mpd";
-  const old = list.length >= 20 && manifest ? list.findIndex((s) => s.kind !== "m3u8" && s.kind !== "mpd") : -1;
+  const old =
+    list.length >= 20 && manifest
+      ? list.findIndex((s) => s.kind !== "m3u8" && s.kind !== "mpd")
+      : -1;
   if (old >= 0) list.splice(old, 1);
   if (list.length >= 20) return;
   const from = playedOn(page, frame);
@@ -796,27 +1201,63 @@ function offer(tabId: number, url: string, kind: string, page: string, frame: st
 chrome.webRequest.onHeadersReceived.addListener(
   (d) => {
     if (d.tabId < 0 || leaving(d)) return undefined;
-    const h = (n: string) => d.responseHeaders?.find((x) => x.name.toLowerCase() === n)?.value ?? "";
-    const kind = classify(d.url, d.statusCode, d.method, h("content-type"), wholeSize(d.statusCode, h), policy?.min_kb ?? 1024);
+    const h = (n: string) =>
+      d.responseHeaders?.find((x) => x.name.toLowerCase() === n)?.value ?? "";
+    const kind = classify(
+      d.url,
+      d.statusCode,
+      d.method,
+      h("content-type"),
+      wholeSize(d.statusCode, h),
+      policy?.min_kb ?? 1024,
+    );
     if (kind) offer(d.tabId, d.url, kind, ...pageOf(d));
     return undefined;
   },
-  { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "other"] },
+  {
+    urls: ["http://*/*", "https://*/*"],
+    types: ["media", "xmlhttprequest", "other"],
+  },
   ["responseHeaders"],
 );
-// a form answered with a page, or sent on to another address with GET: no download is its answer any more
+// a form answered with a page, sent on to another address with GET, or failed: no download is its answer any more
+function answered(rid: string) {
+  rememberPost(rid);
+  for (const [k, l] of forms)
+    forms.set(
+      k,
+      l.filter((x) => x.rid !== rid),
+    );
+}
+chrome.webRequest.onErrorOccurred.addListener(
+  (d) => {
+    // "aborted" is also what a browser may call a page load that became a download
+    if (d.tabId >= 0 && d.method !== "GET" && !/ABORT/i.test(d.error))
+      answered(d.requestId);
+  },
+  {
+    urls: ["http://*/*", "https://*/*"],
+    types: ["main_frame", "sub_frame", "other"],
+  },
+);
 chrome.webRequest.onHeadersReceived.addListener(
   (d) => {
     if (d.tabId < 0 || d.method === "GET") return undefined;
-    const h = (n: string) => d.responseHeaders?.find((x) => x.name.toLowerCase() === n)?.value ?? "";
+    const h = (n: string) =>
+      d.responseHeaders?.find((x) => x.name.toLowerCase() === n)?.value ?? "";
     const sentOn = d.statusCode >= 300 && d.statusCode < 400; // 307 and 308 send the form again: not done
-    const page = !sentOn && /^(text\/html|application\/xhtml\+xml)\b/i.test(h("content-type")) && !/attachment/i.test(h("content-disposition"));
+    const page =
+      !sentOn &&
+      /^(text\/html|application\/xhtml\+xml)\b/i.test(h("content-type")) &&
+      !/attachment/i.test(h("content-disposition"));
     if (!page && ![301, 302, 303].includes(d.statusCode)) return undefined;
-    rememberPost(d.requestId);
-    for (const [k, l] of forms) forms.set(k, l.filter((x) => x.rid !== d.requestId));
+    answered(d.requestId);
     return undefined;
   },
-  { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame", "other"] },
+  {
+    urls: ["http://*/*", "https://*/*"],
+    types: ["main_frame", "sub_frame", "other"],
+  },
   ["responseHeaders"],
 );
 chrome.tabs.onRemoved.addListener((id) => {
@@ -833,23 +1274,51 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (m?.t === "vhover") {
     // a frame asks whether to show the video button: GDM connected and allowing it, and not turned off for the
     // TAB's site (an embedded player follows the page it is on)
-    const page = (sender.tab?.id != null ? top.get(sender.tab.id) : undefined) ?? sender.tab?.url ?? sender.url ?? "";
-    void Promise.all([hello(false, true), videoReady]).then(([p]) => reply({ on: !!p?.video && /^https?:/i.test(page) && videoOn(page) }), () => reply({ on: false }));
+    const page =
+      (sender.tab?.id != null ? top.get(sender.tab.id) : undefined) ??
+      sender.tab?.url ??
+      sender.url ??
+      "";
+    void Promise.all([hello(false, true), videoReady]).then(
+      ([p]) =>
+        reply({ on: !!p?.video && /^https?:/i.test(page) && videoOn(page) }),
+      () => reply({ on: false }),
+    );
     return true;
   }
   if (m?.t === "selok" || m?.t === "sel") {
     // the selection button: GDM connected, catching not paused, this site not turned off ("don't catch on this
     // site"), not YouTube; asked when the button would show and again on its click
     const page = sender.tab?.url ?? sender.url ?? "";
-    const allowed = Promise.all([hello(false, m.t === "selok"), localSkip()]).then(([p, { paused, sites }]) => !!p && !paused && /^https?:/i.test(page) && !sites.includes(hostOf(page)) && !onYouTube(page));
+    const allowed = Promise.all([
+      hello(false, m.t === "selok"),
+      localSkip(),
+    ]).then(
+      ([p, { paused, sites }]) =>
+        !!p &&
+        !paused &&
+        /^https?:/i.test(page) &&
+        !sites.includes(hostOf(page)) &&
+        !onYouTube(page),
+    );
     if (m.t === "selok") {
-      void allowed.then((on) => reply({ on }), () => reply({ on: false }));
+      void allowed.then(
+        (on) => reply({ on }),
+        () => reply({ on: false }),
+      );
       return true;
     }
     if (Array.isArray(m.urls)) {
       void allowed.then(async (on) => {
-        const ref = sender.url && /^https?:/i.test(sender.url) ? sender.url : page; // the selection's own frame
-        if (on) await sendLinks(pageLinks(m.urls as unknown[]), ref, (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
+        const ref =
+          sender.url && /^https?:/i.test(sender.url) ? sender.url : page; // the selection's own frame
+        if (on)
+          await sendLinks(
+            pageLinks(m.urls as unknown[]),
+            ref,
+            (sender.tab as { cookieStoreId?: string } | undefined)
+              ?.cookieStoreId,
+          );
       });
     }
   }
@@ -857,23 +1326,50 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
   // to the browser. "ftpok" is asked before the click, "ftp" is the click.
   const ftpPage = sender.tab?.url ?? sender.url ?? "";
   const ftpOn = () =>
-    Promise.all([hello(false, true), localSkip()]).then(([p, { paused, sites }]) => ({
-      p,
-      on: !!p && p.enabled && !paused && /^https?:/i.test(ftpPage) && !sites.includes(hostOf(ftpPage)) && !onYouTube(ftpPage),
-    }));
+    Promise.all([hello(false, true), localSkip()]).then(
+      ([p, { paused, sites }]) => ({
+        p,
+        on:
+          !!p &&
+          p.enabled &&
+          !paused &&
+          /^https?:/i.test(ftpPage) &&
+          !sites.includes(hostOf(ftpPage)) &&
+          !onYouTube(ftpPage),
+      }),
+    );
   if (m?.t === "ftpok") {
-    void ftpOn().then(({ p, on }) => reply({ on, bypass: p?.bypass ?? null }), () => reply({ on: false }));
+    void ftpOn().then(
+      ({ p, on }) => reply({ on, bypass: p?.bypass ?? null }),
+      () => reply({ on: false }),
+    );
     return true;
   }
-  if (m?.t === "ftp" && typeof m.url === "string" && /^ftps?:\/\//i.test(m.url) && m.url.length <= 8192) {
+  if (
+    m?.t === "ftp" &&
+    typeof m.url === "string" &&
+    /^ftps?:\/\//i.test(m.url) &&
+    m.url.length <= 8192
+  ) {
     const page = ftpPage;
     void ftpOn()
       .then(async ({ p, on: allowed }) => {
         const on = allowed && !(m.key && m.key === p?.bypass);
         // taken = GDM said yes (an older GDM refuses ftp links: the browser keeps the click). No cookie for FTP.
-        const ref = sender.url && /^https?:/i.test(sender.url) ? sender.url : page;
-        const r = on ? await sendCompat({ t: "links", urls: [m.url], referrer: ref, cookie: null, ua: navigator.userAgent }) : null;
-        reply({ taken: !!r?.ok && Number(r.count ?? 0) + Number(r.known ?? 0) > 0 });
+        const ref =
+          sender.url && /^https?:/i.test(sender.url) ? sender.url : page;
+        const r = on
+          ? await sendCompat({
+              t: "links",
+              urls: [m.url],
+              referrer: ref,
+              cookie: null,
+              ua: navigator.userAgent,
+            })
+          : null;
+        reply({
+          taken: !!r?.ok && Number(r.count ?? 0) + Number(r.known ?? 0) > 0,
+        });
       })
       .catch(() => reply({ taken: false }));
     return true;
@@ -894,7 +1390,13 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     })();
     return true;
   }
-  if (m?.t === "video" && typeof m.page === "string" && /^https?:/i.test(m.page) && m.page.length <= 8192 && !onYouTube(m.page)) {
+  if (
+    m?.t === "video" &&
+    typeof m.page === "string" &&
+    /^https?:/i.test(m.page) &&
+    m.page.length <= 8192 &&
+    !onYouTube(m.page)
+  ) {
     // GDM opens its own quality flow (yt-dlp in the app, D10); the page's own cookie lets members-only and
     // age-checked videos work. A GDM older than v2 refuses the field, so it gets the message without it
     const page = m.page as string;
@@ -906,18 +1408,41 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         const [p] = await Promise.all([hello(), videoReady]);
         if (!p?.video || !videoOn(tabPage)) return;
       }
-      const got = await cookieFor(page, (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId);
+      const got = await cookieFor(
+        page,
+        (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId,
+      );
       const cookie = got && got.length <= 16 * 1024 ? { cookie: got } : {};
       // a stream or a media file, not a page: the page that plays it goes along (its server may refuse it without),
       // and that page's title names the file (IDM parity), where the address only says "master.m3u8"
-      const tab = sender.tab ?? (typeof m.tab === "number" ? await chrome.tabs.get(m.tab).catch(() => undefined) : undefined);
+      const tab =
+        sender.tab ??
+        (typeof m.tab === "number"
+          ? await chrome.tabs.get(m.tab).catch(() => undefined)
+          : undefined);
       await streamsLoaded; // the worker may have slept since the popup listed it
-      const from = sender.tab ? playedOn(sender.tab.url ?? "", sender.url ?? "") : (streams.get(m.tab) ?? []).find((s) => s.url === page)?.from;
+      const from = sender.tab
+        ? playedOn(sender.tab.url ?? "", sender.url ?? "")
+        : (streams.get(m.tab) ?? []).find((s) => s.url === page)?.from;
       const title = titleOf(tab?.title);
-      const media = m.media === true ? { ...(from ? { referrer: from } : {}), ...(title ? { title } : {}) } : {};
-      const r = await send({ t: "video", page, ...cookie, ...media, ua: navigator.userAgent });
+      const media =
+        m.media === true
+          ? { ...(from ? { referrer: from } : {}), ...(title ? { title } : {}) }
+          : {};
+      const r = await send({
+        t: "video",
+        page,
+        ...cookie,
+        ...media,
+        ua: navigator.userAgent,
+      });
       // an older GDM refuses what it does not know
-      if (r?.error === "rejected" && (await send({ t: "video", page, ...cookie }))?.error === "rejected" && cookie.cookie) await send({ t: "video", page });
+      if (
+        r?.error === "rejected" &&
+        (await send({ t: "video", page, ...cookie }))?.error === "rejected" &&
+        cookie.cookie
+      )
+        await send({ t: "video", page });
     })();
   }
 });
@@ -932,7 +1457,14 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     notice = false; // seen: the popup lists them
     void save();
     void badges();
-    reply({ connected: !!p, error: lastError, policy: p, status: st, went, streams: typeof m.tab === "number" ? (streams.get(m.tab) ?? []) : [] });
+    reply({
+      connected: !!p,
+      error: lastError,
+      policy: p,
+      status: st,
+      went,
+      streams: typeof m.tab === "number" ? (streams.get(m.tab) ?? []) : [],
+    });
   })();
   return true;
 });
