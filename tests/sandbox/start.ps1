@@ -23,9 +23,9 @@ $head = git log -1 --format="%h %ci"
 $dirty = (git status --short) -join "; "
 Pop-Location
 "setup built $((Get-Item $Setup).LastWriteTime.ToString('s')), HEAD $head, uncommitted: $dirty" | Set-Content "$in\built.txt" -Encoding utf8
-$node = Split-Path (Get-Command node).Source
+$node = Split-Path (node -p "process.execPath") # the real one: "node" may be a version manager's shim
 $pw = Join-Path $env:LOCALAPPDATA "ms-playwright"
-if (-not (Test-Path "$pw\chromium-1228\chrome-win64\chrome.exe")) { throw "Playwright Chromium 1228 missing (pnpm exec playwright install chromium)" }
+if (-not (Test-Path "$pw\chromium-*\chrome-win64\chrome.exe")) { throw "Playwright Chromium missing (pnpm exec playwright install chromium)" }
 $map = { param($h, $s, $ro) "    <MappedFolder><HostFolder>$h</HostFolder><SandboxFolder>$s</SandboxFolder><ReadOnly>$ro</ReadOnly></MappedFolder>" }
 $wsb = @"
 <Configuration>

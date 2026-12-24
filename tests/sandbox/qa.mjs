@@ -410,7 +410,12 @@ async function startBrowser() {
     if (!r.includes(DEV_ID)) rec("FAIL", "BR", "the browser loads the unpacked extension", r);
   }
   br = await attach(P_BR, (t) => t.type === "page" && t.url.startsWith("http://127.0.0.1:8765"), 30000);
-  await until(() => br.eval("document.readyState === 'complete'"), 15000);
+  // DevTools joined while the first page was still on its way, and Chromium 158 then drops that page (about:blank)
+  await until(async () => {
+    if (await br.eval("location.port === '8765' && document.readyState === 'complete'").catch(() => false)) return true;
+    await br.send("Page.navigate", { url: "http://127.0.0.1:8765/" }).catch(() => {});
+    return false;
+  }, 15000, 1000);
   return br;
 }
 async function stopBrowser() {
@@ -519,7 +524,12 @@ await step("B", async () => {
   const t0 = Date.now();
   const p = spawn(path.join(IN, "gdm-setup.exe"), [], { stdio: "ignore" });
   const su = await attach(P_SETUP, isApp, 40000);
-  if (!check("B1", !!su, "GDM Setup opens its window", `${((Date.now() - t0) / 1000).toFixed(1)} s`)) return;
+  if (!check("B1", !!su, "GDM Setup opens its window", `${((Date.now() - t0) / 1000).toFixed(1)} s`)) {
+    // a window without DevTools is the harness's problem, no window is the product's: say which
+    rec("NOTE", "B1", "screen", shot("B1", "setup-missing"));
+    rec("NOTE", "B1", "its processes and window", pwsh("Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'gdm-setup.exe','msedgewebview2.exe' } | ForEach-Object { $_.Name + ' devtools=' + ($_.CommandLine -match 'remote-debugging-port') }; 'title: ' + (Get-Process gdm-setup -ErrorAction SilentlyContinue).MainWindowTitle").replace(/\s+/g, " "));
+    return;
+  }
   await until(() => visible(su, "#go"), 10000);
   rec("NOTE", "B1", "screen", shot("B1", "setup-welcome"));
   const dir = await su.eval(`document.querySelector("#dir")?.textContent`);
@@ -1000,13 +1010,18 @@ await step("P", async () => {
   check("P8", (await err(inv("open_link", { key: "nope" }))).includes("unknown link"), "open_link refuses an unknown key");
   const edges = () => +pwsh("@(Get-Process msedge -ErrorAction SilentlyContinue).Count");
   const killEdge = () => pwsh("Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1");
-  killEdge();
-  await inv("open_link", { key: "privacy" });
-  check("P8", !!(await until(() => edges() > 0, 15000, 1000)), "open_link opens the default browser");
-  killEdge();
-  await inv("job_page", { id: done.id });
-  check("P8", !!(await until(() => edges() > 0, 15000, 1000)), "job_page opens the download's page");
-  killEdge();
+  // a Sandbox image without a working Edge has no program at all for a web address (ShellExecute 31)
+  if (pwsh(`Test-Path "\${env:ProgramFiles(x86)}\\Microsoft\\Edge\\Application\\msedge.exe"`) !== "True") {
+    rec("NOTE", "P8", "no Edge in this Sandbox: opening a web page is not tested", await err(inv("open_link", { key: "privacy" })));
+  } else {
+    killEdge();
+    await inv("open_link", { key: "privacy" });
+    check("P8", !!(await until(() => edges() > 0, 15000, 1000)), "open_link opens the default browser");
+    killEdge();
+    await inv("job_page", { id: done.id });
+    check("P8", !!(await until(() => edges() > 0, 15000, 1000)), "job_page opens the download's page");
+    killEdge();
+  }
 
   // wake to download: one task while it is on; left on here so that G proves the uninstaller removes it
   const qs = (await inv("settings_get")).queues;
