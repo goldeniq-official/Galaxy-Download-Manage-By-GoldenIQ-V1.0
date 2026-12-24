@@ -17,6 +17,9 @@ test("1M rows: the list opens, scrolls anywhere and the window holds only pages 
   await open(page);
   await expect(page.locator(".list")).toHaveAttribute("aria-rowcount", "1000001");
   await expect(page.locator(".foot .cnt")).toContainText("1000000 items");
+  // the window's first frames are painted: the browser starting up (up to 1.8 s here, with no script running) was
+  // counted as the first scroll
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done())))));
   // a million rows are taller than Chromium lets an element be: the scroll bar is scaled, any spot is reachable
   for (const f of [0.5, 1, 0.123]) {
     const want = Math.min(999_999, Math.round(f * 999_985));
