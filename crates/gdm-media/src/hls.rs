@@ -53,6 +53,10 @@ pub enum Playlist {
         encrypted: Option<Key>,
         /// one entry per segment: None = clear
         keys: Vec<Option<SegKey>>,
+        /// one entry per segment: `#EXT-X-BYTERANGE` (offset, length) in its resource, None = the whole resource
+        ranges: Vec<Option<(u64, u64)>>,
+        /// the init segment's `BYTERANGE`
+        init_range: Option<(u64, u64)>,
         /// key of the init segment (AES-128 there needs an explicit IV)
         init_key: Option<SegKey>,
     },
@@ -104,6 +108,20 @@ pub fn decrypt_segment(key: &[u8], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>
     cbc::Decryptor::<aes::Aes128>::new(key.into(), iv.into()).decrypt_padded_vec_mut::<Pkcs7>(data).map_err(|_| "bad-segment".into())
 }
 
+/// `<n>[@<o>]` -> (length, offset): a length of at least one byte, and an end that fits in a u64
+fn byterange(s: &str) -> Result<(u64, Option<u64>), String> {
+    let (n, o) = match s.trim().trim_matches('"').split_once('@') {
+        Some((n, o)) => (n, Some(o)),
+        None => (s.trim().trim_matches('"'), None),
+    };
+    let n: u64 = n.parse().map_err(|_| "bad-playlist")?;
+    let o: Option<u64> = o.map(|o| o.parse().map_err(|_| "bad-playlist")).transpose()?;
+    if n == 0 || o.unwrap_or(0).checked_add(n).is_none() {
+        return Err("bad-playlist".into());
+    }
+    Ok((n, o))
+}
+
 pub fn parse_m3u8(text: &str, base: &Url) -> Result<Playlist, String> {
     if text.len() > MAX_TEXT {
         return Err("too-large".into());
@@ -115,6 +133,8 @@ pub fn parse_m3u8(text: &str, base: &Url) -> Result<Playlist, String> {
     let (mut variants, mut segments) = (Vec::new(), Vec::new());
     let (mut pending, mut init, mut target, mut endlist, mut encrypted) = (None::<Variant>, None, None, false, None);
     let (mut keys, mut init_key, mut cur, mut seq0) = (Vec::new(), None, None::<(Url, Option<[u8; 16]>)>, 0u64);
+    // byte ranges (RFC 8216 §4.3.2.2): the next segment's (length, offset); the last ranged segment's resource and end
+    let (mut ranges, mut init_range, mut next_range, mut last_end) = (Vec::new(), None, None::<(u64, Option<u64>)>, None::<(Url, u64)>);
     for l in lines {
         let (tag, rest) = l.split_once(':').unwrap_or((l, ""));
         match tag {
@@ -156,20 +176,26 @@ pub fn parse_m3u8(text: &str, base: &Url) -> Result<Playlist, String> {
             }
             "#EXT-X-MAP" => {
                 let a = attrs(rest);
-                if get(&a, "BYTERANGE").is_some() {
+                let u = resolve(base, get(&a, "URI").ok_or("bad-playlist")?)?;
+                let r = match get(&a, "BYTERANGE") {
+                    Some(b) => {
+                        let (n, o) = byterange(b)?;
+                        Some((o.unwrap_or(0), n))
+                    }
+                    None => None,
+                };
+                // one init segment for the whole file: a second one (a new one after a discontinuity) cannot be
+                // joined into one fMP4 file. ponytail: refused; one output part per map when a real stream needs it
+                if init.as_ref().is_some_and(|i| *i != u || init_range != r) {
                     return Err("unsupported".into());
                 }
-                let u = resolve(base, get(&a, "URI").ok_or("bad-playlist")?)?;
-                if init.as_ref().is_some_and(|i| *i != u) {
-                    return Err("unsupported".into()); // ponytail: one init segment only; per-discontinuity maps when a real stream needs it
-                }
+                init_range = r;
                 if let Some((k, iv)) = &cur {
                     init_key = Some(SegKey { uri: k.clone(), iv: iv.ok_or("bad-playlist")? });
                 }
                 init = Some(u);
             }
-            // ponytail: byte-range segments refused in v1.0; add ranged GETs when a site needs it
-            "#EXT-X-BYTERANGE" => return Err("unsupported".into()),
+            "#EXT-X-BYTERANGE" => next_range = Some(byterange(rest)?),
             "#EXT-X-TARGETDURATION" => target = rest.parse().ok(),
             "#EXT-X-MEDIA-SEQUENCE" => seq0 = rest.trim().parse().map_err(|_| "bad-playlist")?,
             "#EXT-X-ENDLIST" => endlist = true,
@@ -187,6 +213,17 @@ pub fn parse_m3u8(text: &str, base: &Url) -> Result<Playlist, String> {
                         return Err("limit".into());
                     }
                     let seq = seq0.saturating_add(segments.len() as u64);
+                    // no offset: right after the previous segment, which must be a range of this same resource
+                    let r = match next_range.take() {
+                        Some((n, Some(o))) => Some((o, n)),
+                        Some((n, None)) => match &last_end {
+                            Some((prev, end)) if *prev == uri => Some((*end, n)),
+                            _ => return Err("bad-playlist".into()),
+                        },
+                        None => None,
+                    };
+                    last_end = r.map(|(o, n)| (uri.clone(), o + n));
+                    ranges.push(r);
                     keys.push(cur.as_ref().map(|(k, iv)| SegKey { uri: k.clone(), iv: iv.unwrap_or_else(|| u128::from(seq).to_be_bytes()) }));
                     segments.push(uri);
                 }
@@ -195,7 +232,7 @@ pub fn parse_m3u8(text: &str, base: &Url) -> Result<Playlist, String> {
     }
     match (variants.is_empty(), segments.is_empty() && init.is_none()) {
         (false, true) => Ok(Playlist::Master { variants }),
-        (true, _) => Ok(Playlist::Media { segments, init, target_duration: target, endlist, encrypted, keys, init_key }),
+        (true, _) => Ok(Playlist::Media { segments, init, target_duration: target, endlist, encrypted, keys, init_key, ranges, init_range }),
         (false, false) => Err("bad-playlist".into()),
     }
 }
@@ -300,6 +337,28 @@ mod tests {
         assert_eq!(decrypt_segment(&k, &iv, &full).unwrap(), p1);
     }
 
+    /// RFC 8216 §4.3.2.2: one file cut into segments by byte ranges; a range with no offset follows the previous one
+    #[test]
+    fn byte_ranges() {
+        let t = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MAP:URI=\"all.mp4\",BYTERANGE=\"720@0\"\n\
+                 #EXTINF:6,\n#EXT-X-BYTERANGE:1000@720\nall.mp4\n#EXTINF:6,\n#EXT-X-BYTERANGE:500\nall.mp4\n#EXTINF:6,\nother.m4s\n#EXT-X-ENDLIST\n";
+        let Playlist::Media { segments, ranges, init, init_range, .. } = parse_m3u8(t, &base()).unwrap() else { panic!() };
+        assert_eq!(init.unwrap().as_str(), "https://cdn.example/v/all.mp4");
+        assert_eq!(init_range, Some((0, 720)));
+        assert_eq!(segments.len(), 3);
+        assert_eq!(ranges, [Some((720, 1000)), Some((1720, 500)), None]);
+        // no offset with no ranged segment of that resource before it, a zero length, an end past u64: refused
+        for bad in [
+            "#EXT-X-BYTERANGE:500\na.ts\n",
+            "#EXT-X-BYTERANGE:10@0\na.ts\n#EXT-X-BYTERANGE:5\nb.ts\n",
+            "#EXT-X-BYTERANGE:0@0\na.ts\n",
+            "#EXT-X-BYTERANGE:2@18446744073709551615\na.ts\n",
+            "#EXT-X-BYTERANGE:x\na.ts\n",
+        ] {
+            assert_eq!(parse_m3u8(&format!("#EXTM3U\n{bad}"), &base()), Err("bad-playlist".into()), "{bad}");
+        }
+    }
+
     #[test]
     fn bad_uris_and_unsupported() {
         for t in [
@@ -310,7 +369,11 @@ mod tests {
         ] {
             assert_eq!(parse_m3u8(t, &base()), Err("bad-uri".into()), "{t}");
         }
-        assert_eq!(parse_m3u8("#EXTM3U\n#EXT-X-BYTERANGE:100@0\na.ts\n", &base()), Err("unsupported".into()));
+        assert_eq!(
+            parse_m3u8("#EXTM3U\n#EXT-X-MAP:URI=\"a.mp4\"\n#EXTINF:4,\na.m4s\n#EXT-X-MAP:URI=\"b.mp4\"\nb.m4s\n", &base()),
+            Err("unsupported".into()),
+            "a second init"
+        );
         assert_eq!(parse_m3u8("#EXTM3U\n#EXT-X-KEY:METHOD=FOO\na.ts\n", &base()), Err("unsupported".into()));
         assert_eq!(parse_m3u8("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\nseg.ts\n", &base()), Err("bad-playlist".into()));
     }

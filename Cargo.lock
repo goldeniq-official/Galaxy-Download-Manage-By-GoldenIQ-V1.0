@@ -1588,7 +1588,6 @@ version = "1.0.0"
 dependencies = [
  "aes",
  "cbc",
- "serde",
  "serde_json",
  "url",
 ]

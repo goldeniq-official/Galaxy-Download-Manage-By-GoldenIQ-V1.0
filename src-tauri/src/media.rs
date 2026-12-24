@@ -182,6 +182,9 @@ pub struct Seg {
     pub url: String,
     /// AES-128 key address and IV (never the key itself)
     pub key: Option<(String, [u8; 16])>,
+    /// HLS `#EXT-X-BYTERANGE`: (offset, length) of this segment in its resource; None = all of it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<(u64, u64)>,
 }
 
 const CHUNK: u64 = 10 << 20;
@@ -209,7 +212,7 @@ impl Src {
             Src::Hls { url: f.url.clone() }
         } else if f.protocol == "http_dash_segments" {
             // DASH: yt-dlp read the .mpd; GDM fetches init + segments itself, like HLS
-            Src::Segs { segs: f.fragments.iter().map(|u| Seg { url: u.to_string(), key: None }).collect() }
+            Src::Segs { segs: f.fragments.iter().map(|u| Seg { url: u.to_string(), key: None, range: None }).collect() }
         } else {
             Src::Http { url: f.url.clone() }
         }
@@ -1032,24 +1035,36 @@ impl App {
         progress: &(dyn Fn(u64) + Send + Sync),
     ) -> Result<u64, String> {
         use tokio::io::AsyncWriteExt;
-        let (url, key, max) = match src {
-            Src::Ranges { url, .. } => (url.as_str(), None, u64::MAX),
-            Src::Segs { segs } => (segs[n].url.as_str(), segs[n].key.as_ref(), MAX_SEGMENT),
+        let (url, key, max, range) = match src {
+            Src::Ranges { url, .. } => (url.as_str(), None, u64::MAX, None),
+            Src::Segs { segs } => (segs[n].url.as_str(), segs[n].key.as_ref(), MAX_SEGMENT, segs[n].range),
             _ => return Err("unresolved".into()),
         };
+        // a byte-range segment (one file cut into segments): exactly its bytes, from a server that sent that range
+        let max = range.map_or(max, |(_, len)| len.min(max));
         if let Some((k, _)) = key {
             if !keys.contains_key(k) {
                 let v = Self::fetch_key(net, k).await?;
                 keys.insert(k.clone(), v);
             }
         }
-        let mut r = net.get(url)?.send().await.map_err(|e| format!("net: {e}"))?;
+        let mut rq = net.get(url)?;
+        if let Some((o, len)) = range {
+            rq = rq.header("Range", format!("bytes={o}-{}", o + len - 1)).header("Accept-Encoding", "identity");
+        }
+        let mut r = rq.send().await.map_err(|e| format!("net: {e}"))?;
         let st = r.status();
         if let Some(e) = status_err(st) {
             return Err(e);
         }
         if !st.is_success() {
             return Err(format!("segment http {st}"));
+        }
+        if let Some((o, _)) = range {
+            // a 200 is the whole file, a range elsewhere is other bytes: neither is this segment
+            if st.as_u16() != 206 || gdm_core::http::content_range(r.headers()).map(|c| c.0) != Some(o) {
+                return Err("segment-range".into());
+            }
         }
         let mut got = 0u64;
         let mut held = Vec::new();
@@ -1067,6 +1082,9 @@ impl App {
                 f.write_all(&ch).await.map_err(|e| e.to_string())?;
                 progress(at + got);
             }
+        }
+        if range.is_some_and(|(_, len)| got != len) {
+            return Err("segment-short".into()); // the connection ended before the range did
         }
         let Some((k, iv)) = key else { return Ok(got) };
         let clear = gdm_media::decrypt_segment(&keys[k], iv, &held)?;
@@ -1156,19 +1174,19 @@ impl App {
             }
             Ok::<_, String>(String::from_utf8_lossy(&b).into_owned())
         };
-        let seg = |u: url::Url, k: Option<gdm_media::SegKey>| Seg { url: u.to_string(), key: k.map(|k| (k.uri.to_string(), k.iv)) };
+        let seg = |u: url::Url, k: Option<gdm_media::SegKey>, range| Seg { url: u.to_string(), key: k.map(|k| (k.uri.to_string(), k.iv)), range };
         let mut u = url::Url::parse(url).map_err(|_| "bad-url")?;
         for _depth in 0..gdm_media::MAX_DEPTH {
             match gdm_media::parse_m3u8(&get_text(u.clone()).await?, &u)? {
                 gdm_media::Playlist::Master { variants } => {
                     u = variants.iter().max_by_key(|v| v.bandwidth.unwrap_or(0)).map(|v| v.uri.clone()).ok_or("no-variant")?;
                 }
-                gdm_media::Playlist::Media { segments, init, endlist, keys, init_key, .. } => {
+                gdm_media::Playlist::Media { segments, init, endlist, keys, init_key, ranges, init_range, .. } => {
                     if !endlist {
                         return Err("live".into());
                     }
-                    let segs = segments.into_iter().zip(keys.into_iter().chain(std::iter::repeat(None))).map(|(u, k)| seg(u, k));
-                    return Ok(init.map(|i| seg(i, init_key)).into_iter().chain(segs).collect());
+                    let segs = segments.into_iter().zip(keys).zip(ranges).map(|((u, k), r)| seg(u, k, r));
+                    return Ok(init.map(|i| seg(i, init_key, init_range)).into_iter().chain(segs).collect());
                 }
             }
         }
@@ -1298,7 +1316,7 @@ mod tests {
             format: "x".into(),
             est: None,
             headers: vec![],
-            src: Src::Segs { segs: (0..4).map(|i| Seg { url: fx.url(&format!("/static/s{i}.ts")), key: None }).collect() },
+            src: Src::Segs { segs: (0..4).map(|i| Seg { url: fx.url(&format!("/static/s{i}.ts")), key: None, range: None }).collect() },
         };
         let whole: Vec<u8> = segs.concat();
         let two = segs[0].len() + segs[1].len();
@@ -1345,6 +1363,47 @@ mod tests {
         assert_eq!(len, plain.concat().len() as u64);
         let keys = fx.log().into_iter().filter(|r| r.target.ends_with("k.bin")).count();
         assert_eq!(keys, 1, "the key is fetched once");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// HLS cut by byte ranges (one file, RFC 8216 §4.3.2.2): the init's range, then each segment's (one with no
+    /// offset follows the previous one), each asked for with Range and written in playlist order; a server that
+    /// answers a range with the whole file is refused, never written
+    #[tokio::test(flavor = "multi_thread")]
+    async fn byte_range_hls_takes_exactly_each_range() {
+        let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+        let all: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        fx.add_blob("all.mp4", all.clone());
+        let m3u8 =
+            "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MAP:URI=\"all.mp4\",BYTERANGE=\"100@0\"\n#EXTINF:6,\n#EXT-X-BYTERANGE:900@100\nall.mp4\n\
+                    #EXTINF:6,\n#EXT-X-BYTERANGE:1000\nall.mp4\n#EXTINF:6,\n#EXT-X-BYTERANGE:7@4000\nall.mp4\n#EXT-X-ENDLIST\n";
+        fx.add_blob("br.m3u8", m3u8.as_bytes().to_vec());
+        let url = fx.url("/static/br.m3u8");
+        let net = Net::new(&url, true).unwrap();
+        let segs = App::hls_segments(&net, &url).await.unwrap();
+        assert_eq!(segs.iter().map(|s| s.range).collect::<Vec<_>>(), [Some((0, 100)), Some((100, 900)), Some((1000, 1000)), Some((4000, 7))]);
+        let d = tmp("byterange");
+        let part = Part { file: "video.mp4".into(), format: "x".into(), est: None, headers: vec![], src: Src::Segs { segs } };
+        fx.clear_log();
+        let len = App::fetch_part(&net, &d, &part, None, &Default::default(), 8, &|_| {}).await.unwrap();
+        let want = [&all[..2000], &all[4000..4007]].concat();
+        assert_eq!(std::fs::read(d.join("video.mp4")).unwrap(), want);
+        assert_eq!(len, want.len() as u64);
+        let asked: Vec<String> = fx.log().iter().filter_map(|q| q.headers.iter().find(|(k, _)| k == "range").map(|(_, v)| v.clone())).collect();
+        assert_eq!(asked, ["bytes=0-99", "bytes=100-999", "bytes=1000-1999", "bytes=4000-4006"]);
+        let _ = std::fs::remove_dir_all(&d);
+
+        // a server without ranges (200, the whole file) is not this segment
+        let no = Part {
+            file: "v2.mp4".into(),
+            format: "x".into(),
+            est: None,
+            headers: vec![],
+            src: Src::Segs { segs: vec![Seg { url: fx.url("/norange?size=5000&seed=1"), key: None, range: Some((100, 900)) }] },
+        };
+        let d = tmp("byterange-no");
+        let e = App::fetch_part(&net, &d, &no, None, &Default::default(), 8, &|_| {}).await.unwrap_err();
+        assert!(e.contains("segment-range"), "{e}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1499,7 +1558,7 @@ mod tests {
                 h("X-Other", "y"),
                 h("Accept", "a\r\nb"),
             ],
-            src: Src::Segs { segs: vec![Seg { url: fx.url("/static/s0.ts"), key: None }] },
+            src: Src::Segs { segs: vec![Seg { url: fx.url("/static/s0.ts"), key: None, range: None }] },
         };
         App::fetch_part(&Net::new(&fx.url("/"), true).unwrap(), &d, &part, None, &Default::default(), 1, &|_| {}).await.unwrap();
         let log = fx.log();
