@@ -10,6 +10,7 @@ pub mod filetypes;
 pub mod finalize;
 pub mod fsx;
 pub mod ftp;
+pub mod ftpseg;
 pub mod grab;
 pub mod http;
 pub mod limiter;

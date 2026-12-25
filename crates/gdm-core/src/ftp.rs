@@ -253,6 +253,26 @@ impl Session {
         self.expect(None, &[226, 250]).await.map(|_| ())
     }
 
+    /// end a transfer before its end and keep the login: the data connection is closed, and the server's one or two
+    /// answers to that (426, 226, 451 ...) are read up to its answer to NOOP. Err = this login is of no more use.
+    pub async fn cut(&mut self, data: Box<dyn Io>) -> Result<(), String> {
+        drop(data);
+        let short = self.timeout.min(Duration::from_secs(5));
+        let mut line = Some("NOOP");
+        for _ in 0..4 {
+            match cmd(&mut self.ctrl, line.take(), short).await? {
+                (200, _) => return Ok(()),
+                (421, t) => return Err(format!("net: ftp {t}")),
+                _ => {}
+            }
+        }
+        Err("net: ftp no answer to NOOP".into())
+    }
+
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
     /// whether the data channel is TLS (an end without close_notify is then only accepted with a known size)
     pub fn tls(&self) -> bool {
         self.tls.is_some()
