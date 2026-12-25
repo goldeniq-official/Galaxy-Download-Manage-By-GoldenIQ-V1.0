@@ -1099,10 +1099,12 @@ async function dialog(cmd, args, keys) {
     win("front", "gdm"); // the dialog belongs to it
     pwsh("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{ESC}')");
   }
-  // on a busy PC the dialog once kept the first Enter to itself (1 of 16, 2026-12-25)
+  // SendKeys now and then loses a character ("C:\\Uers"): Windows says "Path does not exist". Close that box, type again
   else if (keys.includes("{ENTER}") && !(await Promise.race([p, sleep(5000)])) && /^gdm\|(?!Galaxy Download Manager$)/.test(win("fg"))) {
-    rec("NOTE", "DLG", `${cmd}: still open after Enter, pressed again`, shot("DLG", "again"));
-    pwsh("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')");
+    rec("NOTE", "DLG", `${cmd}: still open after Enter, typed again`, shot("DLG", "again"));
+    pwsh("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 800");
+    if (/^gdm\|(?!Galaxy Download Manager$)/.test(win("fg")))
+      pwsh(`Add-Type -AssemblyName System.Windows.Forms; ${["^a", ...keys].map((k) => `[System.Windows.Forms.SendKeys]::SendWait('${k}'); Start-Sleep -Milliseconds 600`).join("; ")}`);
   }
   const r = await Promise.race([p, sleep(10000).then(() => ({ e: "the dialog stayed open" }))]);
   return r.e ?? r.v;
