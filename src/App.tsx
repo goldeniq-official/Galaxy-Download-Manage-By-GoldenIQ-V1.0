@@ -76,7 +76,17 @@ export default function App() {
   return (
     <>
       <TitleBar ver={VERSION} />
-      {settings.onboarded ? <Shell /> : <Onboarding />}
+      {settings.onboarded ? (
+        <Shell />
+      ) : (
+        <>
+          <Onboarding />
+          {/* downloads from the browser work before the first run is done: [Cancel] must be here too */}
+          <div className="toasts" role="status" aria-live="polite">
+            <Countdown />
+          </div>
+        </>
+      )}
     </>
   );
 }

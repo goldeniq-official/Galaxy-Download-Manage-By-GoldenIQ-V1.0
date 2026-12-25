@@ -415,6 +415,14 @@ test("G7 countdown banner: Cancel calls queue_cancel_action", async ({ page }) =
   expect(await calls(page, "queue_cancel_action")).toEqual([{ id: "main" }]);
 });
 
+test("countdown: the first-run steps show it too, with a Cancel that can be pressed", async ({ page }) => {
+  await open(page, "scene=empty&onboarded=0&lang=en&countdown=job", 1100, 700);
+  await expect(page.locator(".ob .card").first()).toBeVisible();
+  await page.locator(".cd button").click();
+  await expect(page.locator(".cd")).toHaveCount(0);
+  expect(await calls(page, "queue_cancel_action")).toEqual([{ id: "job" }]);
+});
+
 test("countdown: it takes no focus, and Esc cancels it", async ({ page }) => {
   await open(page, "scene=states&lang=en&countdown=1", 1100, 700);
   await expect(page.locator(".cd")).toBeVisible();

@@ -562,7 +562,13 @@ await step("B", async () => {
     check("B5", !!good, `browser link registered for ${k} (manifest + allowed extension + bridge path)`, v || "missing");
   }
   await osClick(su, "#open", "gdm-setup");
-  const opened = await gdmPage(30000);
+  // the host's own mouse can take the pointer away between the move and the press (2026-12-25)
+  let opened = await gdmPage(15000);
+  if (!opened && p.exitCode === null) {
+    rec("NOTE", "B6", "GDM did not start: 'Open GDM' pressed again", shot("B6", "again"));
+    await osClick(su, "#open", "gdm-setup");
+    opened = await gdmPage(30000);
+  }
   check("B6", !!opened, "'Open GDM' on the done page starts GDM");
   check("B6", !!(await until(() => p.exitCode !== null, 10000)), "GDM Setup closes after that");
   su.close();
