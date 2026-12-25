@@ -433,9 +433,10 @@ function ViewB({ r }: { r: Row }) {
   const l = useStore((s) => s.live[r.id]);
   const [d, setD] = useState<Detail | null>(null);
   const [desc, setDesc] = useState(r.description ?? "");
+  const [after, setAfter] = useState("none");
   const [ask, setAsk] = useState<Ask>(null);
   useEffect(() => {
-    void api.detail(r.id).then(setD, () => setD(null));
+    void api.detail(r.id).then((x) => (setD(x), setAfter(x.after)), () => setD(null));
   }, [r.id, r.state]);
   const st = view(r, l);
   const total = l?.total || r.size || 0;
@@ -511,6 +512,16 @@ function ViewB({ r }: { r: Row }) {
           <span className="in">
             <input type="number" min={0} key={limit} defaultValue={limit} onChange={(e) => void api.limit(r.id, Math.max(0, Number(e.target.value) || 0))} />
           </span>
+        </label>
+        <label className="fld">
+          <span>{t("d.after")}</span>
+          <select className="fx sel" value={after} onChange={(e) => (setAfter(e.target.value), void api.jobAfter(r.id, e.target.value).catch(() => setAfter("none")))}>
+            {["none", "exit", "sleep", "hibernate", "shutdown"].map((x) => (
+              <option key={x} value={x}>
+                {t(`od.${x}`)}
+              </option>
+            ))}
+          </select>
         </label>
         <label className="fld">
           <span>{t("d.desc")}</span>

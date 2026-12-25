@@ -609,7 +609,7 @@ function ProxySection() {
   const save = useStore((x) => x.saveSettings);
   const p = s.proxy;
   const [auth, setAuth] = useState(p.auth);
-  const [host, setHost] = useState(p.auth_host || p.http);
+  const [host, setHost] = useState(p.auth_host || p.http || p.socks);
   const [user, setUser] = useState(p.user);
   const [pass, setPass] = useState("");
   const [msg, setMsg] = useState("");

@@ -231,6 +231,21 @@ pub fn rename(f: &File, dir: &Dir, from: &str, leaf: &str, replace: bool) -> Res
     Ok(())
 }
 
+/// a finished file to another place; another disk = a copy, then the old one goes
+pub fn move_file(from: &Path, to: &Path) -> Result<(), FsError> {
+    let e = |x: std::io::Error| FsError::Io(x.to_string());
+    match std::fs::rename(from, to) {
+        Err(x) if x.kind() == std::io::ErrorKind::CrossesDevices => {
+            if let Err(x) = std::fs::copy(from, to) {
+                let _ = std::fs::remove_file(to);
+                return Err(e(x));
+            }
+            std::fs::remove_file(from).map_err(e)
+        }
+        r => r.map_err(e),
+    }
+}
+
 /// a file the engine writes into or publishes has exactly one name (N-03, as on Windows)
 fn single_link(f: File) -> Result<File, FsError> {
     let st = rfs::fstat(&f).map_err(io)?;

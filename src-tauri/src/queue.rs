@@ -105,6 +105,19 @@ pub struct QState {
     pub preparing: bool,
 }
 
+/// the countdown of one download's "when done" (valid_id refuses it: never a queue)
+pub const JOB: &str = "job";
+/// what a queue or a download may do when it is done, from the least to the most
+pub const ACTIONS: [&str; 4] = ["exit", "sleep", "hibernate", "shutdown"];
+
+/// the countdown on screen: whose it is, what it does, the seconds left
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Counting {
+    pub id: String,
+    pub action: String,
+    pub left: u64,
+}
+
 pub const COUNTDOWN: Duration = Duration::from_secs(60);
 
 /// wait before the n-th retry of a failed file: base (30 s), x4 (2 min), then x20 (10 min)
@@ -279,6 +292,46 @@ impl App {
         for def in self.queue_defs() {
             self.tick_one(&def, now, last).await;
         }
+        self.tick_after().await;
+    }
+
+    /// IDM "Options on completion" of one download: the same countdown as a queue's, under the name `JOB`. It starts
+    /// when nothing downloads any more: another file still running, or a queue between two files, is never cut off
+    async fn tick_after(self: &Arc<Self>) {
+        let st = lock(&self.qstate).get(JOB).cloned().unwrap_or_default();
+        if let Some(dl) = st.deadline {
+            return self.countdown_step(&Queue { id: JOB.into(), ..Default::default() }, &st, dl).await;
+        }
+        // a queue that only waits for its next round (every N hours) does not keep the PC on
+        let queues = lock(&self.qstate).values().any(|s| s.active && s.next_round.is_none());
+        if self.running() == 0 && !queues {
+            if let Some(action) = lock(&self.after_due).take() {
+                self.start_countdown(JOB, &action);
+            }
+        }
+    }
+
+    /// start_countdown keeps at most one
+    pub fn counting(&self) -> Option<Counting> {
+        lock(&self.qstate).iter().find_map(|(id, s)| Some(Counting { id: id.clone(), action: s.action.clone()?, left: s.countdown? }))
+    }
+
+    fn start_countdown(self: &Arc<Self>, id: &str, action: &str) {
+        let cd = Duration::from_millis(self.countdown_ms.load(Ordering::Relaxed));
+        {
+            let mut qs = lock(&self.qstate);
+            // one countdown at a time, the one on screen: [Cancel] must never leave another one running unseen
+            for s in qs.values_mut().filter(|s| s.deadline.is_some()) {
+                s.gen += 1;
+                (s.deadline, s.countdown, s.action) = (None, None, None);
+            }
+            let s = qs.entry(id.to_string()).or_default();
+            s.deadline = Some(Instant::now() + cd);
+            s.countdown = Some(cd.as_secs());
+            s.action = Some(action.to_string());
+        }
+        self.push_toast("countdown", id, action);
+        crate::show_main(self, false);
     }
 
     async fn tick_one(self: &Arc<Self>, def: &Queue, now: chrono::DateTime<Utc>, last: chrono::DateTime<Utc>) {
@@ -390,15 +443,7 @@ impl App {
         }
         match def.on_done.as_str() {
             "exit" | "sleep" | "hibernate" | "shutdown" if !skip_action => {
-                let mut qs = lock(&self.qstate);
-                let s = qs.entry(def.id.clone()).or_default();
-                let cd = Duration::from_millis(self.countdown_ms.load(Ordering::Relaxed));
-                s.deadline = Some(Instant::now() + cd);
-                s.countdown = Some(cd.as_secs());
-                s.action = Some(def.on_done.clone());
-                drop(qs);
-                self.push_toast("countdown", &def.id, &def.on_done);
-                crate::show_main(self, false);
+                self.start_countdown(&def.id, &def.on_done);
             }
             _ => {}
         }
@@ -434,8 +479,8 @@ impl App {
             tokio::task::block_in_place(|| crate::offline::flush(self)); // the last saved pages, before it
         }
         let r = if action == "exit" {
-            self.finishing.store(false, Ordering::SeqCst);
             crate::request_quit();
+            self.finishing.store(false, Ordering::SeqCst);
             Ok(())
         } else {
             let r = (lock(&self.power))(&action, def.force && action == "shutdown");

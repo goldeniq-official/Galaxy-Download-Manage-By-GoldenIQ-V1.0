@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-job-rename"
+description = "Enables the job_rename command without any pre-configured scope."
+commands.allow = ["job_rename"]
+
+[[permission]]
+identifier = "deny-job-rename"
+description = "Denies the job_rename command without any pre-configured scope."
+commands.deny = ["job_rename"]

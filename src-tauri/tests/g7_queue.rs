@@ -87,7 +87,10 @@ async fn q02_manual_stop_and_cancel_and_new_work_never_shut_down() {
     add(&a, &fx.url("/p/100000/3/0/a.bin"));
     a.queue_start("main", None).unwrap();
     assert!(ticks(&a, 30, |a| a.queue_states().get("main").is_some_and(|s| s.countdown.is_some())).await);
+    let c = a.counting().expect("the banner with [Cancel] shows it"); // the tick's: the page's queue list is older
+    assert_eq!((c.id.as_str(), c.action.as_str()), ("main", "shutdown"));
     a.queue_cancel_action("main");
+    assert!(a.counting().is_none());
     ticks(&a, 2, |_| false).await;
     assert!(rec.lock().unwrap().is_empty(), "cancelled countdown => no shutdown");
 
@@ -172,5 +175,93 @@ async fn quota_pauses_then_resumes_next_period() {
         gdm_core::finalize::sha_handle(&std::fs::File::open(a.engine.job(&id).unwrap().dir.join("file")).unwrap()).unwrap(),
         gdm_fixture::expected_sha256(21, 5242880)
     );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// IDM "Options on completion" of one download: the PC goes off after it, but only once nothing else downloads; a
+/// failed or removed download, or [Cancel], leaves the PC on
+#[tokio::test(flavor = "multi_thread")]
+async fn one_download_when_done_waits_for_the_others_then_counts_down() {
+    let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+    let (a, rec, d) = app("after", Queue { id: "main".into(), ..Default::default() });
+    let run = |u: String| a.add_and_start(&u, None, None, vec![], true, true).unwrap();
+    // what the banner with [Cancel] shows
+    let counting = |a: &Arc<App>| a.counting().is_some_and(|c| c.id == "job");
+    let done = |a: &Arc<App>, id: &str| a.engine.job(id).is_ok_and(|j| j.state == "complete");
+    // 1. another file is still downloading: no countdown until it ends too
+    let other = run(fx.url("/p/1500000/11/300000/other.bin"));
+    let id = run(fx.url("/p/100000/12/0/a.bin"));
+    lock(&a.after).insert(id.clone(), "shutdown".into());
+    assert!(ticks(&a, 30, |a| done(a, &id)).await);
+    assert!(a.is_running(&other), "the test needs the other file to be slower");
+    assert!(!ticks(&a, 1, counting).await, "a running download is never cut off");
+    assert!(ticks(&a, 30, |_| !rec.lock().unwrap().is_empty()).await);
+    assert_eq!(*rec.lock().unwrap(), vec!["shutdown".to_string()]);
+    assert!(done(&a, &other) && a.toasts_after(0).iter().any(|t| t.kind == "countdown" && t.id == "job"));
+    // 1b. two downloads, two wishes: one countdown, for the one that turns off more
+    let (x, y) = (run(fx.url("/p/100000/14/0/x.bin")), run(fx.url("/p/100000/15/0/y.bin")));
+    lock(&a.after).extend([(x.clone(), "shutdown".to_string()), (y.clone(), "sleep".to_string())]);
+    assert!(ticks(&a, 30, |_| rec.lock().unwrap().len() == 2).await);
+    ticks(&a, 2, |_| false).await;
+    assert_eq!(*rec.lock().unwrap(), vec!["shutdown".to_string(), "shutdown".to_string()]);
+    // 1c. a queue's countdown and a download's: only the one on screen, and [Cancel] leaves none behind
+    lock(&a.settings).queues[0].on_done = "hibernate".into();
+    let z = add(&a, &fx.url("/p/100000/16/0/z.bin"));
+    lock(&a.after).insert(z, "sleep".into());
+    a.queue_start("main", None).unwrap();
+    assert!(ticks(&a, 30, counting).await);
+    assert!(a.queue_states()["main"].countdown.is_none());
+    a.queue_cancel_action("job");
+    ticks(&a, 2, |_| false).await;
+    assert_eq!(rec.lock().unwrap().len(), 2, "cancelled: nothing else goes off");
+    // 2. [Cancel]
+    let id = run(fx.url("/p/100000/13/0/b.bin"));
+    lock(&a.after).insert(id.clone(), "sleep".into());
+    assert!(ticks(&a, 30, counting).await);
+    a.queue_cancel_action("job");
+    // 3. a download that failed, and one removed
+    let bad = run(fx.url("/status?code=404"));
+    lock(&a.after).insert(bad.clone(), "sleep".into());
+    ticks(&a, 3, |_| false).await;
+    a.remove(&bad, false).await.unwrap();
+    assert!(lock(&a.after).is_empty());
+    ticks(&a, 2, |_| false).await;
+    assert_eq!(rec.lock().unwrap().len(), 2, "only the first ones shut down");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// IDM "force processes to terminate": only when the queue says so, and only for a shutdown
+#[tokio::test(flavor = "multi_thread")]
+async fn force_goes_with_a_shutdown_only() {
+    let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+    for (i, (what, want)) in [("shutdown", "shutdown+force"), ("sleep", "sleep")].into_iter().enumerate() {
+        let (a, rec, d) = app(&format!("force{i}"), Queue { id: "main".into(), on_done: what.into(), force: true, ..Default::default() });
+        add(&a, &fx.url(&format!("/p/100000/{}/0/f.bin", 20 + i)));
+        a.queue_start("main", None).unwrap();
+        assert!(ticks(&a, 30, |_| !rec.lock().unwrap().is_empty()).await);
+        assert_eq!(*rec.lock().unwrap(), vec![want.to_string()]);
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// IDM "Virus checking": the program the user set runs with the finished file, with no window press
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_users_scanner_runs_on_every_finished_file() {
+    let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+    let (a, _rec, d) = app("scan", Queue { id: "main".into(), ..Default::default() });
+    // stands in for a scanner: it leaves a mark on the file it was given
+    let program = format!(r"{}\System32\attrib.exe", std::env::var("SystemRoot").unwrap());
+    lock(&a.settings).hooks.insert("scan".into(), gdm_app::hook::Hook { program, args: vec!["+R".into(), "{file}".into()] });
+    let id = a.add_and_start(&fx.url("/p/100000/31/0/s.bin"), None, None, vec![], true, true).unwrap();
+    let ro = |a: &Arc<App>| {
+        a.engine.job(&id).is_ok_and(|j| j.state == "complete" && std::fs::metadata(j.dir.join(&j.name)).is_ok_and(|m| m.permissions().readonly()))
+    };
+    assert!(ticks(&a, 30, ro).await, "the scanner did not get the file: {:?}", a.toasts_after(0).iter().map(|t| &t.name).collect::<Vec<_>>());
+    let j = a.engine.job(&id).unwrap();
+    let mut p = std::fs::metadata(j.dir.join(&j.name)).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    p.set_readonly(false);
+    let _ = std::fs::set_permissions(j.dir.join(&j.name), p);
     let _ = std::fs::remove_dir_all(d);
 }

@@ -305,6 +305,14 @@ pub fn rename(f: &File, dir: &Dir, _from: &str, leaf: &str, replace: bool) -> Re
     }
 }
 
+/// a finished file to another place, also on another disk (Windows copies it there with its streams, so the "from the
+/// internet" mark stays on NTFS); a file already there is never replaced
+pub fn move_file(from: &Path, to: &Path) -> Result<(), FsError> {
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_COPY_ALLOWED, MOVEFILE_WRITE_THROUGH};
+    let w = |p: &Path| windows::core::HSTRING::from(p.as_os_str());
+    unsafe { MoveFileExW(&w(from), &w(to), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH) }.map_err(io)
+}
+
 /// a file the engine writes into or publishes has exactly one name: a hard link planted at the .part name would
 /// otherwise let a write land in a user's file elsewhere on the volume (N-03)
 fn single_link(f: File) -> Result<File, FsError> {

@@ -408,6 +408,8 @@ test("G7 refresh address: a web page instead of the file says login needed", asy
 test("G7 countdown banner: Cancel calls queue_cancel_action", async ({ page }) => {
   await open(page, "scene=states&lang=en&countdown=1", 1100, 700);
   await expect(page.locator(".cd")).toContainText(/Shutting down in \d+ s/);
+  await page.waitForTimeout(2500);
+  await expect(page.locator(".cd")).toBeVisible(); // it stays for as long as the backend counts
   await page.locator(".cd button").click();
   await expect(page.locator(".cd")).toHaveCount(0);
   expect(await calls(page, "queue_cancel_action")).toEqual([{ id: "main" }]);
@@ -1095,6 +1097,138 @@ test("Q column and drag to a queue (IDM): the queue column names a file's queue;
   // a row drag is not a link drop
   expect(await calls(page, "add_url")).toEqual([]);
   await expect(target).not.toHaveClass(/is-drop/);
+});
+
+// ---- IDM's list: what a finished file offers, more links at once, the user's column order (parity audit 2026-12-25) ----
+const finished = (page: Page) => page.locator(".row", { has: page.locator(".pct.done") }).filter({ hasNot: page.locator(".ext") }).first();
+const menuItem = (page: Page, name: string) => page.locator(".menu .mi", { hasText: name }).last();
+
+test("a finished file (IDM): Details, Move or rename, Download again; one not finished has no rename", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1280, 760);
+  const row = finished(page);
+  const id = (await row.getAttribute("id"))!.slice(4);
+  const pick = async (name: string) => {
+    await page.locator("#row-" + id).click({ button: "right" });
+    await menuItem(page, "More").click();
+    await menuItem(page, name).click();
+  };
+  await pick("Details");
+  expect(await calls(page, "popup_open")).toEqual([{ id }]);
+  await pick("Move or rename…");
+  await expect(page.locator("#row-" + id)).toContainText("renamed.zip");
+  await expect(page.locator(".toast", { hasText: "File moved" })).toBeVisible();
+  await pick("Download again");
+  expect(await calls(page, "job_again")).toEqual([{ id }]);
+  await page.locator(".row", { hasNot: page.locator(".pct.done") }).first().click({ button: "right" });
+  await menuItem(page, "More").click();
+  await expect(menuItem(page, "Details")).toBeVisible();
+  await expect(page.locator(".menu .mi", { hasText: "Move or rename…" })).toHaveCount(0);
+});
+
+test("Download again: a video opens its quality list; a form's file says why it cannot", async ({ page }) => {
+  for (const [q, look] of [["video", ".modal input"], ["form", ".toast"]] as const) {
+    await open(page, `scene=states&lang=en&again=${q}`, 1280, 760);
+    await finished(page).click({ button: "right" });
+    await menuItem(page, "More").click();
+    await menuItem(page, "Download again").click();
+    if (q === "video") await expect(page.locator(look).first()).toHaveValue("https://video.test/watch?v=1");
+    else await expect(page.locator(look)).toContainText("which GDM sends only once");
+  }
+});
+
+test("a finished file that is gone: Move or rename says so and offers Remove from list", async ({ page }) => {
+  await open(page, "scene=states&lang=en&missing=1", 1280, 760);
+  await finished(page).click({ button: "right" });
+  await menuItem(page, "More").click();
+  await menuItem(page, "Move or rename…").click();
+  await expect(page.locator(".toast", { hasText: "This file was moved or deleted" })).toBeVisible();
+});
+
+test.describe("on Windows", () => {
+  test.use({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+  test("the list (IDM): Open with…, and one finished file is dragged out as a file; a row not finished is not", async ({ page }) => {
+    await open(page, "scene=states&lang=en", 1280, 760);
+    const row = finished(page);
+    const id = (await row.getAttribute("id"))!.slice(4);
+    await row.click({ button: "right" });
+    await menuItem(page, "Open with…").click();
+    expect(await calls(page, "job_open")).toEqual([{ id, with: true }]);
+    const drag = async (r: ReturnType<Page["locator"]>) => {
+      const b = (await r.boundingBox())!;
+      await page.mouse.move(b.x + 60, b.y + b.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(b.x + 90, b.y + b.height / 2 + 3, { steps: 6 });
+      await page.mouse.up();
+    };
+    await drag(page.locator("#row-" + id));
+    await expect.poll(() => calls(page, "job_drag")).toEqual([{ id }]);
+    await drag(page.locator(".row", { hasNot: page.locator(".pct.done") }).first());
+    expect(await calls(page, "job_drag")).toHaveLength(1);
+  });
+});
+
+test("paste (IDM batch from clipboard): every link of a pasted list is added, other lines are not", async ({ page }) => {
+  await open(page, "scene=empty&lang=en", 1280, 760);
+  await page.evaluate(() => {
+    const d = new DataTransfer();
+    d.setData("text/plain", "https://a.test/1.zip\r\nnot a link\r\n  https://a.test/2.zip\nftp://a.test/3.zip\nhttps://a.test/1.zip");
+    window.dispatchEvent(new ClipboardEvent("paste", { clipboardData: d }));
+  });
+  await expect.poll(async () => (await calls(page, "add_url")).map((c) => (c as { url: string }).url)).toEqual(["https://a.test/1.zip", "https://a.test/2.zip", "ftp://a.test/3.zip"]);
+  // the same link on two lines is one link
+  await page.evaluate(() => {
+    const d = new DataTransfer();
+    d.setData("text/plain", "https://a.test/4.zip\r\nhttps://a.test/4.zip\r\n");
+    window.dispatchEvent(new ClipboardEvent("paste", { clipboardData: d }));
+  });
+  await expect.poll(async () => (await calls(page, "add_url")).length).toBe(4);
+});
+
+test("columns (IDM): a header dragged to another place stays there, and the usual order comes back from the menu", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1280, 760);
+  const heads = () => page.locator(".cols [role=columnheader]").allInnerTexts();
+  const head = (n: string) => page.locator(".cols [role=columnheader]", { hasText: n });
+  const usual = await heads();
+  await head("Added").dragTo(head("Size"));
+  await expect.poll(heads).toEqual(["Name", "Added", "Size", "Progress", "Speed", "Time left"]);
+  await head("Name").dragTo(head("Size"));
+  await expect.poll(heads).toEqual(["Added", "Size", "Name", "Progress", "Speed", "Time left"]);
+  // every row follows its header, and nothing runs past the list when it is narrow
+  for (const w of [1280, 900, 780]) {
+    await page.setViewportSize({ width: w, height: 760 });
+    await page.waitForTimeout(150);
+    const m = await page.evaluate(() => {
+      const hs = [...document.querySelectorAll(".cols [role=columnheader]")].map((e) => e.getBoundingClientRect());
+      const nm = document.querySelector(".row .nm")!.getBoundingClientRect();
+      const i = [...document.querySelectorAll(".cols [role=columnheader]")].findIndex((e) => e.textContent === "Name");
+      return { off: Math.abs(hs[i].left - nm.left), right: Math.max(...hs.map((r) => r.right)), edge: document.querySelector(".cols")!.getBoundingClientRect().right };
+    });
+    expect(m.off, `name under its header at ${w}px`).toBeLessThan(2);
+    expect(m.right, `inside the list at ${w}px`).toBeLessThanOrEqual(m.edge + 0.5);
+  }
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await page.locator(".cols").click({ button: "right" });
+  await menuItem(page, "Usual order").click();
+  await expect.poll(heads).toEqual(usual);
+});
+
+test("window B (IDM Options on completion): what the PC does after this download is chosen there, and the main window counts down with Cancel", async ({ page }) => {
+  await open(page, "w=dl&mockState=b&lang=en", 520, 388);
+  await page.locator("button", { hasText: "More" }).first().click();
+  // − n + on one line (they were stacked)
+  expect(await page.locator(".step > *").evaluateAll((e) => new Set(e.map((x) => Math.round(x.getBoundingClientRect().top + x.getBoundingClientRect().height / 2))).size)).toBe(1);
+  const sel = page.getByLabel("When this download is done");
+  await expect(sel).toHaveValue("none");
+  await sel.selectOption("shutdown");
+  expect((await calls(page, "job_after")).map((c) => (c as { what: string }).what)).toEqual(["shutdown"]);
+  await open(page, "scene=states&lang=en&countdown=job", 1100, 700);
+  await expect(page.locator(".cd")).toContainText(/Shutting down in \d+ s/);
+  await expect(page.locator(".cd")).toContainText("The download you chose this for is done");
+  await page.waitForTimeout(1500);
+  await expect(page.locator(".cd")).toBeVisible(); // it does not go away by itself
+  await page.locator(".cd button").click();
+  await expect(page.locator(".cd")).toHaveCount(0);
+  expect(await calls(page, "queue_cancel_action")).toEqual([{ id: "job" }]);
 });
 
 test("columns: the name never collapses and nothing runs past the list, whichever columns are on and however narrow", async ({ page }) => {

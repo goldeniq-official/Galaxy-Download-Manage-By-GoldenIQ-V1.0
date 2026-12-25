@@ -215,7 +215,7 @@ function NavBtn({ ic, label, n, sel, sub, onClick, onMenu, onRows }: { ic: strin
   // labels are visible from 760 px (sidebar 196 px); below that the icon button needs its name
   const showLabel = useWide() >= 760;
   const [over, setOver] = useState(false);
-  const rows = (e: DragEvent) => !!onRows && e.dataTransfer.types.includes(ROWS_DRAG);
+  const rows = (e: DragEvent) => !!onRows && (e.dataTransfer.types.includes(ROWS_DRAG) || !!outRow);
   return (
     <button
       type="button"
@@ -227,7 +227,7 @@ function NavBtn({ ic, label, n, sel, sub, onClick, onMenu, onRows }: { ic: strin
       data-tip-side="right"
       onClick={onClick}
       onContextMenu={onMenu && ((e) => (e.preventDefault(), onMenu(e.clientX, e.clientY)))}
-      onDragOver={(e) => rows(e) && (e.preventDefault(), (e.dataTransfer.dropEffect = "move"), setOver(true))}
+      onDragOver={(e) => rows(e) && (e.preventDefault(), (e.dataTransfer.dropEffect = outRow ? "copy" : "move"), setOver(true))}
       onDragLeave={() => setOver(false)}
       onDrop={(e) => {
         setOver(false);
@@ -302,12 +302,19 @@ const WIDTH: Record<Col, string> = { name: "minmax(140px,2fr)", size: "84px", pr
 /** the columns that fit `w` px at their floors: the last optional ones are left out first */
 const fitCols = (cols: Col[], w: number) => {
   const out = [...cols];
-  while (out.reduce((a, c) => a + MIN[c], 0) > w && OPTIONAL.includes(out[out.length - 1])) out.pop();
+  while (out.reduce((a, c) => a + MIN[c], 0) > w) {
+    const last = [...out].reverse().find((c) => OPTIONAL.includes(c));
+    if (!last) break;
+    out.splice(out.indexOf(last), 1);
+  }
   return out;
 };
 const OPTIONAL: Col[] = ["size", "eta", "added", "queue", "desc"];
 /** IDM: downloads dragged from the list onto a queue in the sidebar join it */
 const ROWS_DRAG = "application/x-gdm-rows";
+/** the finished row being dragged out as a file: Windows runs that drag, so the page sees files, not ROWS_DRAG */
+let outRow: string | null = null;
+const WIN = navigator.userAgent.includes("Windows");
 const DEFAULT_ON = ["size", "eta", "added"];
 const GRID_NARROW = "minmax(0,1fr) 150px";
 /** IDM: the toolbar's buttons are the user's choice (right-click the toolbar); Add link and Tasks always stay */
@@ -324,6 +331,15 @@ const shownCols = (columns: string[]) => {
   const e = columns.find((c) => c.startsWith("cols:"));
   return e ? e.slice(5).split(",").filter(Boolean) : DEFAULT_ON;
 };
+/** the user's column order ("ord:size,name", IDM Columns dialog); a column it does not name keeps its usual place */
+const colOrder = (columns: string[]): Col[] => {
+  const o = (columns.find((c) => c.startsWith("ord:"))?.slice(4).split(",") ?? []).filter((c, i, a): c is Col => COLS.includes(c as Col) && a.indexOf(c) === i);
+  if (!o.length) return COLS;
+  const out = [...o];
+  COLS.forEach((c, i) => out.includes(c) || out.splice(i, 0, c));
+  return out;
+};
+const COL_DRAG = "application/x-gdm-col";
 export const act = (r: Row, a: Action | undefined, onWhy: (k: string) => void, why?: string) => run(r, a, onWhy, why).catch((e) => useStore.getState().say(e, r.name));
 async function run(r: Row, a: Action | undefined, onWhy: (k: string) => void, why?: string) {
   switch (a) {
@@ -425,11 +441,19 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   const words = w >= 1100;
   const narrow = w < 760;
   const shown = shownCols(settings!.columns);
-  const want: Col[] = narrow ? ["name", "progress"] : COLS.filter((c) => !OPTIONAL.includes(c) || shown.includes(c));
+  const order = colOrder(settings!.columns);
+  const want: Col[] = narrow ? ["name", "progress"] : order.filter((c) => !OPTIONAL.includes(c) || shown.includes(c));
   const keep = (prefix: string) => settings!.columns.filter((c) => !c.startsWith(prefix));
   const sortClick = (c: Col) => {
     const next: [Col, boolean] | null = sortBy !== c ? [c, false] : !desc ? [c, true] : null;
     void useStore.getState().saveSettings({ columns: [...keep("sort:"), ...(next ? [`sort:${next[0]}:${next[1] ? "desc" : "asc"}`] : [])] });
+  };
+  // a header dropped on another takes its place (dragged right: after it, left: before it)
+  const colDrop = (from: Col, to: Col) => {
+    if (from === to || !COLS.includes(from)) return;
+    const rest = order.filter((c) => c !== from);
+    rest.splice(rest.indexOf(to) + (order.indexOf(from) < order.indexOf(to) ? 1 : 0), 0, from);
+    void useStore.getState().saveSettings({ columns: [...keep("ord:"), `ord:${rest.join(",")}`] });
   };
   const colMenu = (x: number, y: number) =>
     setMenu({
@@ -445,6 +469,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
             onClick: () => void useStore.getState().saveSettings({ columns: [...keep("cols:"), `cols:${OPTIONAL.filter((o) => (o === c ? !shown.includes(o) : shown.includes(o))).join(",")}`] }),
           })),
         },
+        ...(order === COLS ? [] : [{ items: [{ label: t("cols.reset"), onClick: () => void useStore.getState().saveSettings({ columns: keep("ord:") }) }] }]),
       ],
     });
   const scroller = useRef<HTMLDivElement>(null);
@@ -507,6 +532,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   const qid = nav.startsWith("q:") ? nav.slice(2) : "main";
   const qRun = !!queues.find((x) => x.def.id === qid)?.state.active;
   // IDM context menu; items that do not apply are left out, not greyed. Several rows selected: the menu acts on all.
+  const oops = (r: Row) => (e: unknown) => (errText(e) === "missing" ? useStore.getState().notify("missing", r.name, r.id) : useStore.getState().say(e, r.name));
   const rowMenu = (r: Row, x: number, y: number) => {
     const s = useStore.getState();
     const many = isSel(s, r.id) && selCount() > 1;
@@ -519,6 +545,9 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     const putQ = (qid: string | null) => void (target.k === "ids" ? api.queuePut(target.ids, qid) : api.bulk(target, "queue", qid)).then(after);
     const items = (a: (MenuItem | false)[]) => a.filter((i): i is MenuItem => !!i);
     const more = items([
+      one && { label: t("rm.window"), onClick: () => void api.popupOpen(r.id).catch((e) => errText(e) === "busy" && s.notify("busy", r.name)) },
+      one && isDone(r) && { label: t("rm.rename"), onClick: () => void api.jobRename(r.id).then((p) => p && s.notify("moved", p), oops(r)) },
+      one && isDone(r) && { label: t("rm.again"), onClick: () => void api.jobAgain(r.id).then((page) => page && s.setDlg({ k: "video", url: page }), oops(r)) },
       one && !isDone(r) && { label: t("q.refresh"), onClick: () => s.setDlg({ k: "refresh", id: r.id }) },
       one && !isActive(r) && !isDone(r) && { label: t("prop.url"), onClick: () => s.setDlg({ k: "url", id: r.id }) },
       one && !isActive(r) && !isDone(r) && r.done === 0 && {
@@ -544,6 +573,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
         {
           items: items([
             one && isDone(r) && !r.dangerous && { label: t("act.open"), onClick: () => void openJob(r.id) },
+            one && WIN && r.state === "complete" && !r.dangerous && { label: t("pop.openWith"), onClick: () => void api.open(r.id, true).catch(oops(r)) },
             one && (isDone(r) || r.done > 0) && { label: t("act.openFolder"), onClick: () => void openJob(r.id, true) },
             one && { label: t("rm.copy"), onClick: () => void navigator.clipboard?.writeText(r.url).catch(() => {}) },
           ]),
@@ -673,7 +703,10 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     const paste = (e: ClipboardEvent) => {
       if (dialogOpen() || typing()) return;
       const s = e.clipboardData?.getData("text/plain")?.trim() ?? "";
-      if (LINK.test(s)) void addLink(s)?.catch((e) => useStore.getState().say(e, fileName(s)));
+      const many = droppedLinks("", s, 1000); // IDM "Add batch download from clipboard": one link per line
+      const one = many[0] ?? s; // the same link on two lines is one link
+      if (many.length > 1) void takeLinks(many);
+      else if (LINK.test(one)) void addLink(one)?.catch((e) => useStore.getState().say(e, fileName(one)));
     };
     window.addEventListener("keydown", k);
     window.addEventListener("paste", paste);
@@ -742,7 +775,19 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
             }}
           >
             {cols.map((c) => (
-              <span key={c} role="columnheader" aria-sort={sortBy === c ? (desc ? "descending" : "ascending") : undefined}>
+              <span
+                key={c}
+                role="columnheader"
+                draggable={!narrow}
+                onDragStart={(e) => (e.dataTransfer.setData(COL_DRAG, c), (e.dataTransfer.effectAllowed = "move"))}
+                onDragOver={(e) => e.dataTransfer.types.includes(COL_DRAG) && (e.preventDefault(), (e.dataTransfer.dropEffect = "move"))}
+                onDrop={(e) => {
+                  if (!e.dataTransfer.types.includes(COL_DRAG)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  colDrop(e.dataTransfer.getData(COL_DRAG) as Col, c);
+                }}
+                aria-sort={sortBy === c ? (desc ? "descending" : "ascending") : undefined}>
                 {c === "desc" || c === "queue" ? (
                   <span className="colh">{t(`cols.${c}`)}</span>
                 ) : (
@@ -874,6 +919,16 @@ function RowView({ r, idx, sel, focusable, onWhy, cols, grid, onClick, onMenu }:
       onDoubleClick={() => openRow(r, onWhy)}
       draggable
       onDragStart={(e) => {
+        const s = useStore.getState();
+        // one finished file is dragged as the file itself (IDM: to Explorer, a player, a chat); a queue in the
+        // sidebar takes it too (`outRow`). Several rows, or one not finished, only go to a queue
+        if (WIN && r.state === "complete" && !(isSel(s, r.id) && selCount() > 1)) {
+          e.preventDefault();
+          s.setSel([r.id]);
+          outRow = r.id;
+          void api.drag(r.id).catch(() => {}).finally(() => (outRow = null));
+          return;
+        }
         // a row outside the selection drags alone, like Explorer
         if (!isSel(useStore.getState(), r.id)) useStore.getState().setSel([r.id]);
         e.dataTransfer.setData(ROWS_DRAG, "1");

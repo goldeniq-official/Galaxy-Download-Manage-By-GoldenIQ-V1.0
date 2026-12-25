@@ -697,14 +697,17 @@ impl App {
         let name = gdm_core::name::sanitize(&gdm_media::media_name(&p.info.title, &c.container)?);
         let id = self
             .engine
-            .add(gdm_core::NewJob {
-                url: p.page.clone(),
-                dir: cat,
-                name: Some(name),
-                referrer: page_sent(&p.page).referrer, // kept with the row: "open the page" and a later new look-up
-                typed: p.lan_ok,
-                ..Default::default()
-            })
+            .add_with_flags(
+                gdm_core::NewJob {
+                    url: p.page.clone(),
+                    dir: cat,
+                    name: Some(name),
+                    referrer: page_sent(&p.page).referrer, // kept with the row: "open the page" and a later new look-up
+                    typed: p.lan_ok,
+                    ..Default::default()
+                },
+                gdm_core::store::MEDIA,
+            )
             .map_err(|e| e.code())?;
         let m =
             Manifest { container: c.container.clone(), video: c.video_id.is_some(), audio: c.audio_id.is_some() || c.video_id.is_none(), parts, sub };

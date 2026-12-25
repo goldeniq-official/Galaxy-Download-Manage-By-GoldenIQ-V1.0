@@ -23,11 +23,12 @@
     "speed": "Speed",
     "eta": "Time left",
     "added": "Added",
-    "hint": "Click to sort · right-click to choose columns",
+    "hint": "Click to sort · drag to move · right-click to choose columns",
     "progress": "Progress",
     "desc": "Description",
     "queue": "Queue",
-    "choose": "Columns"
+    "choose": "Columns",
+    "reset": "Usual order"
   },
   "empty": "No downloads yet. Press Ctrl+V to paste a link, drop one here, or click Add link.",
   "noMatch": "Nothing found",
@@ -111,7 +112,8 @@
     "close": "Close",
     "connsLess": "Fewer connections",
     "connsMore": "More connections",
-    "ref": "Page it came from"
+    "ref": "Page it came from",
+    "after": "When this download is done"
   },
   "info": {
     "title": "Download file info",
@@ -173,7 +175,8 @@
     "helperCurrent": "Video helper is up to date",
     "helperUpdated": "Video helper updated",
     "queue-needs-you_one": "1 file in {{q}} needs you",
-    "queue-needs-you_other": "{{count}} files in {{q}} need you"
+    "queue-needs-you_other": "{{count}} files in {{q}} need you",
+    "moved": "File moved"
   },
   "banner": {
     "restored": "The list was restored from backup {{name}} · downloads found on disk were recovered",
@@ -468,7 +471,8 @@
     "hibernate": "Hibernating in {{n}} s",
     "exit": "GDM closes in {{n}} s",
     "why": "{{q}} finished",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "whyJob": "The download you chose this for is done"
   },
   "px": {
     "mode": "Proxy",
@@ -737,7 +741,10 @@
     "delete": "Delete",
     "deleteFile": "Delete with file",
     "more": "More",
-    "addTo": "Add to {{q}}"
+    "addTo": "Add to {{q}}",
+    "window": "Details",
+    "rename": "Move or rename…",
+    "again": "Download again"
   },
   "u": {
     "s": "{{n}} s",
@@ -752,7 +759,7 @@
     "saveTo": "Save to",
     "change": "Change",
     "moreA": "More: rename, queue, connections",
-    "moreB": "More: connections, speed limit, note, SHA-256, link",
+    "moreB": "More: connections, speed limit, when done, note, SHA-256, link",
     "queue": "Queue for Later",
     "later": "Later",
     "download": "Download",
@@ -847,6 +854,9 @@
     "missing": "The file was moved or deleted",
     "dangerous": "GDM does not open programs. Open the folder instead.",
     "not-openable": "GDM cannot open this file. Open the folder instead.",
-    "no-queue": "This queue no longer exists"
+    "no-queue": "This queue no longer exists",
+    "form-again": "This file came from a form, which GDM sends only once. Open the page and send the form again",
+    "not-finished": "This download is not finished yet",
+    "file-busy": "Another program is using this file. Close it and try again"
   }
 }

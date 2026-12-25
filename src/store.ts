@@ -43,8 +43,6 @@ interface S {
   queues: QueueView[];
   grabProjects: GrabSummary[];
   dlg: Dlg | null;
-  /** a queue's "when done" countdown (toast kind "countdown"): queue id + action */
-  countdown: { id: string; action: string } | null;
   /** Settings dialog open, and its section (Tasks > Scheduler opens "queues") */
   settingsOpen: boolean;
   sec: string;
@@ -100,7 +98,6 @@ export const useStore = create<S>((set, get) => ({
   queues: [],
   grabProjects: [],
   dlg: null,
-  countdown: null,
   settingsOpen: false,
   sec: "general",
   qEdit: "main",
@@ -246,13 +243,11 @@ export async function boot() {
       const live: Record<string, Live> = {};
       for (const l of t.live) live[l.id] = l;
       if (t.toasts.length) lastToast = Math.max(...t.toasts.map((x) => x.n));
-      // a countdown is a banner with [Cancel], never a toast that times out
-      const cd = t.toasts.filter((x) => x.kind === "countdown").pop();
-      if (cd) set({ countdown: { id: cd.id, action: cd.name } });
       // the array changes only when a toast arrives: a new array every tick restarted the 8 s dismiss timer, so
       // toasts never went away. A newer toast for the same download replaces its older one (an "error" for a
       // file that then finished stayed next to its "downloaded" one; Windows Sandbox QA 2026-11-14)
-      // within one tick too: the newest toast per download wins
+      // within one tick too: the newest toast per download wins. A countdown is a banner with [Cancel]
+      // (tick.countdown), never a toast that times out
       const fresh = t.toasts.filter((x, i, all) => x.kind !== "countdown" && (!x.id || !all.slice(i + 1).some((y) => y.id === x.id && y.kind !== "countdown")));
       const ids = new Set(fresh.map((x) => x.id).filter(Boolean));
       if (t.dropped?.length) set({ dropped: [...st.dropped, ...t.dropped] });

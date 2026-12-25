@@ -30,7 +30,7 @@ export interface Toast { n: number; kind: string; id: string; name: string; dang
 export interface UpdateStatus { state: string; version: string | null; security: boolean; notes_km: string | null; notes_en: string | null; error: string | null }
 /** popups: jobs shown in a download window (dl-*), the main window's Info dialog skips them;
  *  nav: one-shot request for the main window ("add", "settings", "job:<id>") from the tray or a download window */
-export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast[]; update: UpdateStatus; banner: string | null; store_build: boolean; popups: string[]; job: string | null; nav: string | null; dropped: string[] }
+export interface Tick { rev: number; live: Live[]; pending: Row[]; toasts: Toast[]; update: UpdateStatus; banner: string | null; store_build: boolean; popups: string[]; countdown: { id: string; action: string; left: number } | null; job: string | null; nav: string | null; dropped: string[] }
 export interface Category { id: string; name_km: string; name_en: string; sub: string; exts: string[]; sites: string[]; dir: string; icon: string }
 export interface Settings {
   lang: string; theme: string; onboarded: boolean; download_dir: string; max_conns: number; limit_on: boolean; limit_kbps: number;
@@ -90,7 +90,7 @@ export interface SiteLogin { id: string; prefix: string; user: string }
 export interface MediaChoice { label: string; height: number | null; container: string; est_size: number | null }
 export interface MediaSub { name: string; lang: string; auto: boolean }
 export interface Probe { token: string; title: string; choices: MediaChoice[]; subs: MediaSub[] }
-export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][]; secs: number | null; limit_kbps: number }
+export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][]; secs: number | null; limit_kbps: number; after: string }
 /** available: GDM can add its extension there today (false = no store item yet: "coming soon") */
 export interface Browser { key: string; name: string; installed: boolean; connected: boolean; available: boolean }
 export interface FolderCheck { fs: string; free: number; dir: string }
@@ -201,6 +201,12 @@ export const api = {
   /** the built-in table's types by smart folder id (read-only) */
   knownTypes: () => call<Record<string, string[]>>("known_types"),
   jobSetUrl: (id: string, url: string) => call<void>("job_set_url", { id, url }),
+  /** IDM "Move/Rename" of a finished file (native Save dialog): its new path; null = cancelled */
+  jobRename: (id: string) => call<string | null>("job_rename", { id }),
+  /** IDM "Redownload": a new row and its window; a page address back = a video, its quality list opens */
+  jobAgain: (id: string) => call<string | null>("job_again", { id }),
+  /** IDM "Options on completion" of one download: none | exit | sleep | hibernate | shutdown */
+  jobAfter: (id: string, what: string) => call<void>("job_after", { id, what }),
   jobMove: (id: string) => call<string | null>("job_move", { id }),
   // v2 download windows (docs/v2/contract.md §1)
   /** a download window: the job tick says it holds (popup_close names it) */
@@ -220,8 +226,8 @@ export const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof
 /** a WAV path or program path is shown by its file name only */
 export const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p;
 
-/** the http(s) links in a drop (text/uri-list, else plain text), one per line, at most 50 */
-export function droppedLinks(uriList: string, text: string): string[] {
+/** the links in a drop (text/uri-list, else plain text) or a paste, one per line, at most `max` */
+export function droppedLinks(uriList: string, text: string, max = 50): string[] {
   const lines = (uriList || text).split(/\r?\n/).map((l) => l.trim());
-  return [...new Set(lines.filter((l) => /^https?:\/\/\S+$/i.test(l)))].slice(0, 50);
+  return [...new Set(lines.filter((l) => /^(https?|ftps?):\/\/\S+$/i.test(l)))].slice(0, max);
 }

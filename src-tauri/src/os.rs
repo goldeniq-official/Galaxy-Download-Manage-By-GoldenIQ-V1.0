@@ -230,6 +230,18 @@ fn pick(start: &Path, kind: Pick) -> Option<PathBuf> {
     .flatten()
 }
 
+/// the GDM window the user is in: it owns a native dialog, which then opens over it and stays there. One without an
+/// owner opened BEHIND it (only the taskbar button blinked), and a click on the window lost it (Windows Sandbox QA
+/// 2026-12-25). Every caller is an async command: an owner whose thread waits for the dialog would lock both
+#[cfg(windows)]
+fn owner() -> Option<windows::Win32::Foundation::HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0;
+    let h = unsafe { GetForegroundWindow() };
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    (pid == std::process::id()).then_some(h)
+}
+
 #[cfg(windows)]
 fn pick(start: &Path, kind: Pick) -> Option<PathBuf> {
     let start = start.to_path_buf();
@@ -264,7 +276,7 @@ fn pick(start: &Path, kind: Pick) -> Option<PathBuf> {
             if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(start.as_os_str()), None) {
                 let _ = d.SetFolder(&item);
             }
-            d.Show(None)?;
+            d.Show(owner())?;
             let p = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
             let s = p.to_string().unwrap_or_default();
             CoTaskMemFree(Some(p.0 as _));
@@ -305,7 +317,9 @@ pub fn confirm(title: &str, text: &str) -> bool {
 #[cfg(windows)]
 pub fn confirm(title: &str, text: &str) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO};
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES }
+    unsafe {
+        MessageBoxW(owner(), &HSTRING::from(text), &HSTRING::from(title), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES
+    }
 }
 
 /// a native error box with one OK button (used before any window exists)

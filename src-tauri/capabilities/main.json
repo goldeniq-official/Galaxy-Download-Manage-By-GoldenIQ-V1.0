@@ -90,6 +90,9 @@
     "allow-known-types",
     "allow-job-set-url",
     "allow-job-move",
+    "allow-job-rename",
+    "allow-job-again",
+    "allow-job-drag",
     "allow-show-main-job",
     "allow-pick-job-dir",
     "allow-popup-open"

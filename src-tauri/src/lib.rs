@@ -245,6 +245,9 @@ struct Tick {
     store_build: bool,
     /// jobs shown in a small window: the main window does not open Download Info for them
     popups: Vec<String>,
+    /// the "when done" countdown that runs now, a queue's or a download's ("job"): the banner shows this and nothing
+    /// else, so it can never be gone from the screen while the PC still counts
+    countdown: Option<queue::Counting>,
     /// a download window (dl-*) only: the job its slot holds now. Every tick carries it, so the window that is
     /// kept hidden between downloads (dl-0) fills as soon as it is given a job: being shown fires no event in it
     job: Option<String>,
@@ -272,6 +275,7 @@ fn tick(app: A, w: tauri::WebviewWindow, toast_after: u64) -> R<Tick> {
             .or_else(|| (app.check.load(std::sync::atomic::Ordering::Relaxed) == gdm_core::store::CHECK_FAILED).then(|| "damaged".to_string())),
         store_build: cfg!(feature = "store"),
         popups: popup::jobs(),
+        countdown: app.counting(),
         job: popup::job_of(w.label()),
         nav,
         dropped,
@@ -1097,6 +1101,12 @@ fn proxy_login_set(app: A, host: String, user: String, password: String, windows
         return Err("bad-login".into());
     }
     let mut p = lock(&app.settings).proxy.clone();
+    // SOCKS5 (RFC 1929) carries at most 255 bytes of each; its usual port is 1080
+    let socks = gdm_core::relay::hostport(p.socks.trim(), 1080);
+    let is_socks = p.mode == "manual" && !p.socks.trim().is_empty() && gdm_core::relay::hostport(host.trim(), 1080).eq_ignore_ascii_case(&socks);
+    if is_socks && (windows || user.is_empty() || user.len() > 255 || password.len() > 255) {
+        return Err("bad-login".into());
+    }
     if windows {
         creds::delete("proxy");
         p.auth = "windows".into(); // the logged-on user's Windows sign-in (SSPI), nothing stored
@@ -1105,7 +1115,7 @@ fn proxy_login_set(app: A, host: String, user: String, password: String, windows
         p.auth = "basic".into();
     }
     p.user = user;
-    p.auth_host = gdm_core::relay::hostport(&host, 80);
+    p.auth_host = if is_socks { socks } else { gdm_core::relay::hostport(&host, 80) };
     lock(&app.settings).proxy = p.clone();
     app.save_settings()?;
     proxy::refresh(&p);
@@ -1232,6 +1242,54 @@ async fn job_move(app: A<'_>, id: String) -> R<Option<String>> {
     let _ = app.engine.stopped(&nid);
     app.bump();
     Ok(Some(nid))
+}
+
+/// IDM "Move/Rename" of a finished file: the native Save dialog names the place (X-02: never a path from the page)
+#[tauri::command]
+async fn job_rename(app: A<'_>, id: String) -> R<Option<String>> {
+    let (from, j) = finished_path(&app, &id)?;
+    if !matches!(j.state.as_str(), "complete" | "unprotected") {
+        return Err("not-finished".into());
+    }
+    if !from.is_file() {
+        return Err("missing".into());
+    }
+    let a = app.inner().clone();
+    // the dialog, and a copy to another disk, take as long as they take: not on an async worker
+    let to = tauri::async_runtime::spawn_blocking(move || -> R<Option<String>> {
+        let Some(to) = os::pick_save(&j.dir, &j.name) else { return Ok(None) };
+        cli::safe_dir(&to.parent().unwrap_or(&to).display().to_string())?;
+        a.engine.move_done(&id, &to).map_err(|e| match e {
+            gdm_core::Fail::Io(m) => m,
+            e => e.code(),
+        })?;
+        a.bump();
+        Ok(Some(to.display().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(to)
+}
+
+/// IDM "Redownload" of a finished file: a new row for the same address, with the page it came from, and the window
+/// that asks first. A video answers with its page (the quality list opens); a form's file cannot be asked for again
+#[tauri::command]
+fn job_again(app: A, id: String) -> R<Option<String>> {
+    let j = app.engine.job(&id).map_err(|e| e.code())?;
+    let flags = lock(&app.engine.store).flags(&id)?;
+    if flags & gdm_core::store::POST_ONCE != 0 {
+        return Err("form-again".into());
+    }
+    if flags & gdm_core::store::MEDIA != 0 {
+        return Ok(Some(j.url));
+    }
+    if let Some(open) = app.unfinished_job(&j.url) {
+        capture(app.inner(), &open);
+        return Ok(None);
+    }
+    let nid = app.add_and_start(&j.url, None, j.referrer, vec![], j.allow_private.is_some(), false)?;
+    lock(&app.pending).push(nid);
+    Ok(None)
 }
 
 #[tauri::command]
@@ -1488,6 +1546,24 @@ struct Detail {
     secs: Option<i64>,
     /// this download's own speed limit while it runs (0 = none)
     limit_kbps: u64,
+    /// what the PC does when this download is done ("none" = nothing)
+    after: String,
+}
+
+/// IDM "Options on completion" (none = nothing), for this download and this run of GDM
+#[tauri::command]
+fn job_after(app: A, w: tauri::WebviewWindow, id: String, what: String) -> R<()> {
+    own(&w, &id)?;
+    if what == "none" {
+        lock(&app.after).remove(&id);
+    } else if queue::ACTIONS.contains(&what.as_str())
+        && !matches!(app.engine.job(&id).map_err(|e| e.code())?.state.as_str(), "complete" | "unprotected")
+    {
+        lock(&app.after).insert(id, what);
+    } else {
+        return Err("bad-action".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1505,6 +1581,7 @@ fn job_detail(app: A, w: tauri::WebviewWindow, id: String) -> R<Detail> {
         history: st.history(&id)?,
         secs: st.busy_secs(&id)?,
         limit_kbps: app.job_limit(&id),
+        after: lock(&app.after).get(&id).cloned().unwrap_or_else(|| "none".into()),
     })
 }
 
@@ -1722,15 +1799,15 @@ async fn install_update(app: &Arc<App>) {
     }
 }
 
-fn tray_labels(lang: &str) -> [&'static str; 8] {
+fn tray_labels(lang: &str) -> [&'static str; 10] {
     if lang == "en" {
-        ["Add link…", "Open GDM", "Pause all", "Resume all", "Speed limit", "Settings", "Exit", "Drop target"]
+        ["Add link…", "Open GDM", "Pause all", "Resume all", "Speed limit", "Settings", "Exit", "Drop target", "Start main queue", "Stop main queue"]
     } else {
-        ["បន្ថែមតំណ…", "បើក GDM", "ផ្អាកទាំងអស់", "បន្តទាំងអស់", "កំណត់ល្បឿន", "ការកំណត់", "ចាកចេញ", "ផ្ទាំងទម្លាក់តំណ"]
+        ["បន្ថែមតំណ…", "បើក GDM", "ផ្អាកទាំងអស់", "បន្តទាំងអស់", "កំណត់ល្បឿន", "ការកំណត់", "ចាកចេញ", "ផ្ទាំងទម្លាក់តំណ", "ចាប់ផ្ដើមជួរមេ", "បញ្ឈប់ជួរមេ"]
     }
 }
 
-/// tray menu (v2 mockup e): Add link…, Open GDM | Pause all, Resume all, Speed limit, Drop target (ticked = on) | Settings, Exit
+/// tray menu (v2 mockup e): Add link…, Open GDM | Pause all, Resume all | Start / Stop main queue | Speed limit, Drop target (ticked = on) | Settings, Exit
 fn rebuild_tray(h: &AppHandle, app: &App) -> tauri::Result<()> {
     use tauri::menu::{CheckMenuItem, PredefinedMenuItem};
     let (lang, on, drop) = {
@@ -1746,6 +1823,10 @@ fn rebuild_tray(h: &AppHandle, app: &App) -> tauri::Result<()> {
             &PredefinedMenuItem::separator(h)?,
             &MenuItem::with_id(h, "pause", l[2], true, None::<&str>)?,
             &MenuItem::with_id(h, "resume", l[3], true, None::<&str>)?,
+            &PredefinedMenuItem::separator(h)?,
+            &MenuItem::with_id(h, "qstart", l[8], true, None::<&str>)?,
+            &MenuItem::with_id(h, "qstop", l[9], true, None::<&str>)?,
+            &PredefinedMenuItem::separator(h)?,
             &CheckMenuItem::with_id(h, "limit", l[4], true, on, None::<&str>)?,
             &CheckMenuItem::with_id(h, "drop", l[7], true, drop, None::<&str>)?,
             &PredefinedMenuItem::separator(h)?,
@@ -2144,6 +2225,9 @@ GDM cannot open its data and will close.
             known_types,
             job_set_url,
             job_move,
+            job_rename,
+            job_again,
+            job_after,
             popup_close,
             show_main_job,
             pick_job_dir,
@@ -2203,6 +2287,13 @@ GDM cannot open its data and will close.
                     "pause" => {
                         let a = a2.clone();
                         tauri::async_runtime::spawn(async move { a.pause_all(true).await });
+                    }
+                    "qstart" => {
+                        let _ = a2.queue_start_by_hand("main");
+                    }
+                    "qstop" => {
+                        let a = a2.clone();
+                        tauri::async_runtime::spawn(async move { a.queue_stop("main").await });
                     }
                     "limit" => {
                         {

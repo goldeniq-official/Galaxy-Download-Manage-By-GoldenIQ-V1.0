@@ -325,6 +325,9 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .pmore .ico { width: 14px; height: 14px; }
 .pmore-body .fld { margin-top: 10px; }
 .pmore-body .fld.prow { display: flex; }
+/* the − n + of a row stays on one line (`.fld > span` stacked it) */
+.pmore-body .fld.prow > .step { display: inline-flex; margin-bottom: 0; }
+.pmore-body .fld > .sel { width: 100%; }
 .pmore-body .url { margin-top: 0; }
 .pacts { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 .pacts > .sp { flex: 1; }

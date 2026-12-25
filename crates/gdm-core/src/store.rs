@@ -190,6 +190,8 @@ pub const SIDECAR_CHECKED: i64 = 1;
 /// jobs.flags: the file came from a form (POST) that GDM sent once; it is never sent again by itself and never
 /// turned into a GET (a new address from Refresh clears it: that one is a plain link)
 pub const POST_ONCE: i64 = 2;
+/// jobs.flags: the row is a video whose `url` is its web page (downloading it again looks the page up again)
+pub const MEDIA: i64 = 4;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
@@ -815,6 +817,20 @@ impl Store {
             }
         }
         tx.commit().map_err(err)
+    }
+
+    /// a finished file the user moved or renamed: the row, its name reservation and its file identity follow it
+    pub fn set_place(&mut self, id: &str, dir: &Path, name: &str, file_id: Option<&str>) -> Result<(), String> {
+        let d = self.dir_id(dir)?;
+        let tx = self.conn.transaction().map_err(err)?;
+        tx.execute("UPDATE jobs SET dir_id = ?2, name = ?3, target = ?3, file_id = ?4 WHERE id = ?1", params![id, d, name, file_id]).map_err(err)?;
+        tx.execute("DELETE FROM names WHERE job_id = ?1", params![id]).map_err(err)?;
+        tx.execute("INSERT OR IGNORE INTO names(dir_id, name_key, job_id) VALUES (?1, ?2, ?3)", params![d, name_key(name), id]).map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    pub fn flags(&self, id: &str) -> Result<i64, String> {
+        self.conn.query_row("SELECT flags FROM jobs WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)
     }
 
     pub fn set_description(&self, id: &str, text: Option<&str>) -> Result<(), String> {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-job-after"
+description = "Enables the job_after command without any pre-configured scope."
+commands.allow = ["job_after"]
+
+[[permission]]
+identifier = "deny-job-after"
+description = "Denies the job_after command without any pre-configured scope."
+commands.deny = ["job_after"]

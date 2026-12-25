@@ -86,6 +86,11 @@ async fn http_proxy(mode: &'static str, seen: Arc<Mutex<Seen>>) -> String {
 
 /// a SOCKS5 proxy without login; records the address type it was asked for
 async fn socks_proxy(seen: Arc<Mutex<Seen>>) -> String {
+    socks_proxy_login(seen, None).await
+}
+
+/// the same, asking for this user and password (RFC 1929)
+async fn socks_proxy_login(seen: Arc<Mutex<Seen>>, login: Option<(&'static str, &'static str)>) -> String {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap().to_string();
     tokio::spawn(async move {
@@ -95,7 +100,25 @@ async fn socks_proxy(seen: Arc<Mutex<Seen>>) -> String {
             tokio::spawn(async move {
                 let mut g = [0u8; 3];
                 s.read_exact(&mut g).await.unwrap();
-                s.write_all(&[5, 0]).await.unwrap();
+                if let Some((u, p)) = login {
+                    if g[2] != 2 {
+                        s.write_all(&[5, 0xFF]).await.unwrap();
+                        return;
+                    }
+                    s.write_all(&[5, 2]).await.unwrap();
+                    let mut want = vec![1, u.len() as u8];
+                    want.extend(u.bytes());
+                    want.push(p.len() as u8);
+                    want.extend(p.bytes());
+                    let mut got = vec![0u8; want.len()];
+                    s.read_exact(&mut got).await.unwrap();
+                    s.write_all(&[1, (got != want) as u8]).await.unwrap();
+                    if got != want {
+                        return;
+                    }
+                } else {
+                    s.write_all(&[5, 0]).await.unwrap();
+                }
                 let mut q = [0u8; 4];
                 s.read_exact(&mut q).await.unwrap();
                 let target = match q[3] {
@@ -222,6 +245,15 @@ async fn w05_proxy_gets_only_checked_ips_ntlm_on_one_socket_private_refused() {
     assert_eq!(o.sha256, gdm_fixture::expected_sha256(84, MIB));
     let socks = seen.lock().unwrap().socks.clone();
     assert!(socks.contains(&format!("127.0.0.1:{port}")) && socks.iter().all(|s| !s.contains("type 3")), "{socks:?}");
+
+    // 4b. SOCKS5 with a login (IDM): the right one downloads, a wrong one or none does not
+    let p = socks_proxy_login(Arc::new(Mutex::new(Seen::default())), Some(("alice", "pw"))).await;
+    let url4b = format!("http://localhost:{port}/file?size={}&seed=89", MIB);
+    let with = |u: &str, w: &str| Some((u.to_string(), w.to_string()));
+    assert!(via(Route::Socks5(p.clone(), None), &t, &url4b).await.is_err(), "no login");
+    assert!(via(Route::Socks5(p.clone(), with("alice", "no")), &t, &url4b).await.is_err(), "a wrong password");
+    let o = via(Route::Socks5(p, with("alice", "pw")), &t, &url4b).await.unwrap();
+    assert_eq!(o.sha256, gdm_fixture::expected_sha256(89, MIB));
 
     // 5. W-02 through the proxy: a private destination the user did not ask for is refused by the relay
     let seen = Arc::new(Mutex::new(Seen::default()));

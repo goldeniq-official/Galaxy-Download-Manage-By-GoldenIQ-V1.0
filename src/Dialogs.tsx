@@ -590,32 +590,29 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
   );
 }
 
-/** "Shutting down in N s" with [Cancel]: reads the seconds left from queue_list each second while shown */
+/** gone at the press; should another countdown run by then, the next tick (0.5 s) shows it */
+const cancelCountdown = (id: string) =>
+  api.queueCancelAction(id).then(() => useStore.setState((s) => ({ tick: s.tick && { ...s.tick, countdown: null } })));
+
+/** "Shutting down in N s" with [Cancel]: on screen exactly as long as the backend counts (tick.countdown) */
 export function Countdown() {
   const { t } = useTranslation();
-  const cd = useStore((s) => s.countdown);
-  const q = useStore((s) => s.queues.find((v) => v.def.id === cd?.id));
+  const cd = useStore((s) => s.tick?.countdown);
+  const id = cd?.id;
+  const q = useStore((s) => s.queues.find((v) => v.def.id === id));
   useEffect(() => {
-    if (!cd) return;
+    if (!id) return;
     // focus is not taken (Mazer: nothing steals focus); Esc cancels from anywhere while the countdown shows
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
-      void api.queueCancelAction(cd.id).then(() => useStore.setState({ countdown: null }));
+      void cancelCountdown(id);
     };
     window.addEventListener("keydown", esc, true);
-    const tm = setInterval(() => void useStore.getState().refreshQueues(), 1000);
-    return () => (clearInterval(tm), window.removeEventListener("keydown", esc, true));
-  }, [cd]);
-  useEffect(() => {
-    if (cd && q && q.state.countdown == null) useStore.setState({ countdown: null });
-  }, [cd, q]);
+    return () => window.removeEventListener("keydown", esc, true);
+  }, [id]);
   if (!cd) return null;
-  const n = q?.state.countdown ?? 60;
-  const cancel = async () => {
-    await api.queueCancelAction(cd.id);
-    useStore.setState({ countdown: null });
-  };
+  const n = cd.left;
   return (
     <div className="cd toast" data-tone="warn" role="alertdialog" aria-label={t(`cd.${cd.action}`, { n, defaultValue: cd.action })}>
       <span className="badge">
@@ -623,9 +620,9 @@ export function Countdown() {
       </span>
       <div className="tt">
         <b>{t(`cd.${cd.action}`, { n, defaultValue: cd.action })}</b>
-        <span>{t("cd.why", { q: qName(t, q?.def) })}</span>
+        <span>{cd.id === "job" ? t("cd.whyJob") : t("cd.why", { q: qName(t, q?.def) })}</span>
       </div>
-      <button type="button" className="fx tact" onClick={() => void cancel()}>
+      <button type="button" className="fx tact" onClick={() => void cancelCountdown(cd.id)}>
         {t("cd.cancel")}
       </button>
     </div>

@@ -12,6 +12,11 @@
 - **វីដេអូ:** ផ្អាក បន្ត និងទាញច្រើនផ្នែកស្របគ្នាបាន រួមទាំងវីដេអូ stream។ បើទំព័រមួយអានមិនបាន GDM ប្រាប់មូលហេតុ និងអ្វីដែលត្រូវធ្វើ។
 - **បញ្ជី:** រត់រលូនទោះមានការទាញយករាប់លាន, ជ្រើសជួរឈរ, អូសឯកសារចូល queue។
 - **ថ្មីទៀត:** មើលមាតិកាឯកសារ .zip មុនទាញ, "បើកជាមួយ…", គោលដៅទម្លាក់ link លើអេក្រង់, ប៉ារ៉ាម៉ែត្រសម្រាប់កម្មវិធីកម្ចាត់មេរោគ។
+- **ឯកសារដែលទាញរួច:** ផ្លាស់ទី ឬប្ដូរឈ្មោះ, ទាញម្ដងទៀត, "បើកជាមួយ…" និងអូសចេញពីបញ្ជីទៅ Explorer ឬកម្មវិធីផ្សេង។
+- **ពេលទាញចប់:** ឱ្យ GDM បិទកម្មវិធី, sleep, hibernate ឬបិទកុំព្យូទ័រ ក្រោយឯកសារមួយ។ វារង់ចាំរហូតគ្មានអ្វីកំពុងទាញ ហើយរាប់ថយ 60 វិនាទីដែលបោះបង់បាន។
+- **កែកំហុស:** ផ្ទាំងរាប់ថយរបស់ជួរ (បិទកុំព្យូទ័រពេលចប់) ឥឡូវនៅលើអេក្រង់រហូតដល់ចប់ ដូច្នេះអាចបោះបង់បានជានិច្ច។
+- **កែកំហុស:** ផ្ទាំង «រក្សាទុក» ឬ «ជ្រើសថត» របស់ Windows តែងតែបើកនៅខាងមុខបង្អួច GDM។
+- **បញ្ជី និង tray:** អូសក្បាលជួរឈរដើម្បីប្ដូរលំដាប់, បិទភ្ជាប់ link ច្រើនម្ដង, ចាប់ផ្ដើម ឬបញ្ឈប់ជួរមេពី tray, និង login សម្រាប់ proxy SOCKS5។
 - **ការកំណត់** ពី 12 ទំព័រមកនៅ 5។
 
 ## បានជួសជុល
@@ -51,6 +56,11 @@ Your downloads and settings from 1.0.0 are kept. If you loaded the extension by 
 - **Video:** downloads can be paused and resumed, and fetch several parts in parallel, streams included. When a page cannot be read, GDM says why and what to do.
 - **List:** stays smooth with millions of downloads; choose the columns; drag files into a queue.
 - **Also new:** look inside a .zip before downloading it, "Open with…", an on-screen drop target for links, and your own parameters for the virus scanner.
+- **Finished files:** move or rename, download again, "Open with…", and drag them from the list to Explorer or another app.
+- **When a download is done:** GDM can close, or put the computer to sleep, hibernate or shut it down after one file. It waits until nothing is downloading, then counts down 60 seconds, with Cancel.
+- **Fixed:** a queue's countdown (shut down when done) now stays on screen until it ends, so you can always cancel it.
+- **Fixed:** Windows' own Save and folder windows now always open in front of GDM.
+- **List and tray:** drag a column header to move it, paste many links at once, start or stop the main queue from the tray, and use a login for a SOCKS5 proxy.
 - **Settings** went from 12 pages to 5.
 
 ### Fixed

@@ -608,6 +608,11 @@ pub struct App {
     pub import_pending: Mutex<Option<ImportPending>>,
     /// CLI /q: exit GDM after these downloads succeed
     pub quit_after: Mutex<std::collections::HashSet<String>>,
+    /// IDM "Options on completion": what this PC does when a download is done (job id -> exit | sleep | hibernate |
+    /// shutdown), for this run of GDM only
+    pub after: Mutex<HashMap<String, String>>,
+    /// the action of a download that is done: it waits until nothing downloads, then counts down
+    pub after_due: Mutex<Option<String>>,
     pub quota: Mutex<crate::quota::QuotaState>,
     /// refresh candidates waiting for the user's confirmation (F06)
     pub refresh: Mutex<HashMap<String, crate::refresh::Candidate>>,
@@ -681,6 +686,8 @@ impl App {
             gone_cats: Default::default(),
             import_pending: Default::default(),
             quit_after: Default::default(),
+            after: Default::default(),
+            after_due: Default::default(),
             quota: Default::default(),
             refresh: Default::default(),
             media: Default::default(),
@@ -1149,6 +1156,17 @@ impl App {
         if r.is_ok() && lock(&self.quit_after).remove(id) && self.running() == 0 {
             crate::request_quit(); // CLI /q
         }
+        if r.is_ok() {
+            if let Some(what) = lock(&self.after).remove(id) {
+                // queue_tick: once nothing downloads any more. Two downloads asked for different things: the one that
+                // turns off more (a PC asked to shut down must not stay in sleep)
+                let rank = |a: &str| crate::queue::ACTIONS.iter().position(|x| *x == a);
+                let mut due = lock(&self.after_due);
+                if due.as_deref().is_none_or(|d| rank(d) < rank(&what)) {
+                    *due = Some(what);
+                }
+            }
+        }
         // §04 "virus scan with your own scanner" (IDM Virus checking): the program set in Settings (hooks["scan"],
         // UI-only like Q-01) runs with {file} after every finished download
         if let Ok(o) = &r {
@@ -1366,6 +1384,7 @@ impl App {
         crate::media::forget(&self.engine, id);
         crate::ftp::forget(&self.engine, id);
         crate::post::forget(&self.engine, id);
+        lock(&self.after).remove(id);
         let r = self.engine.remove(id, delete_file).map_err(|e| e.code());
         self.bump();
         r
@@ -1616,6 +1635,7 @@ impl App {
         // a form's row stays one (its flag set as the row is made): never fetched with a GET
         let post = crate::post::is_post(&self.engine, id);
         // only the letter case changes: the old row holds that very name, so it goes first (the folder is known good)
+        let after = lock(&self.after).remove(id);
         let in_place = same_dir(&dir, &j.dir) && name.to_lowercase() == j.name.to_lowercase();
         if in_place {
             self.remove(id, false).await?;
@@ -1645,6 +1665,9 @@ impl App {
             if about.is_some() {
                 s.set_description(&nid, about.as_deref())?;
             }
+        }
+        if let Some(what) = after {
+            lock(&self.after).insert(nid.clone(), what);
         }
         if !in_place {
             self.remove(id, false).await?;

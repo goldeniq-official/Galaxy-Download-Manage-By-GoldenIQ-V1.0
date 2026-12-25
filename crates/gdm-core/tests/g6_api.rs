@@ -95,6 +95,53 @@ async fn remove_deletes_own_part_and_recycles_finished_file() {
     assert!(o.path.exists(), "remove from list keeps the file");
 }
 
+/// IDM "Move/Rename" of a finished file: the file and the row go together, and Delete with file still knows it
+#[tokio::test(flavor = "multi_thread")]
+async fn move_done_moves_the_file_and_the_row_follows() {
+    let a = Fixture::start("127.0.0.1:0").await;
+    let t = engine("g6mv", quick());
+    let (id, r) = t.get(&a.url("/file?size=4096&seed=71")).await;
+    let o = r.unwrap();
+    let sub = t.root.join("ឯកសារ");
+    std::fs::create_dir_all(&sub).unwrap();
+    let to = sub.join("ថ្មី.zip");
+    t.engine.move_done(&id, &to).unwrap();
+    assert!(!o.path.exists() && sha_file(&to) == expected_sha256(71, 4096));
+    let j = t.engine.job(&id).unwrap();
+    assert_eq!((j.dir.join(&j.name), j.state.as_str()), (to.clone(), "complete"));
+    // the old name is free again, the new one is found by the search
+    assert_eq!(t.engine.job(&t.engine.add(t.job(&a.url("/file?size=4096&seed=71"))).unwrap()).unwrap().name, o.name);
+    // only the letter case changes; the same place = nothing to do
+    let up = sub.join("ថ្មី.ZIP");
+    t.engine.move_done(&id, &up).unwrap();
+    t.engine.move_done(&id, &up).unwrap();
+    assert!(std::fs::read_dir(&sub).unwrap().flatten().any(|e| e.file_name() == "ថ្មី.ZIP"));
+    // the Save dialog asked before a file is replaced
+    std::fs::write(sub.join("old.zip"), b"old").unwrap();
+    t.engine.move_done(&id, &sub.join("old.zip")).unwrap();
+    assert_eq!(sha_file(&sub.join("old.zip")), expected_sha256(71, 4096));
+    // another file put in its place is moved too, but stays the user's: Delete with file leaves it
+    std::fs::remove_file(sub.join("old.zip")).unwrap();
+    std::fs::write(sub.join("old.zip"), b"mine").unwrap();
+    let (id3, r) = t.get(&a.url("/file?size=4096&seed=73")).await;
+    let o3 = r.unwrap();
+    t.engine.move_done(&id, &sub.join("mine.zip")).unwrap();
+    t.engine.remove(&id, true).unwrap();
+    assert_eq!(std::fs::read(sub.join("mine.zip")).unwrap(), b"mine");
+    let id = id3;
+    t.engine.move_done(&id, &sub.join("old.zip")).unwrap();
+    assert!(!o3.path.exists());
+    // a folder that is not there: nothing moves and the row keeps its place
+    assert!(t.engine.move_done(&id, &t.root.join("none").join("x.zip")).is_err());
+    assert!(sub.join("old.zip").exists());
+    assert_eq!(t.engine.job(&id).unwrap().name, "old.zip");
+    t.engine.remove(&id, true).unwrap();
+    assert!(!sub.join("old.zip").exists(), "Delete with file knows the moved file as its own");
+    // an unfinished download does not move this way
+    let id2 = t.engine.add(t.job(&a.url("/file?size=1024&seed=72"))).unwrap();
+    assert!(t.engine.move_done(&id2, &sub.join("y.zip")).is_err());
+}
+
 #[test]
 fn fts_10k_rows_khmer_and_latin_under_100ms() {
     let t = engine("g6f", quick());

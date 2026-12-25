@@ -1182,6 +1182,40 @@ impl Engine {
     /// remove a job from the list. An unfinished job's own .part and sidecar are deleted (a .part that is not
     /// the file this job created is left alone, N-03); a finished file goes to the Recycle Bin only when asked
     /// and only when it is still the file this job published.
+    /// IDM "Move/Rename": a finished file goes to `to` (a path the user chose in the native Save dialog, which asked
+    /// before replacing a file there), on this disk or another; the row follows it. Blocking: another disk = a copy
+    pub fn move_done(&self, id: &str, to: &Path) -> Result<(), Fail> {
+        let job = self.job(id)?;
+        if !matches!(job.state.as_str(), "complete" | "unprotected") {
+            return Err(Fail::Io("not-finished".into()));
+        }
+        let e = |x: fsx::FsError| Fail::Io(x.to_string());
+        let leaf = to.file_name().and_then(|n| n.to_str()).ok_or_else(|| Fail::Io("bad-name".into()))?;
+        let dir = fsx::Dir::open(to.parent().unwrap_or(to)).map_err(e)?;
+        let (from, to) = (job.dir.join(&job.name), dir.path.join(leaf));
+        if !from.is_file() {
+            return Err(Fail::Io("missing".into()));
+        }
+        if from == to {
+            return Ok(());
+        }
+        let id_at = |p: &Path| std::fs::File::open(p).ok().and_then(|f| fsx::file_id(&f).ok()).map(fid_str);
+        let is = Some(id_at(&from).ok_or_else(|| Fail::Io("file-busy".into()))?);
+        // a file put in the place of GDM's own meanwhile is moved, but never becomes GDM's (Delete with file)
+        let ours = is == job.file_id;
+        // the file there goes to the Recycle Bin, never lost for good (only the letter case changes: it is this very one)
+        if to.exists() && id_at(&to) != is {
+            fsx::recycle(&to).map_err(e)?;
+        }
+        fsx::move_file(&from, &to).map_err(e)?;
+        let new = if ours { id_at(&to) } else { job.file_id };
+        if let Err(m) = self.st().set_place(id, &dir.path, leaf, new.as_deref()) {
+            let _ = fsx::move_file(&to, &from); // the row still names the old place: the file goes back to it
+            return Err(Fail::Io(m));
+        }
+        Ok(())
+    }
+
     pub fn remove(&self, id: &str, delete_file: bool) -> Result<(), Fail> {
         if self.is_running(id) {
             return Err(Fail::Io("pause the job first".into()));

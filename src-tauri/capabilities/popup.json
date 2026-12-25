@@ -33,6 +33,7 @@
     "allow-queue-put",
     "allow-job-conns",
     "allow-job-limit",
+    "allow-job-after",
     "allow-job-desc",
     "allow-job-page"
   ]

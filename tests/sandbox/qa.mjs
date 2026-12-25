@@ -279,6 +279,8 @@ const isMain = (u) => /^http:\/\/tauri\.localhost\/(index\.html)?$/.test(u);
 async function gdmPage(ms = 30000) {
   gdm?.close();
   gdm = await attach(P_GDM, (t) => isApp(t) && isMain(t.url), ms);
+  // attached to a page that only begins to load: nothing can be asked of it yet
+  if (gdm) await until(() => gdm.eval("!!window.__TAURI_INTERNALS__").catch(() => false), 10000, 250);
   return gdm;
 }
 const gdmReady = async () => gdm ?? (await gdmPage(5000));
@@ -788,6 +790,71 @@ await step("D21", async () => {
   win("close", "gdm");
   await until(() => !mainShown(), 5000, 500);
 });
+await step("D23", async () => {
+  // a finished file in the list (IDM): dragged out with the real mouse, onto the desktop and onto a queue; Move or
+  // rename with the native dialog; Download again
+  await clearDl();
+  const j = await jobBy("gdm-qa-c.zip");
+  if (!check("D23", j?.state === "complete", "a finished file is in the list", j?.state)) return;
+  pwsh("(New-Object -ComObject Shell.Application).MinimizeAll()");
+  await sleep(1500);
+  await inv("show_main_job", { id: j.id });
+  await until(mainShown, 5000, 500);
+  await sleep(1500);
+  const [, , aw, ah] = win("area").split(" ").map(Number);
+  win("size", "gdm", aw - 500, ah - 60);
+  await sleep(500);
+  const m = gdmWins().find((r) => !isDl(r));
+  const at = async (sel, dx) => {
+    const b = await box(gdm, sel);
+    return b && [Math.round(m.cx + (b.x + (dx ?? b.w / 2)) * b.dpr), Math.round(m.cy + (b.y + b.h / 2) * b.dpr)];
+  };
+  const row = await at(`#row-${j.id}`, 120);
+  const spot = [Math.round((m.x + m.w + aw) / 2), Math.round(ah / 2)]; // the desktop beside GDM's window
+  const desk = path.join(HOME, "Desktop", j.name);
+  fs.rmSync(desk, { force: true });
+  win("drag", ...row, ...spot);
+  const out = await until(() => fs.existsSync(desk) && sha(desk) === want("gdm-qa-c.zip"), 15000, 500);
+  rec("NOTE", "D23", "dragged out", shot("D23", "drag-out"));
+  check("D23", !!out, "dragged from the list to the desktop: the file is there, exact", `${row} -> ${spot}, desktop: ${fs.readdirSync(path.join(HOME, "Desktop")).join(",")}`);
+  check("D23", fs.existsSync(fileOf(j)), "and GDM's own copy stays where it was");
+  const nav = await at(".rail .qnav .nav");
+  if (nav) {
+    win("drag", ...row, ...nav);
+    const q = await until(async () => (await jobBy("gdm-qa-c.zip"))?.queue, 5000, 500);
+    check("D23", !!q, "dragged onto a queue in the sidebar: it joins the queue", String(q));
+    await inv("queue_put", { ids: [j.id], queue: null });
+  }
+  check("D23", (await Promise.race([inv("list_counts").then(() => true), sleep(5000)])) === true, "GDM answers after the drags");
+  const dir = path.join(HOME, "gdm-qa-moved");
+  fs.mkdirSync(dir, { recursive: true });
+  const to = path.join(dir, "new name.zip"), old = path.join(dir, "old.zip");
+  const r0 = await dialog("job_rename", { id: j.id }, ["{ESC}"]);
+  check("D23", r0 === null && fs.existsSync(fileOf(j)), "Move or rename: Esc changes nothing", JSON.stringify(r0));
+  const r1 = await dialog("job_rename", { id: j.id }, [to, "{ENTER}"]);
+  const j1 = (await jobs()).find((x) => x.id === j.id);
+  check("D23", fs.existsSync(to) && sha(to) === want("gdm-qa-c.zip") && !fs.existsSync(fileOf(j)) && fileOf(j1) === to, "Move or rename: the file and the row are at the new place", `${JSON.stringify(r1)} row ${fileOf(j1)}`);
+  check("D23", /ZoneId=3/.test(zone(to)), "with its Mark of the Web");
+  fs.writeFileSync(old, "someone's older file");
+  const r2 = await dialog("job_rename", { id: j.id }, [old, "{ENTER}", "%y"]);
+  check("D23", fs.existsSync(old) && sha(old) === want("gdm-qa-c.zip"), "onto a file that is there, after Windows asked: replaced", JSON.stringify(r2));
+  const bin = pwsh("(New-Object -ComObject Shell.Application).Namespace(10).Items() | ForEach-Object { $_.Name }");
+  check("D23", /old/.test(bin), "and the older file is in the Recycle Bin", bin.replace(/\s+/g, " "));
+  check("D23", (await inv("job_again", { id: j.id })) === null, "Download again answers");
+  // the main window is open, so its own Download Info asks (never a second window over it)
+  const again = await until(async () => (await inv("tick", { toastAfter: 0 })).pending.find((p) => p.id !== j.id && p.url === j.url), 8000);
+  check("D23", !!again && !!(await until(() => gdm.eval(`!!document.querySelector(".modal")`), 3000)), "Download again: Download Info asks first", again?.name);
+  if (again) await inv("info_cancel", { id: again.id });
+  await until(() => gdm.eval(`!document.querySelector(".modal")`), 3000);
+  // the tray's queue items, with the real menu
+  const active = async () => (await inv("queue_list")).find((q) => q.def.id === "main").state;
+  await inv("queue_put", { ids: [j.id], queue: null });
+  const t = win("tray", "Stop main queue", "បញ្ឈប់ជួរមេ", 5); // the 5th from the bottom
+  if (/^(ok|keys)$/.test(t)) check("D23", !!(await until(async () => (await active()).manual_stop, 5000)), "tray: Stop main queue");
+  else rec("NOTE", "D23", "the tray menu could not be read here", t);
+  win("close", "gdm");
+  await until(() => !mainShown(), 5000, 500);
+});
 await step("D17", async () => {
   // a 3 MB file at full loopback speed, with the extension's worker asleep (any click after ~30 s idle): the
   // browser must not finish it before GDM takes it. Edge kept 15 of 15 such files until 2026-12-15
@@ -825,6 +892,61 @@ await step("D19", async () => {
   offGdm();
   const a = await capture("D19", "#gdm_qa_d_zip", "gdm-qa-d.zip", { cold: true });
   if (a) verify("D19", await download("D19", a), "gdm-qa-d.zip");
+});
+await step("D25", async () => {
+  // a queue's "when done": its countdown stays on screen for as long as GDM counts (the queue list the page still
+  // had took the banner away at once, and nobody could press [Cancel])
+  const a = await capture("D25", "#gdm_qa_b_zip", /^gdm-qa-b/, { cold: true });
+  if (!a) return;
+  await sleep(500);
+  const mine = (await viewOf(a.c))?.id;
+  await dlClick(a.c, BTN.later);
+  await closed(a.c);
+  await gdmReady();
+  const main = async () => (await inv("queue_list")).find((q) => q.def.id === "main");
+  const others = (await main()).jobs.filter((id) => id !== mine);
+  if (others.length) await inv("queue_put", { ids: others, queue: null });
+  const setDone = async (v) => inv("settings_set", { patch: { queues: (await inv("settings_get")).queues.map((q) => (q.id === "main" ? { ...q, on_done: v } : q)) } });
+  await setDone("exit");
+  await inv("queue_start", { id: "main" });
+  const text = () => gdm.eval(`document.querySelector(".cd b")?.textContent`);
+  const first = await until(text, 60000, 250);
+  await sleep(5000);
+  const later = await text();
+  check("D25", !!first && !!later && first !== later, "the queue is done: its countdown shows, stays and counts", `${first ?? "none"} -> ${later ?? "none"}`);
+  win("front", "gdm");
+  if (later) await cdpClick(gdm, ".cd button");
+  else await inv("queue_cancel_action", { id: "main" });
+  await sleep(2000);
+  check("D25", !(await text()) && (await main()).state.countdown == null, "[Cancel]: the banner is gone and GDM no longer counts");
+  await setDone("none");
+  await clearDl();
+});
+await step("D24", async () => {
+  // IDM "Options on completion": GDM closes after this download, with a countdown; [Cancel] stops it
+  for (const cancel of [true, false]) {
+    const a = await capture("D24", "#gdm_qa_b_zip", /^gdm-qa-b/, { cold: true });
+    if (!a) return;
+    await sleep(500);
+    await dlClick(a.c, BTN.download);
+    const b = await waitOn(a.c, "b", 8000);
+    const id = (await viewOf(a.c))?.id;
+    if (b) await a.c.eval(`window.__TAURI_INTERNALS__.invoke("job_after", { id: ${JSON.stringify(id)}, what: "exit" })`).catch((e) => rec("NOTE", "D24", "job_after", e.message));
+    await gdmReady();
+    const cd = await until(() => gdm.eval(`document.querySelector(".cd b")?.textContent`), 90000, 500);
+    if (!check("D24", !!cd, "the download is done: the main window counts down", cd ?? "")) return;
+    rec("NOTE", "D24", "countdown", shot("D24", cancel ? "countdown" : "exit"));
+    if (cancel) {
+      win("front", "gdm");
+      await cdpClick(gdm, ".cd button");
+      check("D24", !!(await until(() => gdm.eval(`!document.querySelector(".cd")`), 3000)), "[Cancel] takes it away");
+      await sleep(3000);
+      await clearDl();
+    } else {
+      check("D24", !!(await until(() => gdmProcs() === "0", 80000, 1000)), "left alone, GDM closes at the end of it", gdmProcs());
+      offGdm();
+    }
+  }
 });
 await step("D11", async () => {
   // GDM cannot start (broken install): the click must never be lost; the browser keeps the download
@@ -962,11 +1084,19 @@ await step("D16", async () => {
 async function dialog(cmd, args, keys) {
   const p = inv(cmd, args).then((v) => ({ v }), (e) => ({ e: String(e.message).split("\n")[0] }));
   await sleep(2500);
+  // over GDM's window and with the keyboard: it opened behind it, where nobody sees it (2026-12-25)
+  const fg = win("fg");
+  check("DLG", /^gdm\|(?!Galaxy Download Manager$)/.test(fg), `${cmd}: its native dialog is in front`, fg);
   pwsh(`Add-Type -AssemblyName System.Windows.Forms; ${keys.map((k) => `[System.Windows.Forms.SendKeys]::SendWait('${k}'); Start-Sleep -Milliseconds 600`).join("; ")}`);
   // Esc again if someone at the host clicked elsewhere in the Sandbox meanwhile (the Start menu took it, 2026-12-15)
   if (keys[0] === "{ESC}" && !(await Promise.race([p, sleep(4000)]))) {
-    win("front", "gdm");
+    win("front", "gdm"); // the dialog belongs to it
     pwsh("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{ESC}')");
+  }
+  // on a busy PC the dialog once kept the first Enter to itself (1 of 16, 2026-12-25)
+  else if (keys.includes("{ENTER}") && !(await Promise.race([p, sleep(5000)])) && /^gdm\|(?!Galaxy Download Manager$)/.test(win("fg"))) {
+    rec("NOTE", "DLG", `${cmd}: still open after Enter, pressed again`, shot("DLG", "again"));
+    pwsh("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')");
   }
   const r = await Promise.race([p, sleep(10000).then(() => ({ e: "the dialog stayed open" }))]);
   return r.e ?? r.v;
@@ -1083,12 +1213,36 @@ await step("P", async () => {
   rec("NOTE", "P8", "screen", shot("P8", "add-extension"));
   closeExplorer();
   check("P8", (await err(inv("open_link", { key: "nope" }))).includes("unknown link"), "open_link refuses an unknown key");
+  // a Sandbox has no default browser: a stand-in for one is registered for http and https (HKCU, as a browser's own
+  // setup does); it writes down the address Windows gives it
+  const got = path.join(OUT, "opened.txt");
+  const opened = () => (fs.existsSync(got) ? fs.readFileSync(got, "utf8").trim().split("\n") : []);
+  fs.writeFileSync(path.join(OUT, "web.mjs"), `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(got)}, process.argv[2] + "\\n");`);
+  pwsh(`foreach ($s in 'http','https') { $k = "HKCU:\\Software\\Classes\\$s"; New-Item "$k\\shell\\open\\command" -Force | Out-Null; Set-ItemProperty $k 'URL Protocol' ''; Set-ItemProperty $k '(default)' "URL:$s"; Set-ItemProperty "$k\\shell\\open\\command" '(default)' '"C:\\sbx\\node\\node.exe" "C:\\sbx\\out\\web.mjs" "%1"' }`);
+  pwsh("try { Start-Process 'https://example.invalid/first' } catch { }");
+  const stand = await until(() => opened().includes("https://example.invalid/first"), 8000, 500);
+  if (stand) {
+    for (const key of ["privacy", "releases", "github"]) {
+      const n = opened().length;
+      const r = await err(inv("open_link", { key }));
+      const u = await until(() => opened()[n], 8000, 300);
+      if (r === "no error") check("P8", /^https:\/\/\S+$/.test(u ?? ""), `open_link(${key}) opens its page in the default browser`, u ?? "nothing opened");
+      else rec("NOTE", "P8", `open_link(${key})`, r);
+    }
+    const n = opened().length;
+    await inv("job_page", { id: done.id });
+    const u = await until(() => opened()[n], 8000, 300);
+    check("P8", [done.referrer, done.url, d.referrer].filter(Boolean).includes(u), "job_page opens the page the download came from, in the default browser", `${u} (page ${d.referrer}, link ${done.url})`);
+    pwsh("foreach ($s in 'http','https') { Remove-Item \"HKCU:\\Software\\Classes\\$s\" -Recurse -Force }");
+  } else rec("NOTE", "P8", "the stand-in browser was not used by Windows", opened().join(","));
+  pwsh("Get-Process OpenWith -ErrorAction SilentlyContinue | Stop-Process -Force");
   const edges = () => +pwsh("@(Get-Process msedge -ErrorAction SilentlyContinue).Count");
   const killEdge = () => pwsh("Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1");
   // some Sandbox images have no program for a web address (ShellExecute 31), with msedge.exe there or not: ask Windows
   // itself, without GDM
   // (it says so with an error, or with its "Open with" window)
-  if (pwsh("try { Start-Process 'https://example.invalid/' -ErrorAction Stop; Start-Sleep 4; $o = @(Get-Process OpenWith -ErrorAction SilentlyContinue); $o | Stop-Process -Force; if ($o.Count) { 'asks' } else { 'opens' } } catch { 'no: ' + $_ }") !== "opens") {
+  if (stand) rec("NOTE", "P8", "pages opened", opened().join(" "));
+  else if (pwsh("try { Start-Process 'https://example.invalid/' -ErrorAction Stop; Start-Sleep 4; $o = @(Get-Process OpenWith -ErrorAction SilentlyContinue); $o | Stop-Process -Force; if ($o.Count) { 'asks' } else { 'opens' } } catch { 'no: ' + $_ }") !== "opens") {
     rec("NOTE", "P8", "Windows here opens no web address, also without GDM: not tested", String(await err(inv("open_link", { key: "privacy" }))));
   } else {
     killEdge();

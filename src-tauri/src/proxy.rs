@@ -8,6 +8,13 @@ use std::sync::{Arc, Mutex};
 static LAST: Mutex<Option<ProxySettings>> = Mutex::new(None);
 
 pub fn router(p: &ProxySettings) -> Option<Router> {
+    // the login of a SOCKS5 proxy (user and password; SOCKS has no Windows sign-in), only for the proxy it was set for
+    let socks_at = relay::hostport(p.socks.trim(), 1080);
+    let socks_login = if p.auth == "basic" && !p.socks.trim().is_empty() && p.auth_host.eq_ignore_ascii_case(&socks_at) {
+        crate::creds::load("proxy")
+    } else {
+        None
+    };
     let auth = match p.auth.as_str() {
         "basic" => crate::creds::load("proxy").map(|(u, pw)| ProxyAuth::Basic(relay::basic(&u, &pw))).unwrap_or(ProxyAuth::None),
         "windows" => ProxyAuth::Sspi("Negotiate".into()),
@@ -39,7 +46,7 @@ pub fn router(p: &ProxySettings) -> Option<Router> {
                     return vec![Route::Direct];
                 }
                 if !socks.is_empty() {
-                    return vec![Route::Socks5(relay::hostport(&socks, 1080), None)];
+                    return vec![Route::Socks5(socks_at.clone(), socks_login.clone())];
                 }
                 only_there(vec![Route::Http(relay::hostport(&http, 80), auth.clone())])
             }))
@@ -110,6 +117,9 @@ mod tests {
         assert_eq!(router(&p).unwrap()(&u), vec![Route::Http("other:3128".into(), ProxyAuth::None)], "another proxy gets no credentials");
         p.auth_host = String::new();
         assert_eq!(router(&p).unwrap()(&u), vec![Route::Http("other:3128".into(), ProxyAuth::None)]);
+        // SOCKS5: the login saved for another proxy is never sent to this one
+        let s = ProxySettings { mode: "manual".into(), socks: "s".into(), auth: "basic".into(), auth_host: "corp:1080".into(), ..Default::default() };
+        assert_eq!(router(&s).unwrap()(&u), vec![Route::Socks5("s:1080".into(), None)]);
         p.bypass = vec!["*.example.com".into()];
         assert_eq!(router(&p).unwrap()(&u), vec![Route::Direct]);
         assert!(router(&ProxySettings::default()).is_none(), "no proxy by default");

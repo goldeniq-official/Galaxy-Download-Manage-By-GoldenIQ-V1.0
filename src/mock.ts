@@ -211,10 +211,10 @@ const comps = { ytdlp: P.get("comp") !== "0", ffmpeg: P.get("comp") !== "0" };
 const t0 = Date.now();
 // scheduled backend toasts: tick returns those after toastAfter
 const toastsOut: { n: number; kind: string; id: string; name: string; dangerous: boolean }[] = [];
-if (P.get("countdown") === "1") {
-  Object.assign(qs("main"), { countdown: 60, action: "shutdown" });
-  toastsOut.push({ n: 1, kind: "countdown", id: "main", name: "shutdown", dangerous: false });
-}
+const afterOf: Record<string, string> = {};
+// countdown=1 (the main queue's) | job (one download's): only the tick tells of it
+let counting = P.get("countdown") && (P.get("countdown") === "job" ? "job" : "main");
+if (counting) toastsOut.push({ n: 1, kind: "countdown", id: counting, name: "shutdown", dangerous: false });
 if (P.get("videolink") === "1") toastsOut.push({ n: 2, kind: "video-link", id: "", name: "https://video.example.org/watch?v=abc", dangerous: false });
 // bproxy=1: the popup sent the browser's proxy (pipe Msg::Proxy): a toast shows it, [Use it] applies that one only
 if (P.get("bproxy") === "1") toastsOut.push({ n: 3, kind: "browser-proxy", id: "bp1", name: "HTTP 127.0.0.1:8080", dangerous: false });
@@ -367,7 +367,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
         .filter((j) => j.state === "downloading")
         .map((j) => (POP ? popLive(j) : { id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]], resumable: true }));
       return {
-        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), popups: POP ? jobs.map((j) => j.id) : [], job: POP ? jobs[0]?.id ?? null : null, nav: navOnce(), dropped: dropOnce(), toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
+        rev, live, pending: jobs.filter((j) => pending.includes(j.id)), countdown: counting ? { id: counting, action: "shutdown", left: Math.max(0, 60 - Math.floor((Date.now() - t0) / 1000)) } : null, popups: POP ? jobs.map((j) => j.id) : [], job: POP ? jobs[0]?.id ?? null : null, nav: navOnce(), dropped: dropOnce(), toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
         update: { state: P.get("update") ?? "idle", version: "0.9.1", security: P.get("update") === "ready", notes_km: null, notes_en: null, error: null },
       };
     }
@@ -385,9 +385,22 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return args.browser === "firefox" ? null : args.browser === "edge" ? "edge://extensions" : "chrome://extensions";
     case "folder_check":
       return { fs: "NTFS", free: 120 * 1024 * MB, dir: settings.download_dir };
+    case "job_after":
+      afterOf[String(args.id)] = String(args.what);
+      return null;
+    case "job_rename": {
+      const j = jobs.find((x) => x.id === args.id)!;
+      if (P.get("missing") === "1") return fail("missing");
+      j.name = "renamed.zip";
+      j.dir = "D:\\Other";
+      rev++;
+      return j.dir + "\\" + j.name;
+    }
+    case "job_again":
+      return P.get("again") === "video" ? "https://video.test/watch?v=1" : P.get("again") === "form" ? fail("form-again") : null;
     case "job_detail": {
       const j = jobs.find((x) => x.id === args.id)!;
-      return { url: j.url, final_url: j.url, referrer: null, dir: j.dir, sha256: j.sha256, segments: [], history: [], secs: j.finished_at ? j.finished_at - j.created_at : null, limit_kbps: Number(P.get("limit") ?? 0) };
+      return { url: j.url, final_url: j.url, referrer: null, dir: j.dir, sha256: j.sha256, segments: [], history: [], secs: j.finished_at ? j.finished_at - j.created_at : null, limit_kbps: Number(P.get("limit") ?? 0), after: afterOf[j.id] ?? "none" };
     }
     case "info_confirm":
     case "info_cancel": {
@@ -417,8 +430,6 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       return null;
     }
     case "queue_list": {
-      const m = qs("main");
-      if (m.countdown != null) m.countdown = Math.max(0, 60 - Math.floor((Date.now() - t0) / 1000));
       return settings.queues.map((def) => ({
         def, state: qs(def.id), hook: hooks[def.id] ?? null,
         jobs: jobs.filter((j) => j.queue === def.id).sort((a, b) => (a.qpos ?? 0) - (b.qpos ?? 0)).map((j) => j.id),
@@ -442,7 +453,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       Object.assign(qs(String(args.id)), { active: false, manual_stop: true });
       return null;
     case "queue_cancel_action":
-      Object.assign(qs(String(args.id)), { countdown: null, action: null });
+      if (args.id === counting) counting = null;
       return null;
     case "hook_set": {
       const q = String(args.queue);
