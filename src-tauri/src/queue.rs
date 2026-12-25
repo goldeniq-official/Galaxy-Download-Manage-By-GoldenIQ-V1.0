@@ -238,6 +238,7 @@ impl App {
             let qid = id.to_string();
             tauri::async_runtime::spawn(async move { me.grab_round(&qid, &pid, gen).await });
         }
+        self.play("qstart");
         self.bump();
         Ok(())
     }
@@ -252,10 +253,10 @@ impl App {
 
     /// Stop Queue by hand: its downloads pause, no action runs (IDM: actions do not run after a manual stop)
     pub async fn queue_stop(self: &Arc<Self>, id: &str) {
-        {
+        let was = {
             let mut qs = lock(&self.qstate);
             let s = qs.entry(id.to_string()).or_default();
-            s.active = false;
+            let was = std::mem::take(&mut s.active);
             s.manual_stop = true;
             s.gen += 1;
             s.countdown = None;
@@ -265,6 +266,10 @@ impl App {
             if std::mem::take(&mut s.preparing) {
                 crate::grab_cancel_crawl(); // a project's exploration stops with its queue
             }
+            was
+        };
+        if was {
+            self.play("qstop");
         }
         let ids = lock(&self.engine.store).queue_jobs(id).unwrap_or_default();
         for j in ids {

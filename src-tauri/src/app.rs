@@ -788,7 +788,7 @@ impl App {
                     *v = old.sounds.get(ev).cloned().unwrap_or_default();
                 }
             }
-            s.sounds.retain(|k, _| matches!(k.as_str(), "complete" | "failed" | "queue"));
+            s.sounds.retain(|k, _| matches!(k.as_str(), "complete" | "failed" | "queue" | "qstart" | "qstop"));
             // queues: the two built-in ones always exist; ids are kept; user queues get q-<n>
             let mut seen = std::collections::HashSet::new();
             s.queues.retain(|q| seen.insert(q.id.clone()) && crate::queue::valid_id(&q.id));

@@ -303,12 +303,12 @@ function useRows(el: RefObject<HTMLDivElement | null>, total: number) {
   return { items, height, scrollToIndex, w };
 }
 
-export type Col = "name" | "size" | "progress" | "speed" | "eta" | "added" | "queue" | "desc";
-const COLS: Col[] = ["name", "size", "progress", "speed", "eta", "added", "queue", "desc"];
+export type Col = "name" | "size" | "progress" | "speed" | "eta" | "added" | "tried" | "queue" | "desc";
+const COLS: Col[] = ["name", "size", "progress", "speed", "eta", "added", "tried", "queue", "desc"];
 /** each column's floor in px: name, progress, speed and description share what is left above their floors, so
  *  turning on a column never squeezes the name to nothing (the speed column held 210 px of empty space) */
-const MIN: Record<Col, number> = { name: 140, size: 84, progress: 110, speed: 110, eta: 76, added: 108, queue: 120, desc: 80 };
-const WIDTH: Record<Col, string> = { name: "minmax(140px,2fr)", size: "84px", progress: "minmax(110px,170px)", speed: "minmax(110px,1fr)", eta: "76px", added: "108px", queue: "120px", desc: "minmax(80px,1fr)" };
+const MIN: Record<Col, number> = { name: 140, size: 84, progress: 110, speed: 110, eta: 76, added: 108, tried: 108, queue: 120, desc: 80 };
+const WIDTH: Record<Col, string> = { name: "minmax(140px,2fr)", size: "84px", progress: "minmax(110px,170px)", speed: "minmax(110px,1fr)", eta: "76px", added: "108px", tried: "108px", queue: "120px", desc: "minmax(80px,1fr)" };
 /** the columns that fit `w` px at their floors: the last optional ones are left out first */
 const fitCols = (cols: Col[], w: number) => {
   const out = [...cols];
@@ -319,7 +319,7 @@ const fitCols = (cols: Col[], w: number) => {
   }
   return out;
 };
-const OPTIONAL: Col[] = ["size", "eta", "added", "queue", "desc"];
+const OPTIONAL: Col[] = ["size", "eta", "added", "tried", "queue", "desc"];
 /** IDM: downloads dragged from the list onto a queue in the sidebar join it */
 const ROWS_DRAG = "application/x-gdm-rows";
 /** the finished row being dragged out as a file: Windows runs that drag, so the page sees files, not ROWS_DRAG */
@@ -827,7 +827,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
                   colDrop(e.dataTransfer.getData(COL_DRAG) as Col, c);
                 }}
                 aria-sort={sortBy === c ? (desc ? "descending" : "ascending") : undefined}>
-                {c === "desc" || c === "queue" ? (
+                {c === "desc" || c === "queue" || c === "tried" ? (
                   <span className="colh">{t(`cols.${c}`)}</span>
                 ) : (
                   <button type="button" className="fx colh" data-tip={t("cols.hint")} onClick={() => sortClick(c)}>
@@ -1029,6 +1029,12 @@ function RowView({ r, idx, sel, focusable, onWhy, cols, grid, onClick, onMenu }:
             return (
               <span key={c} role="gridcell" className="num">
                 {added(t, i18n.language, r.created_at)}
+              </span>
+            );
+          case "tried":
+            return (
+              <span key={c} role="gridcell" className="num">
+                {r.tried_at ? added(t, i18n.language, r.tried_at) : "·"}
               </span>
             );
           case "queue":

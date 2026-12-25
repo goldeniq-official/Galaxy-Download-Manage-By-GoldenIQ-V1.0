@@ -540,7 +540,7 @@ async fn hook_set(app: A<'_>, queue: String, pick: bool, args: Vec<String>, clea
 /// a custom WAV for an event, from the native file dialog only
 #[tauri::command]
 async fn sound_pick(app: A<'_>, event: String) -> R<Option<String>> {
-    if !matches!(event.as_str(), "complete" | "failed" | "queue") {
+    if !matches!(event.as_str(), "complete" | "failed" | "queue" | "qstart" | "qstop") {
         return Err("bad-event".into());
     }
     let start = std::env::var_os("SystemRoot").map(|p| std::path::PathBuf::from(p).join("Media")).unwrap_or_default();

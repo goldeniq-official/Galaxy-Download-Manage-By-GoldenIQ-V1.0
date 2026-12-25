@@ -812,19 +812,19 @@ function LoginsSection() {
 
 const SYS = ["SystemAsterisk", "SystemExclamation", "SystemNotification"];
 
-const SND_ON: Record<SoundEvent, string> = { complete: "system:SystemAsterisk", failed: "system:SystemExclamation", queue: "system:SystemNotification" };
+const SND_ON: Record<SoundEvent, string> = { complete: "system:SystemAsterisk", failed: "system:SystemExclamation", queue: "system:SystemNotification", qstart: "", qstop: "" };
 
 /** one switch for all sounds; the per-event pick shows only while sounds are on */
 function SoundRows() {
   const { t } = useTranslation();
   const s = useStore((x) => x.settings)!;
   const save = useStore((x) => x.saveSettings);
-  const events: SoundEvent[] = ["complete", "failed", "queue"];
+  const events: SoundEvent[] = ["complete", "failed", "qstart", "qstop", "queue"];
   const on = events.some((ev) => s.sounds[ev]);
   return (
     <>
       <Opt title={t("set.soundsOn")} sub={t("set.soundsOnS")}>
-        <Toggle on={on} label={t("set.soundsOn")} onChange={(v) => void save({ sounds: v ? SND_ON : { complete: "", failed: "", queue: "" } })} />
+        <Toggle on={on} label={t("set.soundsOn")} onChange={(v) => void save({ sounds: v ? SND_ON : { complete: "", failed: "", queue: "", qstart: "", qstop: "" } })} />
       </Opt>
       {on && events.map((ev) => {
         const v = s.sounds[ev] ?? "";

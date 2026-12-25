@@ -242,6 +242,8 @@ pub struct Row {
     pub retries: u32,
     /// smart folder id (None = not worked out yet)
     pub cat: Option<String>,
+    /// when it last began to download (IDM "Last try date"); None = never
+    pub tried_at: Option<i64>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -265,7 +267,8 @@ fn recheck_marker(db: &Path) -> PathBuf {
     PathBuf::from(format!("{}.recheck", db.display()))
 }
 
-const COLS: &str = "j.id, j.name, j.url, d.path, j.state, j.size, j.done, j.unverified, j.protection, j.error_code, j.sha256, j.description, j.created_at, j.finished_at, j.queue, j.qpos, j.retries, j.cat";
+const COLS: &str = "j.id, j.name, j.url, d.path, j.state, j.size, j.done, j.unverified, j.protection, j.error_code, j.sha256, j.description, j.created_at, j.finished_at, j.queue, j.qpos, j.retries, j.cat, \
+    (SELECT MAX(h.at) FROM history h WHERE h.job_id = j.id AND h.event = 'downloading')";
 
 fn map_row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -287,6 +290,7 @@ fn map_row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         qpos: r.get(15)?,
         retries: r.get::<_, i64>(16)? as u32,
         cat: r.get(17)?,
+        tried_at: r.get(18)?,
     })
 }
 
@@ -977,13 +981,15 @@ impl Store {
             .map_err(err)
     }
 
-    /// the newest live ticket for this browser and site (expired ones are deleted first)
-    pub fn ticket_match(&self, browser: &str, site: &str, now: i64) -> Result<Option<String>, String> {
+    /// the newest live ticket for this browser and site (expired ones are deleted first); `private`: only a
+    /// download of the same kind of window, so the sessions of the two never mix
+    pub fn ticket_match(&self, browser: &str, site: &str, private: bool, now: i64) -> Result<Option<String>, String> {
         self.conn.execute("DELETE FROM refresh_tickets WHERE expires <= ?1", params![now]).map_err(err)?;
         self.conn
             .query_row(
-                "SELECT job_id FROM refresh_tickets WHERE (browser = ?1 OR browser = '*') AND site = ?2 ORDER BY expires DESC LIMIT 1",
-                params![browser, site],
+                "SELECT job_id FROM refresh_tickets WHERE (browser = ?1 OR browser = '*') AND site = ?2 \
+                 AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = job_id AND (j.flags & ?3 != 0) = ?4) ORDER BY expires DESC LIMIT 1",
+                params![browser, site, PRIVATE, private],
                 |r| r.get(0),
             )
             .optional()

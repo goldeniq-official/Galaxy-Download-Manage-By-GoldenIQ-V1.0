@@ -18,6 +18,8 @@ export interface Row {
   description: string | null;
   created_at: number;
   finished_at: number | null;
+  /** when it last began to download; null = never */
+  tried_at?: number | null;
   category: string;
   dangerous: boolean;
   ext: string;
@@ -61,7 +63,7 @@ export type Sel = { k: "ids"; ids: string[] } | { k: "all"; lq: ListQ; except: s
 export type BulkAction = "remove" | "removeFile" | "start" | "pause" | "queue";
 export interface HostLimit { host: string; conns: number }
 export interface Proxy { mode: "none" | "system" | "manual"; http: string; socks: string; bypass: string[]; auth: "none" | "basic" | "windows"; user: string; auth_host: string }
-export type SoundEvent = "complete" | "failed" | "queue";
+export type SoundEvent = "complete" | "failed" | "queue" | "qstart" | "qstop";
 export interface ImportItem { url: string; name: string; referrer: string; description: string }
 export interface ImportPreview { count: number; sample: ImportItem[]; has_settings: boolean; skipped: number }
 export interface Batch { pattern: string; from: string; to: string; width: number }

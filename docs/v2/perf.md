@@ -72,6 +72,12 @@ read in the same process 0.17 s). That gate is the AV rule (N-05), not GDM code.
 - gdm-media (src-tauri/src/media.rs, owner R): starts at its full connection count over 10 MiB units in order,
   no ramp: the fix does not apply.
 
+## Ramp, second step (2026-12-25)
+
+When the third connection brings at least 1.35 times the speed, all of them start at once. Loopback, SSD:
+4 MB/s per connection 10.26 -> 9.99 s; 25 MB/s per connection 5.77 -> 5.56 s; unthrottled 1.28 -> 1.32 s (three
+connections in both, noise). Not measured on an HDD, nor against IDM again.
+
 ## Decided not to do (lead, 2026-12-11)
 
 - No HTTP client shared across jobs: per-job policy and credential isolation matters more than one TLS handshake.

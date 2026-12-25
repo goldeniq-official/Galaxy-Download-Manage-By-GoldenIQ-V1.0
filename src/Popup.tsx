@@ -507,6 +507,20 @@ function ViewB({ r }: { r: Row }) {
       </div>
       <More label={t("pop.moreB")}>
         {l && <Conns id={r.id} n={l.conns} />}
+        {segs.length > 1 && (
+          // IDM "Show details": what each connection has brought of its part
+          <table className="pconn" aria-label={t("pop.parts")}>
+            <tbody>
+              {segs.map(([a, b, w], i) => (
+                <tr key={i}>
+                  <td>{i + 1}</td>
+                  <td>{t("pop.of", { a: bytes(w - a), b: bytes(b - a) })}</td>
+                  <td>{w >= b ? t("pop.partDone") : running ? t("pop.partRun") : t("pop.partWait")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
         <label className="fld">
           <span>{t("d.limit")}</span>
           <span className="in">

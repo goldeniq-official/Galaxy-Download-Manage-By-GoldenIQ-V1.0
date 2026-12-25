@@ -76,8 +76,8 @@ fn r02_ticket_persists_expires_and_binds() {
     t.engine.store.lock().unwrap().ticket_put(&id, "chrome", "example.com", 1_000).unwrap();
     drop(t.engine.store.lock().unwrap());
     let (st2, _) = gdm_core::store::Store::open(&db).unwrap();
-    assert_eq!(st2.ticket_match("chrome", "example.com", 999).unwrap().as_deref(), Some(id.as_str()), "after a restart");
-    assert!(st2.ticket_match("edge", "example.com", 999).unwrap().is_none(), "other browser");
-    assert!(st2.ticket_match("chrome", "evil.com", 999).unwrap().is_none(), "other site");
-    assert!(st2.ticket_match("chrome", "example.com", 1_000).unwrap().is_none(), "expired");
+    assert_eq!(st2.ticket_match("chrome", "example.com", false, 999).unwrap().as_deref(), Some(id.as_str()), "after a restart");
+    assert!(st2.ticket_match("edge", "example.com", false, 999).unwrap().is_none(), "other browser");
+    assert!(st2.ticket_match("chrome", "evil.com", false, 999).unwrap().is_none(), "other site");
+    assert!(st2.ticket_match("chrome", "example.com", false, 1_000).unwrap().is_none(), "expired");
 }

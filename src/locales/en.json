@@ -18,6 +18,7 @@
   "resumeAll": "Resume all",
   "pauseAll": "Pause all",
   "cols": {
+    "tried": "Last try",
     "name": "Name",
     "size": "Size",
     "speed": "Speed",
@@ -311,7 +312,7 @@
     "network": "Network",
     "advanced": "Advanced",
     "soundsOn": "Play sounds",
-    "soundsOnS": "When a download completes or fails, and when a queue finishes",
+    "soundsOnS": "When a download completes or fails, and when a queue starts, stops or finishes",
     "showProgress": "Download progress window",
     "showProgressS": "After Download, the small window shows the progress, waits minimized in the taskbar, or closes",
     "pShow": "Show",
@@ -512,6 +513,8 @@
     "winDel": "Stop giving {{h}} your Windows login"
   },
   "snd": {
+    "qstart": "Queue started",
+    "qstop": "Queue stopped",
     "complete": "Download complete",
     "failed": "Download failed",
     "queue": "Queue finished",
@@ -769,6 +772,10 @@
     "h": "{{h}} h {{m}} min"
   },
   "pop": {
+    "parts": "Parts of the file",
+    "partDone": "Done",
+    "partRun": "Receiving",
+    "partWait": "Waiting",
     "drag": "Drag the file to a folder, the desktop or an app",
     "titleA": "Download file",
     "titleC": "Download complete",
@@ -871,7 +878,8 @@
     "missing": "The file was moved or deleted",
     "dangerous": "GDM does not open programs. Open the folder instead.",
     "not-openable": "GDM cannot open this file. Open the folder instead.",
-    "no-queue": "This queue no longer exists",
+    "no-queue": "This queue no longer exists",
+    "private-page": "This download came from a private window. Open its page in a private window and click the link again, or paste the new address below.",
     "form-again": "This file came from a form, which GDM sends only once. Open the page and send the form again",
     "not-finished": "This download is not finished yet",
     "file-busy": "Another program is using this file. Close it and try again"

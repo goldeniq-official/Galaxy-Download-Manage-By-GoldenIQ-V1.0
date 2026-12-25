@@ -17,6 +17,10 @@
 - **កែកំហុស:** ផ្ទាំងរាប់ថយរបស់ជួរ (បិទកុំព្យូទ័រពេលចប់) ឥឡូវនៅលើអេក្រង់រហូតដល់ចប់ ដូច្នេះអាចបោះបង់បានជានិច្ច។
 - **កែកំហុស:** ផ្ទាំង «រក្សាទុក» ឬ «ជ្រើសថត» របស់ Windows តែងតែបើកនៅខាងមុខបង្អួច GDM។
 - **បញ្ជី និង tray:** អូសក្បាលជួរឈរដើម្បីប្ដូរលំដាប់, បិទភ្ជាប់ link ច្រើនម្ដង, ចាប់ផ្ដើម ឬបញ្ឈប់ជួរមេពី tray, និង login សម្រាប់ proxy SOCKS5។
+- **FTP:** ឯកសារធំទាញតាមច្រើន connection ហើយបន្តបានក្រោយផ្អាក។
+- **Site grabber:** រក្សាតាម Smart Folder, ជំនួសឯកសារដែលមានស្រាប់, កំណត់ចំនួនទំព័រ និងរក្សា template របស់អ្នក។
+- **បង្អួចឯកជន:** extension ដំណើរការបាន បើអ្នកអនុញ្ញាតវាក្នុង browser។
+- **រៀបតាមចិត្ត:** ប្ដូរលំដាប់ប៊ូតុង toolbar, ជួរឈរ "ព្យាយាមចុងក្រោយ", សំឡេងពេលជួរចាប់ផ្ដើម ឬឈប់ និងវឌ្ឍនភាពនៃផ្នែកនីមួយៗក្នុងផ្ទាំងទាញ។
 - **ការកំណត់** ពី 12 ទំព័រមកនៅ 5។
 
 ## បានជួសជុល
@@ -37,7 +41,7 @@
 ## ដែនកំណត់ដែលដឹងរួច
 
 1. **គ្មានហត្ថលេខា Authenticode** ដូច្នេះ SmartScreen អាចព្រមាន។ ផ្ទៀងផ្ទាត់ដោយ `SHA256SUMS.txt` និង `gh attestation verify`។
-2. **GDM មិនអះអាងថាលឿនស្មើ IDM ទេ។** ការវាស់ធៀប IDM មិនទាន់ធ្វើឡើងវិញក្រោយកំណែ 1.0.0។
+2. **ល្បឿនធៀប IDM 6.43.21** វាស់តែក្នុង Windows Sandbox ជាមួយ server ក្នុងម៉ាស៊ីន៖ ជាមធ្យមស្មើគ្នា (1.04), លឿនជាងពេលឯកសារតូច, យឺតជាង 4-7% ពេល server កំណត់ល្បឿនក្នុងមួយ connection។ មិនទាន់វាស់លើ Internet ពិតទេ។
 3. Extension មិនទាន់នៅក្នុង Chrome Web Store, Edge Add-ons ឬ Firefox Add-ons ទេ។
 4. បានសាកលើម៉ាស៊ីនពិតតែ Windows 11 x64។ Windows 10, ARM64, macOS និង Linux ជា preview។ macOS មិនទាន់ notarize (បើកម្ដង រួច System Settings › Privacy & Security › Open Anyway)។
 5. ការបើកកុំព្យូទ័រពីដេកតាមម៉ោង queue និងការដាច់ភ្លើង មិនទាន់សាកលើម៉ាស៊ីនពិត។
@@ -61,6 +65,10 @@ Your downloads and settings from 1.0.0 are kept. If you loaded the extension by 
 - **Fixed:** a queue's countdown (shut down when done) now stays on screen until it ends, so you can always cancel it.
 - **Fixed:** Windows' own Save and folder windows now always open in front of GDM.
 - **List and tray:** drag a column header to move it, paste many links at once, start or stop the main queue from the tray, and use a login for a SOCKS5 proxy.
+- **FTP:** big files come over several connections and resume after a pause.
+- **Site grabber:** save by Smart Folder, replace files already there, limit the number of pages, and keep your own templates.
+- **Private windows:** the extension can work there if you allow it in the browser.
+- **Your way:** move the toolbar's buttons, a "Last try" column, sounds when a queue starts or stops, and the progress of each part in the download window.
 - **Settings** went from 12 pages to 5.
 
 ### Fixed
@@ -81,7 +89,7 @@ Your downloads and settings from 1.0.0 are kept. If you loaded the extension by 
 ### Known limitations
 
 1. **No Authenticode signature**, so SmartScreen may warn. Check `SHA256SUMS.txt` and `gh attestation verify`.
-2. **GDM does not claim to match IDM's speed.** The comparison has not been measured again since 1.0.0.
+2. **Speed against IDM 6.43.21** was measured only in Windows Sandbox with a server on the same PC: equal on average (1.04), faster for small files, 4-7% slower where a server limits each connection. Not yet measured on the real Internet.
 3. The extension is not yet in the Chrome Web Store, Edge Add-ons or Firefox Add-ons.
 4. Only Windows 11 x64 has been tested on real machines. Windows 10, ARM64, macOS and Linux are previews. macOS is not notarized (open it once, then System Settings › Privacy & Security › Open Anyway).
 5. Waking the computer for a queue's schedule, and power loss, have not been tested on real machines.

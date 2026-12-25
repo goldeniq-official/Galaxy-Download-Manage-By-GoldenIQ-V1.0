@@ -23,27 +23,28 @@ async fn r01_refresh_flow_candidate_probe_decide() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     a.pause(&id).await;
+    assert!(lock(&a.engine.store).rows(std::slice::from_ref(&id)).unwrap()[0].tried_at.is_some(), "last try");
     let j = a.engine.job(&id).unwrap();
     assert!(j.done > 0 && j.done < size, "partial: {} {:?} {:?}", j.done, j.state, j.error_code);
     // ticket as [Refresh address] makes it (without opening a browser in the test)
     lock(&a.engine.store).ticket_put(&id, "*", "127.0.0.1", gdm_core::store::now() + 600).unwrap();
     // a download from another site is not a candidate
-    assert!(a.refresh_take("https://other.example/x.bin", Some("https://other.example/"), vec![]).is_none());
+    assert!(a.refresh_take("https://other.example/x.bin", Some("https://other.example/"), vec![], false).is_none());
     // the same-size OTHER file from that page: candidate, not strong, seam fails => resume refused
     let other = fx.url(&format!("/file?size={size}&seed=72"));
-    assert_eq!(a.refresh_take(&other, Some(&page), vec![]).as_deref(), Some(id.as_str()));
+    assert_eq!(a.refresh_take(&other, Some(&page), vec![], false).as_deref(), Some(id.as_str()));
     let c = a.refresh_candidate(&id).await.unwrap().unwrap();
     let k = c.check.unwrap();
     assert!(!k.strong && k.seam == Some(false), "{k:?}");
     assert_eq!(a.refresh_decide(&id, "resume").await.unwrap_err(), "not-allowed", "R-01: no resume onto other bytes");
     lock(&a.engine.store).ticket_put(&id, "*", "127.0.0.1", gdm_core::store::now() + 600).unwrap();
-    assert!(a.refresh_take(&other, None, vec![]).is_none(), "no referrer => not a candidate");
-    a.refresh_take(&other, Some(&page), vec![]).unwrap();
+    assert!(a.refresh_take(&other, None, vec![], false).is_none(), "no referrer => not a candidate");
+    a.refresh_take(&other, Some(&page), vec![], false).unwrap();
     a.refresh_candidate(&id).await.unwrap();
     assert_eq!(a.refresh_decide(&id, "continue").await.unwrap_err(), "not-allowed", "no 'continue' onto bytes that differ");
     // again, choose [start over]: a new job; the old job and its .part stay
     lock(&a.engine.store).ticket_put(&id, "*", "127.0.0.1", gdm_core::store::now() + 600).unwrap();
-    a.refresh_take(&other, Some(&page), vec![]).unwrap();
+    a.refresh_take(&other, Some(&page), vec![], false).unwrap();
     a.refresh_candidate(&id).await.unwrap();
     let nid = a.refresh_decide(&id, "restart").await.unwrap();
     assert_ne!(nid, id);
@@ -51,7 +52,7 @@ async fn r01_refresh_flow_candidate_probe_decide() {
     assert!(j.dir.join("big.bin.part").exists(), "old .part kept");
     // the same file at a new address: strong => resume, correct bytes
     lock(&a.engine.store).ticket_put(&id, "*", "127.0.0.1", gdm_core::store::now() + 600).unwrap();
-    a.refresh_take(&fx.url(&format!("/p/{size}/71/0/big.bin")), Some(&page), vec![]).unwrap();
+    a.refresh_take(&fx.url(&format!("/p/{size}/71/0/big.bin")), Some(&page), vec![], false).unwrap();
     assert!(a.refresh_candidate(&id).await.unwrap().unwrap().check.unwrap().strong);
     a.refresh_decide(&id, "resume").await.unwrap();
     for _ in 0..200 {
@@ -68,7 +69,7 @@ async fn r01_refresh_flow_candidate_probe_decide() {
     // a normal one, not the new address of a file the user gave up on
     lock(&a.engine.store).ticket_put(&id, "*", "127.0.0.1", gdm_core::store::now() + 600).unwrap();
     assert_eq!(a.refresh_decide(&id, "cancel").await.unwrap(), id);
-    assert!(a.refresh_take(&other, Some(&page), vec![]).is_none(), "the ticket outlived Cancel");
+    assert!(a.refresh_take(&other, Some(&page), vec![], false).is_none(), "the ticket outlived Cancel");
     a.pause(&nid).await;
     let _ = std::fs::remove_dir_all(d);
 }

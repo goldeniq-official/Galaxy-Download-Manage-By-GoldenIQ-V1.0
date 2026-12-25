@@ -38,15 +38,19 @@ impl App {
         let s = host_of(&page).ok_or("bad-url")?;
         lock(&self.engine.store).ticket_put(id, "*", &s, gdm_core::store::now() + TICKET_SECS)?;
         lock(&self.refresh).remove(id);
+        // a private window's page is not opened in the usual one (its history and session): the user opens it there
+        if self.is_private(id) {
+            return Err("private-page".into());
+        }
         crate::os::open_web(&page)
     }
 
     /// a caught download: is it the new link a ticket waits for? (called before the normal catch flow)
-    pub fn refresh_take(&self, url: &str, referrer: Option<&str>, creds: Vec<(String, String)>) -> Option<String> {
+    pub fn refresh_take(&self, url: &str, referrer: Option<&str>, creds: Vec<(String, String)>, private: bool) -> Option<String> {
         // only a download clicked on a page of that exact host (its referrer); no referrer => not a candidate
         let s = host_of(referrer?)?;
         let st = lock(&self.engine.store);
-        let id = st.ticket_match("*", &s, gdm_core::store::now()).ok().flatten()?;
+        let id = st.ticket_match("*", &s, private, gdm_core::store::now()).ok().flatten()?;
         let _ = st.ticket_drop(&id); // one candidate per ticket
         drop(st);
         lock(&self.refresh).insert(id.clone(), Candidate { url: url.to_string(), creds, check: None, error: None });
@@ -110,6 +114,9 @@ impl App {
                     .engine
                     .add(gdm_core::NewJob { url: c.url, dir: j.dir, name: Some(j.name), referrer: j.referrer, creds: c.creds, ..Default::default() })
                     .map_err(|e| e.code())?;
+                if self.is_private(id) {
+                    self.set_private(&nid);
+                }
                 self.start(&nid, Unverified::Ask);
                 self.bump();
                 Ok(nid)

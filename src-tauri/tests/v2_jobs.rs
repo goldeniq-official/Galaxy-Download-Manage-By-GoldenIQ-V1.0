@@ -83,6 +83,14 @@ async fn a_private_window_and_a_usual_one_never_share_a_download() {
     assert!(app.is_private(&private) && !app.is_private(&usual));
     let moved = app.relocate(&private, d.join("dl"), "b.zip".into()).await.unwrap();
     assert!(app.is_private(&moved), "a renamed one stays private");
+    // a refresh ticket is answered only from the same kind of window, and the other kind does not use it up
+    let page = Some("https://h.example/page");
+    lock(&app.engine.store).ticket_put(&moved, "*", "h.example", gdm_core::store::now() + 600).unwrap();
+    assert_eq!(app.refresh_take(url, page, vec![], false), None, "a usual link in a private download");
+    assert_eq!(app.refresh_take(url, page, vec![], true), Some(moved.clone()));
+    lock(&app.engine.store).ticket_put(&usual, "*", "h.example", gdm_core::store::now() + 600).unwrap();
+    assert_eq!(app.refresh_take(url, page, vec![], true), None, "a private link in a usual download");
+    assert_eq!(app.refresh_take(url, page, vec![], false), Some(usual.clone()));
     let r = gdm_app::pipe::handle(&app, "", gdm_bridge::Msg::Status {}).await;
     assert_eq!(r["recent"].as_array().unwrap().len(), 1, "{r}");
     // the wire: the mark is left out when it is false, so an older GDM still reads the message

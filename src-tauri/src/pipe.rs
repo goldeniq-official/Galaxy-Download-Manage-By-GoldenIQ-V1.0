@@ -266,8 +266,7 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             let creds = browser_creds(cookie, ua);
             let name = name.map(|n| gdm_core::name::with_mime_ext(n, mime.as_deref().unwrap_or("")));
             // F06: the new link a refresh ticket waits for (checked before the catch rules: the user asked for it)
-            // (a private window's link is no answer: its session would go into a usual download)
-            if let Some(job) = (!private).then(|| app.refresh_take(&url, referrer.as_deref(), creds.clone())).flatten() {
+            if let Some(job) = app.refresh_take(&url, referrer.as_deref(), creds.clone(), private) {
                 crate::show_main(app, true);
                 return json!({"ok": true, "id": job, "started": false, "refresh": true});
             }

@@ -6,7 +6,7 @@
     "message": "Hands downloads to Galaxy Download Manager on this PC. Sends only the link, name and that site's cookie; nothing leaves your computer."
   },
   "privateNote": {
-    "message": "Private window: a download that goes to Galaxy Download Manager stays in its list, with its address, until you remove it there. To keep the extension out of private windows, turn it off for them in the browser’s extension settings."
+    "message": "Private window: a download that goes to Galaxy Download Manager stays in its list, with its address, until you remove it there; an older backup of the list can keep it a while longer. To keep the extension out of private windows, turn it off for them in the browser’s extension settings."
   },
   "menuLink": {
     "message": "Download with GDM"

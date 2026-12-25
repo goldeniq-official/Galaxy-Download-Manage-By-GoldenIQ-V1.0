@@ -1102,6 +1102,13 @@ test("columns (IDM's Customize columns): right-click the header to show Descript
   await page.locator(".cols").click({ button: "right" });
   await page.locator(".menu .mi", { hasText: "Time left" }).click();
   await expect.poll(heads).toEqual(["Name", "Size", "Progress", "Speed", "Added", "Description"]);
+  // IDM "Last try date": when it last began to download, a dot when it never did
+  await page.locator(".cols").click({ button: "right" });
+  await page.locator(".menu .mi", { hasText: "Last try" }).click();
+  await expect.poll(heads).toEqual(["Name", "Size", "Progress", "Speed", "Added", "Last try", "Description"]);
+  await expect(page.locator(".row").first().locator("[role=gridcell]").nth(5)).toHaveText("·");
+  await page.locator(".cols").click({ button: "right" });
+  await page.locator(".menu .mi", { hasText: "Last try" }).click();
   await page.locator(".cols button", { hasText: "Size" }).click();
   const last = (await calls(page, "settings_set")).at(-1) as { patch?: { columns?: string[] }; p?: { columns?: string[] } };
   expect(JSON.stringify(last)).toContain("cols:size,added,desc");
@@ -1252,6 +1259,9 @@ test("window B (IDM Options on completion): what the PC does after this download
   await page.locator("button", { hasText: "More" }).first().click();
   // − n + on one line (they were stacked)
   expect(await page.locator(".step > *").evaluateAll((e) => new Set(e.map((x) => Math.round(x.getBoundingClientRect().top + x.getBoundingClientRect().height / 2))).size)).toBe(1);
+  // IDM "Show details": every part with what it has brought
+  await expect(page.getByRole("table", { name: "Parts of the file" }).getByRole("row")).toHaveCount(8);
+  await expect(page.locator(".pconn tr").first()).toContainText(/ of .*(Receiving|Done)/);
   const sel = page.getByLabel("When this download is done");
   await expect(sel).toHaveValue("none");
   await sel.selectOption("shutdown");
