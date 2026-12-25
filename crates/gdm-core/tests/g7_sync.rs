@@ -52,6 +52,14 @@ async fn replace_takes_the_place_of_the_very_file_that_was_there() {
     let (_, r) = t.get(&fx.url("/file?size=300000&seed=7")).await; // GDM's own finished download holds the name
     assert_eq!(r.unwrap().name, "file");
     std::fs::write(t.dl.join("other"), b"the user's").unwrap();
+    // the name cannot be given (a kept .part): the finished download keeps its hold on it
+    std::fs::write(t.dl.join("file.part"), b"kept").unwrap();
+    let id = t.engine.add(gdm_core::NewJob { name: Some("file".into()), replace: true, ..t.job("http://127.0.0.1:9/file") }).unwrap();
+    assert_eq!(t.engine.job(&id).unwrap().name, "file (1)");
+    let held =
+        || t.engine.store.lock().unwrap().conn.query_row("SELECT COUNT(*) FROM names WHERE name_key = 'file'", [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(held(), 1);
+    std::fs::remove_file(t.dl.join("file.part")).unwrap();
     let add = |url: String, name: &str| t.engine.add(gdm_core::NewJob { name: Some(name.into()), replace: true, ..t.job(&url) }).unwrap();
     for name in ["file", "other"] {
         let id = add(fx.url("/file?size=200000&seed=9"), name);

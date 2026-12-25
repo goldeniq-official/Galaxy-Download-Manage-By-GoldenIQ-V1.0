@@ -113,6 +113,8 @@ pub enum Msg {
         title: Option<String>,
         #[serde(default)]
         ua: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
     },
     /// popup "Use this browser's proxy in GDM" (IDM's "get from browser"): the browser's own proxy setting, read
     /// with chrome.proxy after the user's click. GDM shows it and applies it only when the user says so.
@@ -198,7 +200,7 @@ impl Msg {
                     && ua.as_deref().is_none_or(|s| short(s, MAX_UA))
             }
             Msg::Status {} => true,
-            Msg::Video { page, cookie, referrer, title, ua } => {
+            Msg::Video { page, cookie, referrer, title, ua, .. } => {
                 http_url(page)
                     && cookie.as_ref().is_none_or(|c| c.len() <= 16 * 1024)
                     && referrer.as_deref().is_none_or(http_url)

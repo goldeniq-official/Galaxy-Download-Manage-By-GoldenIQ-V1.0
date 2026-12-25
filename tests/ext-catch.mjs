@@ -1188,6 +1188,13 @@ const dl = (o) => ({
     v?.referrer === "https://h.test/watch?v=1" && v?.title === "Clip",
     `V2: the button over a plain <video src>: its page and title (${JSON.stringify(v)})`,
   );
+  check(!("private" in v), "V2: a usual window's video carries no mark");
+  const refuse = { answer: (m) => (m.t === "video" ? { ok: false, error: "rejected" } : { ok: true }) };
+  const pv = await go(refuse, { incognito: true });
+  check(
+    pv.length === 1 && pv[0].private === true,
+    `V2: a private window's video says so, and never goes without the mark (${pv.length})`,
+  );
   const old = await go({
     answer: (m) =>
       m.t === "video" && ("ua" in m || "referrer" in m)

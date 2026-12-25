@@ -1261,7 +1261,8 @@ test("window B (IDM Options on completion): what the PC does after this download
   expect(await page.locator(".step > *").evaluateAll((e) => new Set(e.map((x) => Math.round(x.getBoundingClientRect().top + x.getBoundingClientRect().height / 2))).size)).toBe(1);
   // IDM "Show details": every part with what it has brought
   await expect(page.getByRole("table", { name: "Parts of the file" }).getByRole("row")).toHaveCount(8);
-  await expect(page.locator(".pconn tr").first()).toContainText(/ of .*(Receiving|Done)/);
+  await expect(page.locator(".pconn tr").first()).toContainText(/ of .*Done/);
+  await expect(page.locator(".pconn tr").last()).toContainText(/ of .*\d%/);
   const sel = page.getByLabel("When this download is done");
   await expect(sel).toHaveValue("none");
   await sel.selectOption("shutdown");

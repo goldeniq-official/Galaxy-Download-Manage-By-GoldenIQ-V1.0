@@ -515,7 +515,7 @@ function ViewB({ r }: { r: Row }) {
                 <tr key={i}>
                   <td>{i + 1}</td>
                   <td>{t("pop.of", { a: bytes(w - a), b: bytes(b - a) })}</td>
-                  <td>{w >= b ? t("pop.partDone") : running ? t("pop.partRun") : t("pop.partWait")}</td>
+                  <td>{w >= b ? t("pop.partDone") : `${Math.floor(((w - a) / (b - a)) * 100)}%`}</td>
                 </tr>
               ))}
             </tbody>

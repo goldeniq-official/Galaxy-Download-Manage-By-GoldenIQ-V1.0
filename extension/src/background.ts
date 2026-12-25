@@ -1475,6 +1475,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         const [p] = await Promise.all([hello(), videoReady]);
         if (!p?.video || !videoOn(tabPage)) return;
       }
+      const priv = (sender.tab ?? m).incognito === true;
       const got = await cookieFor(
         page,
         // the popup has no tab of its own: it says whether its window is private
@@ -1503,9 +1504,11 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
         ...cookie,
         ...media,
         ua: navigator.userAgent,
+        ...(priv ? { private: true } : {}),
       });
-      // an older GDM refuses what it does not know
+      // an older GDM refuses what it does not know (a private window's never goes without its mark)
       if (
+        !priv &&
         r?.error === "rejected" &&
         (await send({ t: "video", page, ...cookie }))?.error === "rejected" &&
         cookie.cookie

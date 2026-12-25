@@ -124,6 +124,7 @@ impl App {
     /// HandoffPost: a row for the form's file, its form kept for the one send, and the send started now (the Download
     /// window does not hold it: a form's answer may not wait). Never matched with another row of that address.
     #[allow(clippy::too_many_arguments)] // one per field of the browser's HandoffPost
+    #[allow(clippy::too_many_arguments)]
     pub fn post_add(
         self: &Arc<Self>,
         hid: &str,
@@ -133,6 +134,7 @@ impl App {
         creds: Vec<(String, String)>,
         typed: bool,
         form: Form,
+        private: bool,
     ) -> Result<String, String> {
         {
             let mut g = lock(gates());
@@ -149,7 +151,7 @@ impl App {
         let dir = self.category_dir(&self.category_for_url(&guess, url));
         std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
         let nj = gdm_core::NewJob { url: url.into(), dir, name, referrer, creds, cookies: Default::default(), sha256: None, typed, replace: false };
-        let id = self.engine.add_with_flags(nj, POST_ONCE).map_err(|e| e.code())?;
+        let id = self.engine.add_with_flags(nj, POST_ONCE | if private { gdm_core::store::PRIVATE } else { 0 }).map_err(|e| e.code())?;
         lock(forms()).insert(id.clone(), form);
         lock(gates()).insert(hid.to_string(), Open { job: id.clone(), gate: Gate::Waiting, at: Instant::now(), told: false });
         self.start(&id, gdm_core::Unverified::Ask);

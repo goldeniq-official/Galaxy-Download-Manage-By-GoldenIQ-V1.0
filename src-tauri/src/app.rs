@@ -1435,14 +1435,10 @@ impl App {
             .ok()
     }
 
-    /// the download came from a private window of the browser
-    pub fn set_private(&self, id: &str) {
-        let _ = lock(&self.engine.store).conn.execute("UPDATE jobs SET flags = flags | ?2 WHERE id = ?1", (id, gdm_core::store::PRIVATE));
-    }
-
+    /// the download came from a private window of the browser (marked as the row is made); unknown counts as private
     pub fn is_private(&self, id: &str) -> bool {
         let st = lock(&self.engine.store);
-        st.conn.query_row("SELECT flags & ?2 != 0 FROM jobs WHERE id = ?1", (id, gdm_core::store::PRIVATE), |r| r.get(0)).unwrap_or(false)
+        st.conn.query_row("SELECT flags & ?2 != 0 FROM jobs WHERE id = ?1", (id, gdm_core::store::PRIVATE), |r| r.get(0)).unwrap_or(true)
     }
 
     /// add + start (the Download Info flow starts downloading while the dialog is open, like IDM; C-03). An
@@ -1482,24 +1478,13 @@ impl App {
         // again until the download starts (a copied link must not leave empty category folders behind)
         let made = !dir.exists();
         std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
-        let id = self.engine.add(NewJob {
-            url: nj_url.into(),
-            dir: dir.clone(),
-            name,
-            referrer,
-            creds,
-            cookies: Default::default(),
-            sha256: None,
-            typed,
-            replace: false,
-        });
+        let nj =
+            NewJob { url: nj_url.into(), dir: dir.clone(), name, referrer, creds, cookies: Default::default(), sha256: None, typed, replace: false };
+        let id = self.engine.add_with_flags(nj, if private { gdm_core::store::PRIVATE } else { 0 });
         if made && (!start || id.is_err()) {
             let _ = std::fs::remove_dir(&dir);
         }
         let id = id.map_err(|e| e.code())?;
-        if private {
-            self.set_private(&id);
-        }
         if start {
             self.start(&id, Unverified::Ask);
         } else {

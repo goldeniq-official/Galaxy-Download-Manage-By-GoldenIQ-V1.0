@@ -1294,6 +1294,7 @@ fn job_again(app: A, id: String) -> R<Option<String>> {
         return Err("form-again".into());
     }
     if flags & gdm_core::store::MEDIA != 0 {
+        media::look_again(&j.url, flags & gdm_core::store::PRIVATE != 0);
         return Ok(Some(j.url));
     }
     if let Some(open) = app.unfinished_from(&j.url, app.is_private(&j.id)) {

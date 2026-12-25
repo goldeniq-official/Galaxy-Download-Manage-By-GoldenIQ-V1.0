@@ -5,6 +5,8 @@
 //!   honours REST: the last bytes of the file, asked for by REST, are exactly those bytes and then the end. A
 //!   server that says 350 and sends from the start is found out before one of its bytes is written;
 //! - a range that already has bytes is asked for a little earlier and the repeated bytes must equal the disk's;
+//! - where two ranges meet, the stream of the first is read a little further, and the second must hold the same
+//!   bytes; a server that honoured REST once and not later is found out there, from the file's start onwards;
 //! - the last range counts as whole only after the server's 226, and SIZE + MDTM are asked again at the end.
 //!
 //! SIZE + MDTM remain a weak proof (the same size written in the same second is not told apart), as for a resume.
@@ -16,6 +18,7 @@ use crate::limiter::JobLimit;
 use crate::net::Policy;
 use crate::seg::Live;
 use futures_util::{stream::FuturesUnordered, StreamExt};
+use std::collections::HashMap;
 use std::fs::File;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -31,6 +34,8 @@ const MIN_SPLIT: u64 = 2 << 20;
 /// bytes repeated to check that a range goes on where the disk stops
 pub const OVERLAP: u64 = 64 * 1024;
 const TAIL: u64 = 4096;
+/// bytes compared on each side of the place where two ranges meet
+const SEAM: u64 = 4096;
 /// more connections than this get an address banned by common server settings
 pub const MAX: usize = 8;
 
@@ -54,6 +59,8 @@ struct State {
     held: Vec<bool>,
     active: usize,
     target: usize,
+    /// where a range ended -> what its own stream sent next
+    seams: HashMap<u64, Vec<u8>>,
 }
 
 fn lk(s: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -143,25 +150,65 @@ pub async fn resume_at(s: &mut Session, path: &str, f: &File, start: u64, at: u6
     if from != at - back {
         return Err("ftp-norest".into());
     }
-    let (mut net, mut disk) = (vec![0u8; back as usize], vec![0u8; back as usize]);
-    let mut n = 0;
-    while n < net.len() {
-        match read(&mut r, &mut net[n..], s.timeout()).await? {
+    let mut net = vec![];
+    fill(&mut r, &mut net, back, s.timeout()).await?;
+    if net != kept(f, from, back)? {
+        return Err("ftp-changed: other bytes than the kept ones".into());
+    }
+    Ok(r)
+}
+
+/// reads until `v` holds `want` bytes
+async fn fill(r: &mut Box<dyn Io>, v: &mut Vec<u8>, want: u64, timeout: Duration) -> Result<(), String> {
+    let mut n = v.len();
+    v.resize(want as usize, 0);
+    while n < v.len() {
+        match read(r, &mut v[n..], timeout).await? {
             0 => return Err("net: ftp data ended early".into()),
             k => n += k,
         }
     }
+    Ok(())
+}
+
+fn kept(f: &File, at: u64, len: u64) -> Result<Vec<u8>, String> {
+    let mut disk = vec![0u8; len as usize];
     let mut n = 0;
     while n < disk.len() {
-        match crate::fsx::read_at(f, &mut disk[n..], from + n as u64).map_err(|e| format!("Io: {e}"))? {
+        match crate::fsx::read_at(f, &mut disk[n..], at + n as u64).map_err(|e| format!("Io: {e}"))? {
             0 => return Err("ftp-changed: the kept bytes are missing".into()),
             k => n += k,
         }
     }
-    if net != disk {
-        return Err("ftp-changed: other bytes than the kept ones".into());
+    Ok(disk)
+}
+
+/// every place where two ranges meet holds what ONE stream sends across it. A range that ended in this run brought
+/// that along; for one kept from an earlier run it is asked for now. "ftp-norest" when one differs
+async fn seams(src: &Source<'_>, mut s: Session, st: State, f: &File, size: u64) -> Result<(), String> {
+    for [a, ..] in st.segs.into_iter().filter(|g| g[0] > 0) {
+        let (from, net) = match st.seams.get(&a) {
+            Some(v) => (a, v.clone()),
+            None => {
+                let at = a.saturating_sub(SEAM);
+                let (mut r, from) = s.retr(src.path, at).await?;
+                if from != at {
+                    return Err("ftp-norest".into());
+                }
+                let mut v = vec![];
+                fill(&mut r, &mut v, (a - at + SEAM).min(size - at), src.timeout).await?;
+                if s.cut(r).await.is_err() {
+                    drop(s);
+                    s = Session::open(src.url, src.policy, src.login.clone(), src.timeout).await?;
+                }
+                (at, v)
+            }
+        };
+        if net != kept(f, from, net.len() as u64)? {
+            return Err("ftp-norest".into());
+        }
     }
-    Ok(r)
+    Ok(())
 }
 
 fn write_all(f: &File, mut buf: &[u8], mut at: u64) -> Result<(), String> {
@@ -230,7 +277,9 @@ async fn worker(
             }
         };
         let [start, _, mut at] = lk(st).segs[i];
-        let mut r = resume_at(&mut s, src.path, file, start, at).await?;
+        // SIZE and MDTM are the same here, so other bytes mean a REST that was not honoured: one connection then
+        let mut r =
+            resume_at(&mut s, src.path, file, start, at).await.map_err(|e| if e.starts_with("ftp-changed") { "ftp-norest".into() } else { e })?;
         loop {
             let n = read(&mut r, &mut buf, src.timeout).await?;
             if n > 0 {
@@ -245,7 +294,7 @@ async fn worker(
                 return Err(format!("net: ftp file ended at {at} of {size}"));
             }
             if at + n as u64 > size {
-                return Err("ftp-changed: more bytes than SIZE".into());
+                return Err("ftp-norest".into()); // more bytes than SIZE: sent from another place than asked
             }
             let take = (n as u64).min(end - at);
             write_all(file, &buf[..take as usize], at)?;
@@ -256,6 +305,11 @@ async fn worker(
             }
             if end < size {
                 lk(st).segs[i][2] = at;
+                let mut next = buf[take as usize..n].to_vec();
+                next.truncate(SEAM as usize);
+                if fill(&mut r, &mut next, SEAM.min(size - end), src.timeout).await.is_ok() {
+                    lk(st).seams.insert(end, next);
+                }
                 // the stream would go on into another range: it is cut, and this proven login asks for the next one
                 if s.cut(r).await.is_ok() {
                     ready = Some(s);
@@ -297,7 +351,7 @@ pub async fn run(
         return Err("Io: bad ranges".into());
     }
     let held = vec![false; segs.len()];
-    let st = Mutex::new(State { segs, held, active: 0, target: conns.clamp(1, MAX) });
+    let st = Mutex::new(State { segs, held, active: 0, target: conns.clamp(1, MAX), seams: HashMap::new() });
     let mut first = Some(first);
     let mut want = live.want_conns.load(Relaxed);
     if want > 0 {
@@ -394,7 +448,7 @@ pub async fn run(
     if s.stat(src.path).await? != *src.remote {
         return Err("ftp-changed: another file at the end".into());
     }
-    Ok(())
+    seams(src, s, st.into_inner().unwrap_or_else(|p| p.into_inner()), &file, size).await
 }
 
 #[cfg(test)]
@@ -404,7 +458,7 @@ mod tests {
     #[test]
     fn ranges_cover_the_file_once() {
         for (size, n) in [(MIN_FILE, 8), (100_000_001, 8), (9 << 20, 3), (1, 8)] {
-            let mut st = State { segs: fresh(size, n), held: vec![], active: 0, target: 8 };
+            let mut st = State { segs: fresh(size, n), held: vec![], active: 0, target: 8, seams: HashMap::new() };
             assert!(valid(&st.segs, size), "{size}/{n}");
             st.held = vec![false; st.segs.len()];
             while st.claim().is_some() {}

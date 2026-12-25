@@ -535,18 +535,18 @@ impl Store {
 
     fn insert_tx(tx: &rusqlite::Transaction, j: &Job, taken: &dyn Fn(&str) -> bool) -> Result<String, String> {
         let mut chosen = None;
-        if j.replaces.is_some() {
-            // the name's file is to be replaced: a finished download that still holds the name gives it up
-            tx.execute(
-                "DELETE FROM names WHERE dir_id = ?1 AND name_key = ?2 AND job_id IN (SELECT id FROM jobs WHERE state IN ('complete', 'unprotected'))",
-                params![j.dir_id, name_key(&j.name)],
-            )
-            .map_err(err)?;
-        }
         for n in 0..10_000u32 {
             let cand = if n == 0 { j.name.clone() } else { crate::name::with_counter(&j.name, n) };
             if taken(&cand) {
                 continue;
+            }
+            if n == 0 && j.replaces.is_some() {
+                // the name's file is to be replaced: a finished download that still holds the name gives it up
+                tx.execute(
+                    "DELETE FROM names WHERE dir_id = ?1 AND name_key = ?2 AND job_id IN (SELECT id FROM jobs WHERE state IN ('complete', 'unprotected'))",
+                    params![j.dir_id, name_key(&j.name)],
+                )
+                .map_err(err)?;
             }
             if tx
                 .execute("INSERT OR IGNORE INTO names(dir_id, name_key, job_id) VALUES (?1, ?2, ?3)", params![j.dir_id, name_key(&cand), j.id])
@@ -676,6 +676,13 @@ impl Store {
     /// the newest `limit` rows (CLI list, export, the extension's status)
     pub fn list(&self, q: Option<&str>, limit: usize) -> Result<Vec<Row>, String> {
         self.page(&ListQ { q: q.map(String::from), ..Default::default() }, 0, limit)
+    }
+
+    /// the browser popup's recent downloads: never one of a private window
+    pub fn recent(&self, limit: usize) -> Result<Vec<Row>, String> {
+        let ids =
+            self.rowids(&format!("SELECT rowid FROM jobs WHERE flags & {PRIVATE} = 0 ORDER BY created_at DESC, rowid DESC"), &[], limit as i64, 0)?;
+        self.rows_at(&ids)
     }
 
     /// one page of the list: rowids from the indexes first (cheap to skip), then the rows themselves

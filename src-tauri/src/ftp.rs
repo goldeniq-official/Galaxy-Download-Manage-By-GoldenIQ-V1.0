@@ -156,32 +156,37 @@ impl App {
                         self.save_size(id, now.size, g.iter().map(|s| s[2] - s[0]).sum());
                         write_json(&list_at, &Parts { seen: seen.clone(), segs: g.to_vec() })
                     };
-                    let src = gdm_core::ftpseg::Source { url: &u, path: &path, policy: &policy, login, timeout: TIMEOUT, remote: &now };
-                    let r = gdm_core::ftpseg::run(&src, s, &proof, f.clone(), segs, conns, &cfg.slots, limit, live, &mut save).await;
-                    if let Err(e) = r {
-                        drop(f);
-                        if e.starts_with("ftp-changed") {
-                            wipe(&list_at)?; // Retry starts over
-                            wipe(&parts_at)?;
+                    let src =
+                        gdm_core::ftpseg::Source { url: &u, path: &path, policy: &policy, login: login.clone(), timeout: TIMEOUT, remote: &now };
+                    let r = gdm_core::ftpseg::run(&src, s, &proof, f.clone(), segs, conns, &cfg.slots, limit.clone(), live, &mut save).await;
+                    match r {
+                        Ok(()) => {
+                            gdm_core::fsx::set_sparse(&f, false);
+                            f.sync_all().map_err(io)?;
+                            drop(f);
+                            return self.ftp_done(&job, id, &work, &parts_at);
                         }
-                        return Err(e);
+                        // REST held at first and not later: nothing of it is used, one connection from the start
+                        Err(e) if e == "ftp-norest" => lock(&live.segs).clear(),
+                        Err(e) => {
+                            drop(f);
+                            if e.starts_with("ftp-changed") {
+                                wipe(&list_at)?; // Retry starts over
+                                wipe(&parts_at)?;
+                            }
+                            return Err(e);
+                        }
                     }
-                    gdm_core::fsx::set_sparse(&f, false);
-                    f.sync_all().map_err(io)?;
-                    drop(f);
-                    return self.ftp_done(&job, id, &work, &parts_at);
                 }
                 // no REST here: one connection from the start, and what was kept is no use
-                Err(e) if e == "ftp-norest" => {
-                    wipe(&list_at)?;
-                    wipe(&parts_at)?;
-                    drop(s);
-                    s = Session::open(&u, &policy, login.clone(), TIMEOUT).await?;
-                    if s.stat(&path).await? != now {
-                        return Err("ftp-changed: another file on this connection".into());
-                    }
-                }
+                Err(e) if e == "ftp-norest" => drop(s),
                 Err(e) => return Err(e),
+            }
+            wipe(&list_at)?;
+            wipe(&parts_at)?;
+            s = Session::open(&u, &policy, login.clone(), TIMEOUT).await?;
+            if s.stat(&path).await? != now {
+                return Err("ftp-changed: another file on this connection".into());
             }
         } else {
             // another file now: ranges kept from the old one go
@@ -209,6 +214,7 @@ impl App {
                 Ok(r) => (r, have),
                 // no REST, or other bytes: from the start, on a new connection
                 Err(e) if e == "ftp-norest" || e.starts_with("ftp-changed") => {
+                    drop(s); // a server may allow one login only
                     s = Session::open(&u, &policy, login, TIMEOUT).await?;
                     if s.stat(&path).await? != now {
                         return Err("ftp-changed: another file on this connection".into());
@@ -369,6 +375,8 @@ mod tests {
         NoRest,
         /// 350 to REST, and the file from its start; from this login on
         Lies(usize),
+        /// REST is honoured near the file's end only (the proof), else 350 and the file from its start
+        LiesLater,
         /// from this login on: another file with the same SIZE and MDTM
         Other(usize),
         /// more logins at once than this are refused
@@ -426,7 +434,9 @@ mod tests {
                             "MDTM" => "213 20261223000000".into(),
                             "REST" if fault == Fault::NoRest => "502 no".into(),
                             "REST" => {
-                                rest = if matches!(fault, Fault::Lies(from) if n >= from) { 0 } else { arg.parse().unwrap() };
+                                let at: usize = arg.parse().unwrap();
+                                let later = fault == Fault::LiesLater && at + 100_000 < body.len();
+                                rest = if later || matches!(fault, Fault::Lies(from) if n >= from) { 0 } else { at };
                                 "350 ok".into()
                             }
                             "EPSV" => {
@@ -513,6 +523,7 @@ mod tests {
             Fault::Lies(1),
             Fault::Lies(2),
             Fault::Lies(4),
+            Fault::LiesLater,
             Fault::Other(3),
             Fault::Max(1),
             Fault::Max(3),
@@ -540,7 +551,7 @@ mod tests {
                 Fault::None => assert!(peak >= 4 && tries == 0, "{peak} connections"),
                 Fault::NoRest | Fault::Lies(1) => assert!(peak <= 2 && tries == 0, "{fault:?}: {peak}, {tries} retries"),
                 // a login that fails costs nothing but itself
-                Fault::Lies(_) | Fault::Other(_) | Fault::Cuts(_) | Fault::No226 => assert_eq!(tries, 0, "{fault:?}"),
+                Fault::Lies(_) | Fault::LiesLater | Fault::Other(_) | Fault::Cuts(_) | Fault::No226 => assert_eq!(tries, 0, "{fault:?}"),
                 Fault::Max(_) => {}
             }
         }

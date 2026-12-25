@@ -105,7 +105,7 @@ async fn a_form_is_sent_once_never_again_and_never_kept() {
 
     // the file: one POST, the form's exact bytes, no Range; taken; published
     let (port, log) = server(zip).await;
-    let id = a.post_add("h1", &url(port), Some("r.zip".into()), None, vec![], true, form(Some(200_000))).unwrap();
+    let id = a.post_add("h1", &url(port), Some("r.zip".into()), None, vec![], true, form(Some(200_000)), false).unwrap();
     assert_eq!(wait("h1").await, Gate::Taken);
     for _ in 0..200 {
         if a.engine.job(&id).is_ok_and(|j| j.state == "complete") {
@@ -119,12 +119,12 @@ async fn a_form_is_sent_once_never_again_and_never_kept() {
     assert_eq!(*log.lock().unwrap(), ["POST /export HTTP/1.1 range=false body=q=a+b%26c&token=SENTINEL-77".to_string()]);
     assert!(is_post(&a.engine, &id));
     // a second HandoffPost with the same id: refused, never sent
-    assert!(a.post_add("h1", &url(port), None, None, vec![], true, form(None)).is_err());
+    assert!(a.post_add("h1", &url(port), None, None, vec![], true, form(None), false).is_err());
     assert_eq!(log.lock().unwrap().len(), 1, "never a second POST");
 
     // an expired token (a web page instead of the file): refused, the row goes, the browser keeps its copy
     let (port, log) = server(html).await;
-    let id = a.post_add("h2", &url(port), None, None, vec![], true, form(None)).unwrap();
+    let id = a.post_add("h2", &url(port), None, None, vec![], true, form(None), false).unwrap();
     assert!(matches!(wait("h2").await, Gate::Refused(w) if w.contains("text/html")));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(a.engine.job(&id).is_err(), "the refused row is removed");
@@ -132,18 +132,18 @@ async fn a_form_is_sent_once_never_again_and_never_kept() {
 
     // a redirect that would send the form again (307): not followed
     let (port, log) = server(moved).await;
-    a.post_add("h3", &url(port), None, None, vec![], true, form(None)).unwrap();
+    a.post_add("h3", &url(port), None, None, vec![], true, form(None), false).unwrap();
     assert!(matches!(wait("h3").await, Gate::Refused(w) if w.contains("307")));
     assert_eq!(log.lock().unwrap().len(), 1, "the 307 target never got the form");
 
     // another size than the browser's copy: refused before anything is written
     let (port, _) = server(zip).await;
-    a.post_add("h4", &url(port), None, None, vec![], true, form(Some(5))).unwrap();
+    a.post_add("h4", &url(port), None, None, vec![], true, form(Some(5)), false).unwrap();
     assert!(matches!(wait("h4").await, Gate::Refused(w) if w.contains("200000 bytes")));
 
     // the connection breaks after GDM's copy started: no retry, the row says why
     let (port, log) = server(cut).await;
-    let id = a.post_add("h5", &url(port), None, None, vec![], true, form(None)).unwrap();
+    let id = a.post_add("h5", &url(port), None, None, vec![], true, form(None), false).unwrap();
     assert_eq!(wait("h5").await, Gate::Taken);
     for _ in 0..200 {
         if a.engine.job(&id).is_ok_and(|j| j.state == "failed") {
@@ -168,7 +168,7 @@ async fn a_form_is_sent_once_never_again_and_never_kept() {
 
     // broken before the extension read "taken": the browser still has its copy, so it keeps it and this row goes
     let (port, _) = server(cut).await;
-    let rid = a.post_add("h6", &url(port), None, None, vec![], true, form(None)).unwrap();
+    let rid = a.post_add("h6", &url(port), None, None, vec![], true, form(None), false).unwrap();
     for _ in 0..200 {
         if a.engine.job(&rid).is_err() {
             break;
@@ -180,7 +180,7 @@ async fn a_form_is_sent_once_never_again_and_never_kept() {
 
     // no length announced, and it ends short of the browser's size: never a complete file
     let (port, _) = server(unsized_short).await;
-    let sid = a.post_add("h7", &url(port), None, None, vec![], true, form(Some(200_000))).unwrap();
+    let sid = a.post_add("h7", &url(port), None, None, vec![], true, form(Some(200_000)), false).unwrap();
     assert_eq!(wait("h7").await, Gate::Taken);
     for _ in 0..200 {
         if a.engine.job(&sid).is_ok_and(|j| j.state == "failed") {
@@ -192,12 +192,12 @@ async fn a_form_is_sent_once_never_again_and_never_kept() {
 
     // a packed answer (gzip) would be saved packed: the browser keeps it
     let (port, _) = server(gzip).await;
-    a.post_add("h8", &url(port), None, None, vec![], true, form(None)).unwrap();
+    a.post_add("h8", &url(port), None, None, vec![], true, form(None), false).unwrap();
     assert!(matches!(wait("h8").await, Gate::Refused(w) if w.contains("gzip")));
 
     // too slow, the extension gives up (Dup removes the row): the browser keeps it and the slot is free again
     let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // takes the request, never answers
-    let mid = a.post_add("h9", &url(mute.local_addr().unwrap().port()), None, None, vec![], true, form(None)).unwrap();
+    let mid = a.post_add("h9", &url(mute.local_addr().unwrap().port()), None, None, vec![], true, form(None), false).unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(state("h9"), Some(Gate::Waiting));
     a.remove(&mid, false).await.unwrap();

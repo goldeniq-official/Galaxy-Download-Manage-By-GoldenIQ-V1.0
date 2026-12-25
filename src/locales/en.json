@@ -774,8 +774,6 @@
   "pop": {
     "parts": "Parts of the file",
     "partDone": "Done",
-    "partRun": "Receiving",
-    "partWait": "Waiting",
     "drag": "Drag the file to a folder, the desktop or an app",
     "titleA": "Download file",
     "titleC": "Download complete",

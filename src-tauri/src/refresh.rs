@@ -112,11 +112,11 @@ impl App {
                 let j = self.engine.job(id).map_err(|e| e.code())?;
                 let nid = self
                     .engine
-                    .add(gdm_core::NewJob { url: c.url, dir: j.dir, name: Some(j.name), referrer: j.referrer, creds: c.creds, ..Default::default() })
+                    .add_with_flags(
+                        gdm_core::NewJob { url: c.url, dir: j.dir, name: Some(j.name), referrer: j.referrer, creds: c.creds, ..Default::default() },
+                        if self.is_private(id) { gdm_core::store::PRIVATE } else { 0 },
+                    )
                     .map_err(|e| e.code())?;
-                if self.is_private(id) {
-                    self.set_private(&nid);
-                }
                 self.start(&nid, Unverified::Ask);
                 self.bump();
                 Ok(nid)

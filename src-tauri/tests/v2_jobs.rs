@@ -93,6 +93,25 @@ async fn a_private_window_and_a_usual_one_never_share_a_download() {
     assert_eq!(app.refresh_take(url, page, vec![], false), Some(usual.clone()));
     let r = gdm_app::pipe::handle(&app, "", gdm_bridge::Msg::Status {}).await;
     assert_eq!(r["recent"].as_array().unwrap().len(), 1, "{r}");
+    // any number of private ones does not push the usual ones out of the popup's list
+    for i in 0..60 {
+        app.add_from(&format!("https://h.example/p{i}.zip"), None, None, vec![], false, false, true).unwrap();
+    }
+    let r = gdm_app::pipe::handle(&app, "", gdm_bridge::Msg::Status {}).await;
+    assert_eq!(r["recent"].as_array().unwrap().len(), 1, "{r}");
+    // a video looked up with a private window's session is a private row
+    let f = serde_json::json!({"id": "v", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "height": 720, "url": "https://h.example/v.mp4", "protocol": "https"});
+    let info = gdm_media::parse_info(&serde_json::json!({"title": "t", "formats": [f]}).to_string()).unwrap();
+    let c = gdm_media::choices(&info)[0].clone();
+    let p = |private| gdm_app::media::Pending {
+        page: "https://h.example/w".into(),
+        info: info.clone(),
+        choices: vec![c.clone()],
+        lan_ok: false,
+        private,
+    };
+    assert!(app.is_private(&app.media_add(&p(true), &c, None).unwrap()));
+    assert!(!app.is_private(&app.media_add(&p(false), &c, None).unwrap()));
     // the wire: the mark is left out when it is false, so an older GDM still reads the message
     let links = |private| gdm_bridge::Msg::Links { urls: vec![url.into()], referrer: None, cookie: None, ua: None, private };
     assert!(!serde_json::to_string(&links(false)).unwrap().contains("private"));

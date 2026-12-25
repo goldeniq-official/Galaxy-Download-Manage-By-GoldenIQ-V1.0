@@ -246,8 +246,7 @@ fn link_creds(urls: Vec<String>, cookie: Option<String>, ua: Option<String>) -> 
 /// the popup's recent downloads
 fn status(app: &App) -> Value {
     // a private window's downloads are not shown in the popup of a usual one
-    let rows = lock(&app.engine.store).list(None, 50).unwrap_or_default();
-    let rows: Vec<_> = rows.into_iter().filter(|r| !app.is_private(&r.id)).take(5).collect();
+    let rows = lock(&app.engine.store).recent(5).unwrap_or_default();
     let recent: Vec<Value> = rows.iter().map(|r| json!({"name": r.name, "state": r.state, "done": r.done, "size": r.size})).collect();
     json!({"ok": true, "running": app.running(), "recent": recent})
 }
@@ -351,11 +350,8 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             let lan_url = |s: &str| url::Url::parse(s).is_ok_and(|u| gdm_core::net::lan_host(&u));
             let lan = lan_url(&url) && referrer.as_deref().is_some_and(lan_url);
             let form = crate::post::Form { ctype, body, size, mime };
-            match app.post_add(&hid, &url, name, referrer, browser_creds(cookie, ua), lan, form) {
+            match app.post_add(&hid, &url, name, referrer, browser_creds(cookie, ua), lan, form, private) {
                 Ok(id) => {
-                    if private {
-                        app.set_private(&id);
-                    }
                     lock(&app.handoff_jobs).insert(hid, (id.clone(), std::time::Instant::now()));
                     json!({"ok": true, "id": id, "state": "waiting"})
                 }
@@ -376,8 +372,8 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
         Msg::Cli { cmd, url, dir, name, add_only, silent, quit_after } => {
             crate::cli::serve(app, &cmd, url, dir, name, add_only, silent, quit_after).await
         }
-        Msg::Video { page, cookie, referrer, title, ua } => {
-            crate::media::remember_page(&page, crate::media::Sent { cookie, referrer, title, ua });
+        Msg::Video { page, cookie, referrer, title, ua, private } => {
+            crate::media::remember_page(&page, crate::media::Sent { cookie, referrer, title, ua, private });
             // the user pressed "Download video" on the page or a stream in the popup: the quality list opens at once
             // and looks the video up, like IDM's panel; nothing starts before its Download button. The address comes
             // from the page, so one in LAN form (a router, a NAS) or any address that is not public (169.254.169.254

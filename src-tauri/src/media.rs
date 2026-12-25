@@ -48,6 +48,8 @@ pub struct Sent {
     pub referrer: Option<String>,
     pub title: Option<String>,
     pub ua: Option<String>,
+    /// clicked in a private window: its session and its row stay apart from the usual ones
+    pub private: bool,
 }
 
 /// page -> what came with its click (memory only, last 20, 30 min)
@@ -56,7 +58,7 @@ const PAGE_TTL: Duration = Duration::from_secs(30 * 60);
 
 pub fn remember_page(page: &str, sent: Sent) {
     let mut v = lock(&PAGES);
-    v.retain(|(p, _, at)| p != page && at.elapsed() < PAGE_TTL);
+    v.retain(|(p, s, at)| (p != page || s.private != sent.private) && at.elapsed() < PAGE_TTL);
     v.push((page.to_string(), sent, std::time::Instant::now()));
     let n = v.len();
     if n > 20 {
@@ -64,8 +66,19 @@ pub fn remember_page(page: &str, sent: Sent) {
     }
 }
 
-fn page_sent(page: &str) -> Sent {
-    lock(&PAGES).iter().find(|(p, _, at)| p == page && at.elapsed() < PAGE_TTL).map(|(_, s, _)| s.clone()).unwrap_or_default()
+/// what the click sent; `private`: from that kind of window only, None = the newest click
+fn page_sent(page: &str, private: Option<bool>) -> Sent {
+    lock(&PAGES)
+        .iter()
+        .rev()
+        .find(|(p, s, at)| p == page && private.is_none_or(|x| s.private == x) && at.elapsed() < PAGE_TTL)
+        .map(|(_, s, _)| s.clone())
+        .unwrap_or_else(|| Sent { private: private.unwrap_or(false), ..Default::default() })
+}
+
+/// "Download again" for a video row: its look-up uses the session of the row's own kind of window
+pub fn look_again(page: &str, private: bool) {
+    remember_page(page, page_sent(page, Some(private)));
 }
 
 /// requests/tunnels the last yt-dlp run's relay passed on (E2E evidence for ADR-6)
@@ -77,6 +90,8 @@ pub struct Pending {
     pub choices: Vec<gdm_media::Choice>,
     /// the user typed or confirmed the page: its row may reach its host on the LAN (W-02, `jobs.allow_private`)
     pub lan_ok: bool,
+    /// looked up with a private window's session
+    pub private: bool,
 }
 
 /// `job.json` in the parts folder: what to fetch, written when the row is made and when an address is resolved or
@@ -580,13 +595,13 @@ impl App {
 
     /// extract-only yt-dlp for a page (with the cookie the extension sent for it, if still in memory)
     /// `from`: the page that plays `page` when that is a stream or a media file (the click's own, else the row's)
-    async fn probe_info(&self, page: &str, lan_ok: bool, from: Option<&str>) -> Result<gdm_media::Info, String> {
+    async fn probe_info(&self, page: &str, lan_ok: bool, from: Option<&str>, private: bool) -> Result<gdm_media::Info, String> {
         if !crate::components::has(&self.data, &crate::components::exe("yt-dlp")) {
             return Err("need-component".into());
         }
         let url = url::Url::parse(page).map_err(|_| "bad-url")?;
         let host = url.host_str().ok_or("bad-url")?.to_string();
-        let sent = page_sent(page);
+        let sent = page_sent(page, Some(private));
         // only the page's site: yt-dlp repeats it to every host the stream names
         let referer = sent.referrer.as_deref().or(from).and_then(|p| gdm_core::net::referer(p, &url));
         let referer = referer.and_then(|r| Some(url::Url::parse(&r).ok()?.join("/").ok()?.to_string()));
@@ -629,7 +644,8 @@ impl App {
     pub async fn media_probe(self: &Arc<Self>, page: &str, lan_ok: bool) -> Result<Probe, String> {
         // boxed: probe_info's state is ~65 KB, and Tauri builds a command's future on the main thread, already deep
         // in WebView2's message loop: unboxed, [Find video] overflowed the release build's main stack (0xC00000FD)
-        let info = Box::pin(self.probe_info(page, lan_ok, None)).await?;
+        let private = page_sent(page, None).private;
+        let info = Box::pin(self.probe_info(page, lan_ok, None, private)).await?;
         let choices = gdm_media::choices(&info);
         if choices.is_empty() {
             return Err("no-formats".into());
@@ -644,7 +660,7 @@ impl App {
                 .collect(),
             subs: info.subs.iter().map(|s| SubView { name: s.name.clone(), lang: s.lang.clone(), auto: s.auto }).collect(),
         };
-        lock(&self.media).insert(token, Pending { page: page.to_string(), info, choices, lan_ok });
+        lock(&self.media).insert(token, Pending { page: page.to_string(), info, choices, lan_ok, private });
         Ok(p)
     }
 
@@ -702,11 +718,11 @@ impl App {
                     url: p.page.clone(),
                     dir: cat,
                     name: Some(name),
-                    referrer: page_sent(&p.page).referrer, // kept with the row: "open the page" and a later new look-up
+                    referrer: page_sent(&p.page, Some(p.private)).referrer, // kept with the row: "open the page" and a later new look-up
                     typed: p.lan_ok,
                     ..Default::default()
                 },
-                gdm_core::store::MEDIA,
+                gdm_core::store::MEDIA | if p.private { gdm_core::store::PRIVATE } else { 0 },
             )
             .map_err(|e| e.code())?;
         let m =
@@ -776,6 +792,7 @@ impl App {
         // W-02: a row from a page nobody confirmed reaches no private address, also after a refresh; the user's
         // "allow the local network" (job_allow_private) sets the column like for any download
         let lan_ok = lan_ok_for(&job.url, job.allow_private.as_deref());
+        let private = self.is_private(id);
         let (page, from) = (job.url, job.referrer);
         let mp = parts.join("job.json");
         let mut m: Manifest = std::fs::read(&mp).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or("media-manifest")?;
@@ -784,14 +801,14 @@ impl App {
         let now = gdm_core::store::now();
         let mut refreshed = false;
         if m.parts.iter().any(|p| p.src.url().is_some_and(|u| gdm_media::url_expired(u, now))) {
-            Box::pin(self.media_refresh(&page, from.as_deref(), lan_ok, &net, &mut m, parts)).await?;
+            Box::pin(self.media_refresh(&page, from.as_deref(), lan_ok, private, &net, &mut m, parts)).await?;
             refreshed = true;
         }
         let mut files = loop {
             match Box::pin(self.media_fetch(id, &net, parts, &mut m, limit.clone(), live)).await {
                 Err(e) if e.starts_with("expired") && refreshed => return Err("media-expired".into()),
                 Err(e) if e.starts_with("expired") => {
-                    Box::pin(self.media_refresh(&page, from.as_deref(), lan_ok, &net, &mut m, parts)).await?;
+                    Box::pin(self.media_refresh(&page, from.as_deref(), lan_ok, private, &net, &mut m, parts)).await?;
                     refreshed = true;
                 }
                 r => break r?,
@@ -818,8 +835,18 @@ impl App {
     /// an address expired (403/410 or a past `expire=`): yt-dlp reads the row's page again and the same format
     /// ids get their new addresses; a part whose size or segment count changed starts over. Format gone =>
     /// "media-expired" (the user opens the page again).
-    async fn media_refresh(&self, page: &str, from: Option<&str>, lan_ok: bool, net: &Net, m: &mut Manifest, dir: &Path) -> Result<(), String> {
-        let info = Box::pin(self.probe_info(page, lan_ok, from)).await?;
+    #[allow(clippy::too_many_arguments)]
+    async fn media_refresh(
+        &self,
+        page: &str,
+        from: Option<&str>,
+        lan_ok: bool,
+        private: bool,
+        net: &Net,
+        m: &mut Manifest,
+        dir: &Path,
+    ) -> Result<(), String> {
+        let info = Box::pin(self.probe_info(page, lan_ok, from, private)).await?;
         if let Some(s) = m.sub.as_mut().filter(|s| !dir.join(s.file()).exists()) {
             let f = info.subs.iter().find(|f| f.lang == s.lang && f.auto == s.auto).ok_or("media-expired")?;
             s.ext = f.ext.clone();

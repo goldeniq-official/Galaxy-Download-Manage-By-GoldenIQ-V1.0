@@ -250,7 +250,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let info = gdm_media::parse_info(&json).unwrap();
     let choices = gdm_media::choices(&info);
     let pair = choices.iter().find(|c| c.video_id.is_some() && c.audio_id.is_some()).cloned().expect("a video+audio choice");
-    let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices, lan_ok: true };
+    let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices, lan_ok: true, private: false };
     let name = a.media_job(&p, &pair, None).await.unwrap();
     let out = std::path::PathBuf::from(&lock(&a.settings).download_dir).join("Video").join(&name);
     let probe = std::process::Command::new(b.join("ffprobe.exe"))
@@ -294,7 +294,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
         let info = gdm_media::parse_info(&json).unwrap();
         let choices = gdm_media::choices(&info);
         let c = choices.iter().find(|c| c.video_id.is_some()).cloned().unwrap();
-        (gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices, lan_ok: true }, c)
+        (gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices, lan_ok: true, private: false }, c)
     };
     let dir = std::path::PathBuf::from(&lock(&a.settings).download_dir).join("Video");
     // mp4 (H.264 label) + AAC + Khmer WebVTT => mov_text, khm
@@ -370,7 +370,8 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let info = gdm_media::parse_info(&json).unwrap();
     let choices = gdm_media::choices(&info);
     for c in choices.clone() {
-        let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info: info.clone(), choices: choices.clone(), lan_ok: true };
+        let p =
+            gdm_app::media::Pending { page: fx.url("/static/page.html"), info: info.clone(), choices: choices.clone(), lan_ok: true, private: false };
         let name = a.media_job(&p, &c, None).await.unwrap_or_else(|e| panic!("{}: {e}", c.label));
         eprintln!("HLS fMP4 / AAC result: {name}"); // media_job checked the streams with ffprobe (M-06)
     }
@@ -388,6 +389,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
         referrer: Some("http://site.example/watch?v=1".into()),
         title: Some("មេរៀនទី១: Loop".into()),
         ua: Some("Mozilla/5.0 Test".into()),
+        private: false,
     };
     gdm_app::media::remember_page(&page, sent);
     fx.clear_log();
@@ -441,7 +443,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
         let choices = gdm_media::choices(&info);
         assert_eq!(choices.len(), 1, "{json}");
         let c = choices[0].clone();
-        let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices, lan_ok: true };
+        let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices, lan_ok: true, private: false };
         let id = a.media_add(&p, &c, None).unwrap();
         let parts = gdm_app::media::parts_of(&a.engine, &id).unwrap();
         a.start(&id, gdm_core::Unverified::Ask);
