@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: RPL-1.5
 // Builds extension/dist/chrome (Chrome, Edge, Brave, Vivaldi, Opera) and extension/dist/firefox from one source.
 // No bundler: each script is one file without imports, transpiled by TypeScript. Chrome build: no content
-// script on YouTube (M-07). Both: incognito "not_allowed" (C-05: GDM never sees private-window downloads).
+// script on YouTube (M-07). Both: private windows only after the user turns the extension on for them in the browser.
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -22,7 +22,8 @@ const base = {
   host_permissions: ["http://*/*", "https://*/*"],
   action: { default_popup: "popup.html", default_icon: { 32: "icon-32.png", 48: "icon-48.png" } },
   icons: { 16: "icon-32.png", 32: "icon-32.png", 48: "icon-48.png", 128: "icon-128.png" },
-  incognito: "not_allowed",
+  // off in private windows until the user allows it there ("Allow in Incognito" / "Run in Private Windows"), as with IDM
+  incognito: "spanning",
 };
 
 const targets = {

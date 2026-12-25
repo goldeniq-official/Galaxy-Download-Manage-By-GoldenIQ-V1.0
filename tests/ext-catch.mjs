@@ -471,8 +471,8 @@ const dl = (o) => ({
     "blob: left to the browser",
   );
   check(
-    (await d({ incognito: true })) === "other",
-    "private window: left to the browser",
+    (await d({ incognito: true })) === (await d({})),
+    "a private window the user let the extension into: caught like any other (IDM)",
   );
   // M-07 (Chrome build): YouTube, its embedded player, short links and media hosts never reach GDM
   for (const u of [
@@ -1609,6 +1609,49 @@ for (const [what, statusCode, headers, caught] of [
       urls.filter((u) => u.includes("/private/")).every((u) => of(u) === "k=1"),
     `a folder's login goes with that folder's links only, however many sites (${JSON.stringify(m.slice(0, 2))})`,
   );
+}
+
+// ---- private windows: only their own cookies, never the usual ones ----
+{
+  const jar = { 0: "usual", 1: "private" };
+  const run = async (stores, tabs, extra = {}) => {
+    const w = world({ answer: () => ({ ok: true, id: "j", started: true }) });
+    w.chrome.cookies.getAll = async ({ storeId }) => [
+      { name: "sid", value: jar[storeId ?? "0"] },
+    ];
+    w.chrome.cookies.getAllCookieStores = stores;
+    w.chrome.tabs.query = async () => tabs;
+    w.click("https://h.test/f/a.zip");
+    await w.create(
+      dl({ id: 7, incognito: true, totalBytes: 5e6, fileSize: 5e6, ...extra }),
+    );
+    await tick(200);
+    const h = w.msgs.find((m) => m.t === "handoff");
+    return h ? h.cookie : "no handoff";
+  };
+  const T = [
+    { id: 1, incognito: false },
+    { id: 2, incognito: true },
+  ];
+  const two = async () => [
+    { id: "0", tabIds: [1] },
+    { id: "1", tabIds: [2] },
+  ];
+  const usual = await run(two, T, { incognito: false });
+  check(usual === "sid=usual", `a usual window: its cookies (${usual})`);
+  const priv = await run(two, T);
+  check(priv === "sid=private", `a private window: its own cookies (${priv})`);
+  const none = [
+    ["its last tab is closed", async () => [{ id: "0", tabIds: [1] }], [T[0]]],
+    ["a store with both kinds of tabs", async () => [{ id: "0", tabIds: [1, 2] }], T],
+    ["the browser does not say", async () => Promise.reject(new Error("x")), T],
+  ];
+  for (const [what, stores, tabs] of none) {
+    const c = await run(stores, tabs);
+    check(c === null, `a private window, ${what}: no cookies (${c})`);
+  }
+  const ff = await run(two, T, { cookieStoreId: "firefox-default" });
+  check(ff === null, `Firefox, private, a store that is not private: none (${ff})`);
 }
 
 console.log(fails ? `${fails} FAILED` : "ALL PASS");

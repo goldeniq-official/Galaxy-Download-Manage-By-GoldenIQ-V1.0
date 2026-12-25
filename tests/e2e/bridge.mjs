@@ -121,7 +121,7 @@ check(m.out.length === 35 && started <= 30 && m.out.filter((x) => x.started === 
 // C-05: the extension cannot run in private windows at all
 for (const b of ["chrome", "firefox"]) {
   const man = JSON.parse(fs.readFileSync(path.join("extension", "dist", b, "manifest.json"), "utf8"));
-  check(man.incognito === "not_allowed", `C-05 ${b} manifest incognito=not_allowed`);
+  check(man.incognito === "spanning", `C-05 ${b}: private windows only by the user's own switch in the browser`);
 }
 const ch = JSON.parse(fs.readFileSync(path.join("extension", "dist", "chrome", "manifest.json"), "utf8"));
 check(ch.content_scripts[0].exclude_matches.some((x) => x.includes("youtube.com")), "M-07 Chrome build: no content script on YouTube");

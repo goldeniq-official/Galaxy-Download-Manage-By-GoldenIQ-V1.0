@@ -391,7 +391,9 @@ async function early(
   item: chrome.downloads.DownloadItem,
   bypass = policy?.bypass ?? "alt",
 ): Promise<string> {
-  if (item.incognito || item.byExtensionId) return "other";
+  // a private window's download is here only when the user let the extension run there (the browser asks for that by
+  // hand); it is then caught like any other (IDM parity)
+  if (item.byExtensionId) return "other";
   const url = item.finalUrl || item.url;
   if (!/^https?:/i.test(url)) return "local"; // blob:, data:, file:
   if (onYouTube(url) || onYouTube(item.referrer)) return "other"; // M-07: the browser keeps it
@@ -480,10 +482,41 @@ async function decide(
   return (!ext || SCRIPT.test(ext)) && mime && !TEXT.test(mime) ? "" : "type";
 }
 
+/** whose cookies: a store's id, undefined = the browser's usual one, null = a private window whose store is not known */
+type Store = string | null | undefined;
+
+/** the cookie store of a tab or a download. A private window never gets the usual store's cookies: when its own
+ * store cannot be told for certain (its last tab was closed), it gets none */
+async function storeOf(
+  x: { incognito?: boolean; cookieStoreId?: string } | undefined,
+): Promise<Store> {
+  // Firefox names it (containers, "firefox-private")
+  if (x?.cookieStoreId)
+    return x.incognito && !/private/.test(x.cookieStoreId)
+      ? null
+      : x.cookieStoreId;
+  if (!x?.incognito) return undefined;
+  try {
+    const [stores, tabs] = await Promise.all([
+      chrome.cookies.getAllCookieStores(),
+      chrome.tabs.query({}),
+    ]);
+    const priv = new Map(tabs.map((t) => [t.id, t.incognito]));
+    // a store all of whose tabs are private
+    const own = stores.filter(
+      (s) => s.tabIds.length > 0 && s.tabIds.every((id) => priv.get(id)),
+    );
+    return own.length === 1 ? own[0].id : null;
+  } catch {
+    return null;
+  }
+}
+
 async function cookieFor(
   url: string,
-  storeId?: string,
+  storeId?: Store,
 ): Promise<string | undefined> {
+  if (storeId === null) return undefined;
   try {
     // Firefox containers: the cookie of the download's own container, not the default one
     const cs = await chrome.cookies.getAll(
@@ -695,7 +728,7 @@ async function caught(created: chrome.downloads.DownloadItem) {
   if (form) return takeForm(item, form);
   const hid = crypto.randomUUID();
   const url = item.finalUrl || item.url;
-  const storeId = (item as { cookieStoreId?: string }).cookieStoreId;
+  const storeId = await storeOf(item);
   const msg = {
     t: "handoff",
     hid,
@@ -730,7 +763,7 @@ async function takeForm(item: chrome.downloads.DownloadItem, form: Form) {
   const end = Date.now() + HOLD;
   const hid = crypto.randomUUID();
   const url = item.url;
-  const storeId = (item as { cookieStoreId?: string }).cookieStoreId;
+  const storeId = await storeOf(item);
   const msg = {
     t: "handoffpost",
     hid,
@@ -864,7 +897,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   await sendLinks(
     pageLinks(urls),
     referrer,
-    (tab as { cookieStoreId?: string } | undefined)?.cookieStoreId,
+    await storeOf(tab),
   );
 });
 
@@ -888,7 +921,7 @@ const pageLinks = (urls: unknown[]) =>
 async function sendLinks(
   urls: string[],
   referrer: string | null,
-  storeId?: string,
+  storeId?: Store,
 ) {
   const groups = new Map<string, { cookie: string | null; list: string[] }>();
   // an FTP server never gets the browser's cookies
@@ -1331,8 +1364,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
           await sendLinks(
             pageLinks(m.urls as unknown[]),
             ref,
-            (sender.tab as { cookieStoreId?: string } | undefined)
-              ?.cookieStoreId,
+            await storeOf(sender.tab),
           );
       });
     }
@@ -1425,7 +1457,8 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       }
       const got = await cookieFor(
         page,
-        (sender.tab as { cookieStoreId?: string } | undefined)?.cookieStoreId,
+        // the popup has no tab of its own: it says whether its window is private
+        await storeOf(sender.tab ?? { incognito: m.incognito === true }),
       );
       const cookie = got && got.length <= 16 * 1024 ? { cookie: got } : {};
       // a stream or a media file, not a page: the page that plays it goes along (its server may refuse it without),

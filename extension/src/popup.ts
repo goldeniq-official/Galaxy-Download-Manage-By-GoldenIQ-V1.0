@@ -22,6 +22,8 @@ void (async () => {
     tg.setAttribute("aria-checked", String(on));
     await chrome.storage.local.set({ paused: !on });
   };
+  $("private").textContent = msg("privateNote");
+  $("private").hidden = !tab?.incognito;
   const site = $("site") as HTMLButtonElement;
   site.hidden = !host;
   site.textContent = sites.includes(host) ? `${msg("siteSkipped")}: ${host}` : `${msg("thisSite")}: ${host}`;
@@ -55,7 +57,7 @@ void (async () => {
   const count = tab?.id != null ? await chrome.action.getBadgeText({ tabId: tab.id }).catch(() => "") : "";
   vget.hidden = vrow.hidden || !von || !count;
   vget.onclick = async () => {
-    await chrome.runtime.sendMessage({ t: "video", page: tab?.url }).catch(() => null);
+    await chrome.runtime.sendMessage({ t: "video", page: tab?.url, incognito: !!tab?.incognito }).catch(() => null);
     window.close();
   };
   // streams seen on the network (HLS / DASH / direct media): each one can go to GDM by itself (IDM parity)
@@ -72,7 +74,7 @@ void (async () => {
     }
     b.textContent = `${msg("videoStream")} · ${s.kind.toUpperCase()} · ${leaf}`;
     b.onclick = async () => {
-      await chrome.runtime.sendMessage({ t: "video", page: s.url, tab: tab?.id, media: true }).catch(() => null);
+      await chrome.runtime.sendMessage({ t: "video", page: s.url, tab: tab?.id, media: true, incognito: !!tab?.incognito }).catch(() => null);
       window.close();
     };
     const li = document.createElement("li");
