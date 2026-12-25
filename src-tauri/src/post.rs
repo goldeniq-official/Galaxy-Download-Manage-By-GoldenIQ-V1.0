@@ -124,7 +124,6 @@ impl App {
     /// HandoffPost: a row for the form's file, its form kept for the one send, and the send started now (the Download
     /// window does not hold it: a form's answer may not wait). Never matched with another row of that address.
     #[allow(clippy::too_many_arguments)] // one per field of the browser's HandoffPost
-    #[allow(clippy::too_many_arguments)]
     pub fn post_add(
         self: &Arc<Self>,
         hid: &str,

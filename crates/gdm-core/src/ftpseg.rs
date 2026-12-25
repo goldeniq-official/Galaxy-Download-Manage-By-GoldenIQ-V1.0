@@ -369,7 +369,7 @@ pub async fn run(
         let mut more = true;
         loop {
             // the first connection always runs; each further one needs a free place under the user's limits
-            while more {
+            while std::mem::take(&mut more) {
                 let alone = {
                     let s = lk(&st);
                     if s.active >= s.target {
@@ -385,8 +385,8 @@ pub async fn run(
                 };
                 lk(&st).active += 1;
                 team.push(worker(src, &st, &file, proof, limit.clone(), first.take(), permits));
+                more = true;
             }
-            more = false;
             tokio::select! {
                 r = team.next() => match r {
                     None => break,
