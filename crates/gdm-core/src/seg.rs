@@ -698,7 +698,7 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
                     if ranged && w > 0 { target = w.clamp(1, MAX_CONNS); ramp_stopped = true; }
                 }
                 // ramp, every second while total speed rose >= 10 % since the last step (received bytes): +1, then
-                // doubling: 2 -> 3 -> 6 -> 8 in ~3 s where each connection is throttled (the old +1 every 2 s took 12 s);
+                // all of them (2 -> 3 -> 8 in ~2 s) where each connection is throttled, else doubling;
                 // where the disk is the limit it still stops at 3 (8 connections there were 24 % slower on an HDD).
                 // A window starts only once every wanted connection runs: a step that had not started yet (a slow
                 // flush, a split waiting for its ack) used to look like "no gain" and stopped the ramp at 3.
@@ -711,7 +711,11 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
                 if !ramp_stopped && ramp_t.elapsed() >= Duration::from_secs(1) {
                     let speed = (rx - ramp_bytes) as f64 / ramp_t.elapsed().as_secs_f64();
                     if ramp_base == 0.0 || speed >= ramp_base * 1.10 {
-                        if target < cfg.cap.min(MAX_CONNS) { target = if ramp_base == 0.0 { target + 1 } else { target * 2 }.min(cfg.cap.min(MAX_CONNS)); } else { ramp_stopped = true; }
+                        let cap = cfg.cap.min(MAX_CONNS);
+                        // the third connection brought (nearly) its full share: each connection is throttled by the
+                        // server, so all the others start now. Where the disk or the line is the limit it does not
+                        let full = target == 3 && speed >= ramp_base * 1.35;
+                        if target < cap { target = if ramp_base == 0.0 { target + 1 } else if full { cap } else { target * 2 }.min(cap); } else { ramp_stopped = true; }
                         ramp_base = speed;
                     } else { ramp_stopped = true; }
                     ramp_t = Instant::now();
