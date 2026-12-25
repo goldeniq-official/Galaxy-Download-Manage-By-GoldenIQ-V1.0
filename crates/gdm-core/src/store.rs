@@ -192,6 +192,8 @@ pub const SIDECAR_CHECKED: i64 = 1;
 pub const POST_ONCE: i64 = 2;
 /// jobs.flags: the row is a video whose `url` is its web page (downloading it again looks the page up again)
 pub const MEDIA: i64 = 4;
+/// `jobs.flags`: it came from a private window of the browser
+pub const PRIVATE: i64 = 8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {

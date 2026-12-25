@@ -64,3 +64,31 @@ async fn smart_folder_default_and_learned_type() {
     drop(app);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// the same link from a private and from a usual window: two downloads, each with its own session, and the popup's
+/// recent list never names the private one
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_window_and_a_usual_one_never_share_a_download() {
+    let d = std::env::temp_dir().join(format!("gdm-private-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let app = App::open(&d.join("data")).unwrap();
+    lock(&app.settings).download_dir = d.join("dl").display().to_string();
+    let url = "https://h.example/f/a.zip";
+    let add = |cookie: &str, private| app.add_from(url, None, None, vec![("Cookie".to_string(), cookie.to_string())], false, false, private).unwrap();
+    let usual = add("sid=usual", false);
+    let private = add("sid=private", true);
+    assert_ne!(usual, private);
+    assert_eq!((app.unfinished_from(url, false), app.unfinished_from(url, true)), (Some(usual.clone()), Some(private.clone())));
+    assert_eq!((add("x=1", false), add("x=1", true)), (usual.clone(), private.clone()), "each window's own is found again");
+    assert!(app.is_private(&private) && !app.is_private(&usual));
+    let moved = app.relocate(&private, d.join("dl"), "b.zip".into()).await.unwrap();
+    assert!(app.is_private(&moved), "a renamed one stays private");
+    let r = gdm_app::pipe::handle(&app, "", gdm_bridge::Msg::Status {}).await;
+    assert_eq!(r["recent"].as_array().unwrap().len(), 1, "{r}");
+    // the wire: the mark is left out when it is false, so an older GDM still reads the message
+    let links = |private| gdm_bridge::Msg::Links { urls: vec![url.into()], referrer: None, cookie: None, ua: None, private };
+    assert!(!serde_json::to_string(&links(false)).unwrap().contains("private"));
+    assert!(serde_json::to_string(&links(true)).unwrap().contains("\"private\":true"));
+    drop(app);
+    let _ = std::fs::remove_dir_all(&d);
+}

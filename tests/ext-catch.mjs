@@ -1650,6 +1650,49 @@ for (const [what, statusCode, headers, caught] of [
     const c = await run(stores, tabs);
     check(c === null, `a private window, ${what}: no cookies (${c})`);
   }
+  // GDM is told, so that it keeps the two apart; one that cannot (older) gets nothing of a private window
+  const send = async (o, answer) => {
+    const w = world({ answer, resumeFails: !!o.resumeFails });
+    w.chrome.cookies.getAllCookieStores = two;
+    w.chrome.tabs.query = async () => T;
+    w.click("https://h.test/f/a.zip");
+    await w.create(dl({ id: 7, totalBytes: 5e6, fileSize: 5e6, ...o }));
+    await tick(300);
+    const went = (incognito) =>
+      new Promise((ok) => {
+        for (const f of w.chrome.runtime.onMessage.fns)
+          f({ t: "popup", incognito }, { id: "me" }, (r) => ok(r.went.length));
+      });
+    return { w, went };
+  };
+  const yes = () => ({ ok: true, id: "j", started: true });
+  const mark = async (incognito) =>
+    (await send({ incognito }, yes)).w.msgs.find((m) => m.t === "handoff")
+      .private;
+  check(
+    (await mark(true)) === true && (await mark(false)) === undefined,
+    "a private window's handoff says so; a usual one's is as before",
+  );
+  const refused = await send({ incognito: true }, () => ({
+    ok: false,
+    error: "rejected",
+  }));
+  check(
+    refused.w.msgs.filter((m) => m.t === "handoff").length === 1,
+    "an older GDM that refuses the mark is not asked again without it",
+  );
+  check(
+    (await refused.went(true)) === 1 && (await refused.went(false)) === 0,
+    "a private window's kept download is named in a private window's popup only",
+  );
+  const lost = await send({ incognito: true, resumeFails: true }, () => ({
+    ok: false,
+    error: "refused",
+  }));
+  check(
+    !lost.w.log.some((l) => l.startsWith("download:")),
+    `never started again in the usual window (${lost.w.log})`,
+  );
   const ff = await run(two, T, { cookieStoreId: "firefox-default" });
   check(ff === null, `Firefox, private, a store that is not private: none (${ff})`);
 }

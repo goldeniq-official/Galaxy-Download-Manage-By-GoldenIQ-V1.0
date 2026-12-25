@@ -1415,6 +1415,11 @@ impl App {
     /// the newest job for this address that has not finished: a second click or copy of the same link must not
     /// make a second job (a finished one may be downloaded again)
     pub fn unfinished_job(&self, url: &str) -> Option<String> {
+        self.unfinished_from(url, false)
+    }
+
+    /// `private`: among the downloads of private windows, or (false) among the others: they never share a session
+    pub fn unfinished_from(&self, url: &str, private: bool) -> Option<String> {
         let u = url::Url::parse(url).ok()?.to_string();
         lock(&self.engine.store)
             .conn
@@ -1422,11 +1427,22 @@ impl App {
                 // a form's download (POST) is never the same as a link to that address: two forms to one address
                 // are two files, and a link must never be answered with a form that cannot be sent again
                 "SELECT id FROM jobs WHERE url = ?1 AND state NOT IN ('complete', 'unprotected', 'blocked') AND flags & ?2 = 0
+                   AND (flags & ?3 != 0) = ?4
                  ORDER BY created_at DESC, rowid DESC LIMIT 1",
-                (&u, gdm_core::store::POST_ONCE),
+                (&u, gdm_core::store::POST_ONCE, gdm_core::store::PRIVATE, private),
                 |r| r.get(0),
             )
             .ok()
+    }
+
+    /// the download came from a private window of the browser
+    pub fn set_private(&self, id: &str) {
+        let _ = lock(&self.engine.store).conn.execute("UPDATE jobs SET flags = flags | ?2 WHERE id = ?1", (id, gdm_core::store::PRIVATE));
+    }
+
+    pub fn is_private(&self, id: &str) -> bool {
+        let st = lock(&self.engine.store);
+        st.conn.query_row("SELECT flags & ?2 != 0 FROM jobs WHERE id = ?1", (id, gdm_core::store::PRIVATE), |r| r.get(0)).unwrap_or(false)
     }
 
     /// add + start (the Download Info flow starts downloading while the dialog is open, like IDM; C-03). An
@@ -1440,8 +1456,23 @@ impl App {
         typed: bool,
         start: bool,
     ) -> Result<String, String> {
+        self.add_from(nj_url, name, referrer, creds, typed, start, false)
+    }
+
+    /// `add_and_start` for a link that may come from a private window
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_from(
+        self: &Arc<Self>,
+        nj_url: &str,
+        name: Option<String>,
+        referrer: Option<String>,
+        creds: Vec<(String, String)>,
+        typed: bool,
+        start: bool,
+        private: bool,
+    ) -> Result<String, String> {
         let u = url::Url::parse(nj_url).map_err(|_| "bad-url".to_string())?;
-        if let Some(id) = self.unfinished_job(nj_url) {
+        if let Some(id) = self.unfinished_from(nj_url, private) {
             return Ok(id);
         }
         let guess = name.clone().unwrap_or_else(|| gdm_core::name::file_name(None, &u));
@@ -1466,6 +1497,9 @@ impl App {
             let _ = std::fs::remove_dir(&dir);
         }
         let id = id.map_err(|e| e.code())?;
+        if private {
+            self.set_private(&id);
+        }
         if start {
             self.start(&id, Unverified::Ask);
         } else {
@@ -1666,13 +1700,14 @@ impl App {
         };
         // a form's row stays one (its flag set as the row is made): never fetched with a GET
         let post = crate::post::is_post(&self.engine, id);
+        let private = self.is_private(id);
         // only the letter case changes: the old row holds that very name, so it goes first (the folder is known good)
         let after = lock(&self.after).remove(id);
         let in_place = same_dir(&dir, &j.dir) && name.to_lowercase() == j.name.to_lowercase();
         if in_place {
             self.remove(id, false).await?;
         }
-        let flags = if post { gdm_core::store::POST_ONCE } else { 0 };
+        let flags = if post { gdm_core::store::POST_ONCE } else { 0 } | if private { gdm_core::store::PRIVATE } else { 0 };
         let nid = self
             .engine
             .add_with_flags(

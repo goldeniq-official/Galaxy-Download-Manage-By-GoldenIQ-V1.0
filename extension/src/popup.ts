@@ -33,7 +33,7 @@ void (async () => {
     await chrome.storage.local.set({ sites: next });
     site.textContent = next.includes(host) ? `${msg("siteSkipped")}: ${host}` : `${msg("thisSite")}: ${host}`;
   };
-  const r = await chrome.runtime.sendMessage({ t: "popup", tab: tab?.id }).catch(() => null);
+  const r = await chrome.runtime.sendMessage({ t: "popup", tab: tab?.id, incognito: !!tab?.incognito }).catch(() => null);
   // the page video button (GDM allows it: Settings video_hover)
   const vrow = $("vrow");
   const vt = $("video");

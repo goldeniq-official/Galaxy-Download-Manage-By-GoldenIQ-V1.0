@@ -1296,13 +1296,13 @@ fn job_again(app: A, id: String) -> R<Option<String>> {
     if flags & gdm_core::store::MEDIA != 0 {
         return Ok(Some(j.url));
     }
-    if let Some(open) = app.unfinished_job(&j.url) {
+    if let Some(open) = app.unfinished_from(&j.url, app.is_private(&j.id)) {
         capture(app.inner(), &open);
         return Ok(None);
     }
     // W-02: a grant for the local network stays with the host it was given for (the row's address may have changed)
     let lan = media::lan_ok_for(&j.url, j.allow_private.as_deref());
-    let nid = app.add_and_start(&j.url, None, j.referrer, vec![], lan, false)?;
+    let nid = app.add_from(&j.url, None, j.referrer, vec![], lan, false, app.is_private(&j.id))?;
     lock(&app.pending).push(nid);
     Ok(None)
 }

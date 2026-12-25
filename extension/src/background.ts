@@ -40,7 +40,8 @@ const send = (
  * fields (unknown fields reject the message, B-01), so it gets the message again without them */
 const sendCompat = async (msg: Record<string, unknown>, ms = 3000) => {
   const r = await send(msg, ms);
-  if (r?.error !== "rejected" || !("ua" in msg)) return r;
+  // a GDM too old to keep a private window apart gets nothing of it: the browser keeps the download
+  if (r?.error !== "rejected" || !("ua" in msg) || msg.private) return r;
   const old = { ...msg };
   delete old.ua;
   if (old.t === "links") delete old.cookie;
@@ -574,7 +575,14 @@ async function withName(
 // handled: B-05, a restarted worker never sends the same download twice. holding: downloads this worker paused
 // and has not settled yet; a worker that died while holding one resumes it on start (never lose both).
 // went: the last 10 downloads left to the browser for a reason that was not the user's own choice.
-type Went = { name: string; why: string; at: number; host?: string };
+type Went = {
+  name: string;
+  why: string;
+  at: number;
+  host?: string;
+  /** a private window's: shown only in the popup of one */
+  private?: boolean;
+};
 const handled = new Set<number>();
 const holding = new Set<number>();
 const heldForms = new Set<number>(); // those of `holding` that answer a form: never asked for again with a GET
@@ -637,12 +645,15 @@ async function orphan(id: number, form: boolean) {
     .search({ id })
     .catch(() => [] as chrome.downloads.DownloadItem[]);
   if (now?.state !== "in_progress" || now.filename) return;
-  if (!form && (await methodOf(now)) === "GET") await startAgain(now);
+  if (!form && !now.incognito && (await methodOf(now)) === "GET")
+    await startAgain(now);
   else await leave(now, "lost-resume", false);
 }
 async function startAgain(
   item: chrome.downloads.DownloadItem,
 ): Promise<string> {
+  // downloads.download() starts in the usual window, with its cookies: never for a private window's file
+  if (item.incognito) return "lost-resume";
   await chrome.downloads.cancel(item.id).catch(() => {});
   const url = item.finalUrl || item.url;
   restarting.add(url);
@@ -672,6 +683,7 @@ async function leave(
         why,
         at: Date.now(),
         ...(why === "post" ? { host: hostOf(item.url) } : {}),
+        ...(item.incognito ? { private: true } : {}),
       },
       ...went,
     ].slice(0, 10);
@@ -729,6 +741,7 @@ async function caught(created: chrome.downloads.DownloadItem) {
   const hid = crypto.randomUUID();
   const url = item.finalUrl || item.url;
   const storeId = await storeOf(item);
+  const priv = item.incognito ? { private: true } : {};
   const msg = {
     t: "handoff",
     hid,
@@ -739,6 +752,7 @@ async function caught(created: chrome.downloads.DownloadItem) {
     mime: item.mime || null,
     cookie: (await cookieFor(url, storeId)) ?? null,
     ua: navigator.userAgent,
+    ...priv,
   };
   const end = Date.now() + HOLD;
   let r = await sendCompat(msg, 8000);
@@ -764,6 +778,7 @@ async function takeForm(item: chrome.downloads.DownloadItem, form: Form) {
   const hid = crypto.randomUUID();
   const url = item.url;
   const storeId = await storeOf(item);
+  const priv = item.incognito ? { private: true } : {};
   const msg = {
     t: "handoffpost",
     hid,
@@ -774,6 +789,7 @@ async function takeForm(item: chrome.downloads.DownloadItem, form: Form) {
     mime: item.mime || null,
     cookie: (await cookieFor(url, storeId)) ?? null,
     ua: navigator.userAgent,
+    ...priv,
     ctype: form.ctype,
     body: b64(form.body!),
   };
@@ -898,6 +914,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     pageLinks(urls),
     referrer,
     await storeOf(tab),
+    tab?.incognito,
   );
 });
 
@@ -922,6 +939,7 @@ async function sendLinks(
   urls: string[],
   referrer: string | null,
   storeId?: Store,
+  priv?: boolean,
 ) {
   const groups = new Map<string, { cookie: string | null; list: string[] }>();
   // an FTP server never gets the browser's cookies
@@ -945,6 +963,7 @@ async function sendLinks(
           referrer,
           cookie,
           ua: navigator.userAgent,
+          ...(priv ? { private: true } : {}),
         });
       chunk = [];
       bytes = 0;
@@ -1365,6 +1384,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
             pageLinks(m.urls as unknown[]),
             ref,
             await storeOf(sender.tab),
+            sender.tab?.incognito,
           );
       });
     }
@@ -1510,7 +1530,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
       error: lastError,
       policy: p,
       status: st,
-      went,
+      went: went.filter((w) => !w.private || m.incognito === true),
       streams: typeof m.tab === "number" ? (streams.get(m.tab) ?? []) : [],
     });
   })();

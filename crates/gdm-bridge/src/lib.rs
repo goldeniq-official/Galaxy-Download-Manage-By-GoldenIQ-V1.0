@@ -58,6 +58,10 @@ pub enum Msg {
         cookie: Option<String>,
         /// the browser's User-Agent (IDM parity: a cookie such as Cloudflare's cf_clearance only works with it)
         ua: Option<String>,
+        /// from a private window: never joined with a usual window's download of the same link (their cookies stay
+        /// apart), never the answer to a refresh, and not in the popup's recent list
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
     },
     /// a download that came from a form on a site the user let GDM take them from (IDM parity): GDM sends the form
     /// ONCE itself and says through PostState whether its copy started, before the browser's copy is cancelled.
@@ -75,6 +79,8 @@ pub enum Msg {
         ctype: String,
         /// the form's bytes, base64 (at most MAX_FORM decoded)
         body: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
     },
     /// how a HandoffPost went: "waiting", "taken" (GDM's copy is on disk: the browser's may go) or "refused"
     PostState { hid: String },
@@ -83,7 +89,14 @@ pub enum Msg {
     /// context menu "download all links" (P1 #15): shown for selection, nothing starts by itself
     /// `cookie` (the browser's, like a handoff) belongs to the origin of `urls[0]`: GDM gives it only to the
     /// links of that same origin, never to another site's links
-    Links { urls: Vec<String>, referrer: Option<String>, cookie: Option<String>, ua: Option<String> },
+    Links {
+        urls: Vec<String>,
+        referrer: Option<String>,
+        cookie: Option<String>,
+        ua: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
+    },
     /// popup: recent downloads
     Status {},
     /// popup "download a video from this page" (D5, opt-in per site): GDM asks in its own window (D10)
@@ -176,7 +189,7 @@ impl Msg {
                     && body.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
             }
             Msg::PostState { hid } | Msg::Dup { hid } => short(hid, 64),
-            Msg::Links { urls, referrer, cookie, ua } => {
+            Msg::Links { urls, referrer, cookie, ua, .. } => {
                 !urls.is_empty()
                     && urls.len() <= MAX_LINKS
                     && urls.iter().all(|u| link_url(u))
