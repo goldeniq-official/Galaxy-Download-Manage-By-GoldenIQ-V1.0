@@ -1068,6 +1068,30 @@ test("toolbar buttons (IDM's Customize toolbar): right-click the toolbar to add 
   await expect.poll(btns).toEqual(["Add link", "Resume", "Pause", "Delete", "Start queue", "Grabber", ""]);
 });
 
+test("toolbar order (IDM's Customize toolbar): a button dragged onto another takes its place; its right-click menu moves it too", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1300, 700);
+  const btns = () => page.locator(".top > button").allInnerTexts();
+  const b = (name: string) => page.locator(".top button[data-tb]", { hasText: name });
+  await b("Grabber").dragTo(b("Resume"));
+  await expect.poll(btns).toEqual(["Add link", "Grabber", "Resume", "Pause", "Delete", "Start queue", ""]);
+  await b("Grabber").dragTo(b("Pause"));
+  await expect.poll(btns).toEqual(["Add link", "Resume", "Pause", "Grabber", "Delete", "Start queue", ""]);
+  // by the menu, the one that cannot be pressed now (nothing selected) too
+  await b("Delete").click({ button: "right", force: true });
+  await page.locator(".menu .mi", { hasText: "Move left" }).click();
+  await expect.poll(btns).toEqual(["Add link", "Resume", "Pause", "Delete", "Grabber", "Start queue", ""]);
+  expect(JSON.stringify((await calls(page, "settings_set")).at(-1))).toContain("tb:resume,pause,delete,grab,queue");
+  // the first button has nothing to its left; a hidden button comes back at the end
+  await b("Resume").click({ button: "right" });
+  await expect(page.locator(".menu .mi", { hasText: "Move right" })).toBeVisible();
+  await expect(page.locator(".menu .mi", { hasText: "Move left" })).toHaveCount(0);
+  await page.locator(".menu .mi[aria-checked]", { hasText: "Pause" }).click();
+  await expect.poll(btns).toEqual(["Add link", "Resume", "Delete", "Grabber", "Start queue", ""]);
+  await b("Resume").click({ button: "right" });
+  await page.locator(".menu .mi[aria-checked]", { hasText: "Pause" }).click();
+  await expect.poll(btns).toEqual(["Add link", "Resume", "Delete", "Grabber", "Start queue", "Pause", ""]);
+});
+
 test("columns (IDM's Customize columns): right-click the header to show Description or hide Time left; the sort is kept", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1100, 700);
   const heads = () => page.locator(".cols [role=columnheader]").allInnerTexts();

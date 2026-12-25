@@ -3,7 +3,7 @@
 // Per-file controls live in the download window (Popup.tsx); double-click opens it. Download Info stays here as the
 // fallback when every download window is busy, and for batches.
 // All text is rendered as React text nodes (X-01); actions call commands with job ids only (X-02).
-import { useEffect, useMemo, useRef, useState, type DragEvent, type RefObject, type KeyboardEvent as RKE, type MouseEvent as RME } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type RefObject, type KeyboardEvent as RKE, type MouseEvent as RME } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { api, droppedLinks, errText, fileName, type GrabSummary, type QueueView, type Row, type Sel } from "./api";
@@ -334,7 +334,16 @@ const TB_DEFAULT: Tb[] = ["resume", "pause", "delete", "queue", "grab"];
 /** the buttons the user shows ("tb:resume,pause"); none saved = the default five */
 const shownTb = (columns: string[]): Tb[] => {
   const e = columns.find((c) => c.startsWith("tb:"));
-  return e ? TB_ALL.filter((b) => e.slice(3).split(",").includes(b)) : TB_DEFAULT;
+  return e ? e.slice(3).split(",").filter((b, i, a): b is Tb => TB_ALL.includes(b as Tb) && a.indexOf(b) === i) : TB_DEFAULT;
+};
+const TB_DRAG = "application/x-gdm-tb";
+/** these act on the selected rows: a line stands between them and the others */
+const TB_ROWS: Tb[] = ["resume", "pause", "delete", "removeDone"];
+/** `from` takes the place of `to` (moved right: after it, moved left: before it) */
+const moved = <T,>(all: T[], from: T, to: T): T[] => {
+  const rest = all.filter((x) => x !== from);
+  rest.splice(rest.indexOf(to) + (all.indexOf(from) < all.indexOf(to) ? 1 : 0), 0, from);
+  return rest;
 };
 /** the optional columns the user shows ("cols:size,desc"); none saved = the default three */
 const shownCols = (columns: string[]) => {
@@ -461,9 +470,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   // a header dropped on another takes its place (dragged right: after it, left: before it)
   const colDrop = (from: Col, to: Col) => {
     if (from === to || !COLS.includes(from)) return;
-    const rest = order.filter((c) => c !== from);
-    rest.splice(rest.indexOf(to) + (order.indexOf(from) < order.indexOf(to) ? 1 : 0), 0, from);
-    void useStore.getState().saveSettings({ columns: [...keep("ord:"), `ord:${rest.join(",")}`] });
+    void useStore.getState().saveSettings({ columns: [...keep("ord:"), `ord:${moved(order, from, to).join(",")}`] });
   };
   const colMenu = (x: number, y: number) =>
     setMenu({
@@ -633,23 +640,49 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     });
   };
   const tb = shownTb(settings!.columns);
-  const tbMenu = (x: number, y: number) =>
+  const saveTb = (l: Tb[]) => void useStore.getState().saveSettings({ columns: [...keep("tb:"), `tb:${l.join(",")}`] });
+  // `on` = the button right-clicked: it moves by the menu too (dragging it does the same)
+  const tbMenu = (x: number, y: number, on?: Tb) => {
+    const i = on ? tb.indexOf(on) : -1;
     setMenu({
       x,
       y,
       label: t("tb.choose"),
       groups: [
+        ...(i < 0
+          ? []
+          : [
+              {
+                label: t(`tb.b.${tb[i]}`),
+                items: [
+                  ...(i > 0 ? [{ label: t("tb.left"), onClick: () => saveTb(moved(tb, tb[i], tb[i - 1])) }] : []),
+                  ...(i < tb.length - 1 ? [{ label: t("tb.right"), onClick: () => saveTb(moved(tb, tb[i], tb[i + 1])) }] : []),
+                ],
+              },
+            ].filter((g) => g.items.length)),
         {
           label: t("tb.choose"),
           items: TB_ALL.map((b) => ({
             label: t(`tb.b.${b}`),
             checked: tb.includes(b),
-            onClick: () => void useStore.getState().saveSettings({ columns: [...keep("tb:"), `tb:${TB_ALL.filter((o) => (o === b ? !tb.includes(o) : tb.includes(o))).join(",")}`] }),
+            onClick: () => saveTb(tb.includes(b) ? tb.filter((o) => o !== b) : [...tb, b]),
           })),
         },
         { items: [{ label: t("tb.reset"), onClick: () => void useStore.getState().saveSettings({ columns: keep("tb:") }) }] },
       ],
     });
+  };
+  const tbBtn: Record<Tb, { ic: string; label: string; disabled?: boolean; onClick: () => void }> = {
+    resume: { ic: "play", label: t("tb.resume"), onClick: () => resume(selection()) },
+    pause: { ic: "pause", label: t("tb.pause"), onClick: () => pause(selection()) },
+    delete: { ic: "trash", label: t("tb.delete"), disabled: !nSel, onClick: () => del(selection(), false) },
+    removeDone: { ic: "check-circle", label: t("tb.b.removeDone"), onClick: removeDone },
+    queue: { ic: "queue", label: qRun ? t("q.stop") : t("q.start"), onClick: () => void (qRun ? api.queueStop(qid) : api.queueStart(qid)).then(after) },
+    scheduler: { ic: "clock", label: t("tasks.scheduler"), onClick: () => useStore.getState().openSettings("queues") },
+    grab: { ic: "globe", label: t("tb.grab"), onClick: () => useStore.getState().setDlg({ k: "grab" }) },
+    video: { ic: "file-video", label: t("tasks.video"), onClick: () => useStore.getState().setDlg({ k: "video" }) },
+    batch: { ic: "list-bullets", label: t("tb.b.batch"), onClick: () => useStore.getState().setDlg({ k: "batch" }) },
+  };
   const searchRef = useRef<HTMLInputElement>(null);
 
   const click = (e: RME, r: Row, i: number) => {
@@ -750,23 +783,19 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
           onContextMenu={(e) => {
             if ((e.target as Element).closest("input")) return; // the search box keeps its own menu
             e.preventDefault();
-            tbMenu(e.clientX, e.clientY);
+            tbMenu(e.clientX, e.clientY, (e.target as Element).closest<HTMLElement>("[data-tb]")?.dataset.tb as Tb | undefined);
           }}
         >
           <button type="button" className="fx btn btn-p fx-strong" onClick={() => useStore.getState().setAdding(true)}>
             <Icon n="plus" />
             {t("tb.add")}
           </button>
-          {tb.includes("resume") && <ToolBtn ic="play" label={t("tb.resume")} words={words} onClick={() => resume(selection())} />}
-          {tb.includes("pause") && <ToolBtn ic="pause" label={t("tb.pause")} words={words} onClick={() => pause(selection())} />}
-          {tb.includes("delete") && <ToolBtn ic="trash" label={t("tb.delete")} words={words} disabled={!nSel} onClick={() => del(selection(), false)} />}
-          {tb.includes("removeDone") && <ToolBtn ic="check-circle" label={t("tb.b.removeDone")} words={words} onClick={removeDone} />}
-          {tb.some((b) => b !== "resume" && b !== "pause" && b !== "delete" && b !== "removeDone") && <span className="tsep" aria-hidden="true" />}
-          {tb.includes("queue") && <ToolBtn ic="queue" label={qRun ? t("q.stop") : t("q.start")} words={words} onClick={() => void (qRun ? api.queueStop(qid) : api.queueStart(qid)).then(after)} />}
-          {tb.includes("scheduler") && <ToolBtn ic="clock" label={t("tasks.scheduler")} words={words} onClick={() => useStore.getState().openSettings("queues")} />}
-          {tb.includes("grab") && <ToolBtn ic="globe" label={t("tb.grab")} words={words} onClick={() => useStore.getState().setDlg({ k: "grab" })} />}
-          {tb.includes("video") && <ToolBtn ic="file-video" label={t("tasks.video")} words={words} onClick={() => useStore.getState().setDlg({ k: "video" })} />}
-          {tb.includes("batch") && <ToolBtn ic="list-bullets" label={t("tb.b.batch")} words={words} onClick={() => useStore.getState().setDlg({ k: "batch" })} />}
+          {tb.map((b, i) => (
+            <Fragment key={b}>
+              {i > 0 && TB_ROWS.includes(b) !== TB_ROWS.includes(tb[i - 1]) && <span className="tsep" aria-hidden="true" />}
+              <ToolBtn {...tbBtn[b]} id={b} words={words} onMove={(from) => TB_ALL.includes(from) && from !== b && tb.includes(from) && saveTb(moved(tb, from, b))} />
+            </Fragment>
+          ))}
           <ToolBtn ic="dots-three" label={t("tasks.menu")} words={false} menu onClick={(e) => tasks(e.currentTarget)} />
           <label className="search">
             <Icon n="magnifying-glass" />
@@ -888,7 +917,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   );
 }
 
-function ToolBtn({ ic, label, words, menu, disabled, onClick }: { ic: string; label: string; words: boolean; menu?: boolean; disabled?: boolean; onClick: (e: RME<HTMLButtonElement>) => void }) {
+function ToolBtn({ ic, label, words, menu, disabled, onClick, id, onMove }: { ic: string; label: string; words: boolean; menu?: boolean; disabled?: boolean; onClick: (e: RME<HTMLButtonElement>) => void; id?: Tb; onMove?: (from: Tb) => void }) {
   return (
     <button
       type="button"
@@ -899,6 +928,16 @@ function ToolBtn({ ic, label, words, menu, disabled, onClick }: { ic: string; la
       aria-haspopup={menu ? "menu" : undefined}
       disabled={disabled}
       onClick={onClick}
+      data-tb={id}
+      draggable={!!id}
+      onDragStart={(e) => id && (e.dataTransfer.setData(TB_DRAG, id), (e.dataTransfer.effectAllowed = "move"))}
+      onDragOver={(e) => onMove && e.dataTransfer.types.includes(TB_DRAG) && (e.preventDefault(), (e.dataTransfer.dropEffect = "move"))}
+      onDrop={(e) => {
+        if (!onMove || !e.dataTransfer.types.includes(TB_DRAG)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onMove(e.dataTransfer.getData(TB_DRAG) as Tb);
+      }}
     >
       <Icon n={ic} />
       {words && <span>{label}</span>}

@@ -718,6 +718,8 @@
     "grab": "Grabber",
     "choose": "Toolbar buttons",
     "reset": "Default buttons",
+    "left": "Move left",
+    "right": "Move right",
     "b": {
       "resume": "Resume",
       "pause": "Pause",
