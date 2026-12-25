@@ -819,11 +819,16 @@ impl Store {
         tx.commit().map_err(err)
     }
 
-    /// a finished file the user moved or renamed: the row, its name reservation and its file identity follow it
-    pub fn set_place(&mut self, id: &str, dir: &Path, name: &str, file_id: Option<&str>) -> Result<(), String> {
+    /// a finished file the user moved or renamed: the row, its name reservation and its file identity follow it.
+    /// `marked`: Windows still knows there that it came from the Internet; without it the row stops saying so
+    pub fn set_place(&mut self, id: &str, dir: &Path, name: &str, file_id: Option<&str>, marked: bool) -> Result<(), String> {
         let d = self.dir_id(dir)?;
         let tx = self.conn.transaction().map_err(err)?;
         tx.execute("UPDATE jobs SET dir_id = ?2, name = ?3, target = ?3, file_id = ?4 WHERE id = ?1", params![id, d, name, file_id]).map_err(err)?;
+        if !marked {
+            tx.execute("UPDATE jobs SET state = 'unprotected', protection = 'unprotected' WHERE id = ?1 AND state = 'complete'", params![id])
+                .map_err(err)?;
+        }
         tx.execute("DELETE FROM names WHERE job_id = ?1", params![id]).map_err(err)?;
         tx.execute("INSERT OR IGNORE INTO names(dir_id, name_key, job_id) VALUES (?1, ?2, ?3)", params![d, name_key(name), id]).map_err(err)?;
         tx.commit().map_err(err)

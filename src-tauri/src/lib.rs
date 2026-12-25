@@ -1287,7 +1287,9 @@ fn job_again(app: A, id: String) -> R<Option<String>> {
         capture(app.inner(), &open);
         return Ok(None);
     }
-    let nid = app.add_and_start(&j.url, None, j.referrer, vec![], j.allow_private.is_some(), false)?;
+    // W-02: a grant for the local network stays with the host it was given for (the row's address may have changed)
+    let lan = media::lan_ok_for(&j.url, j.allow_private.as_deref());
+    let nid = app.add_and_start(&j.url, None, j.referrer, vec![], lan, false)?;
     lock(&app.pending).push(nid);
     Ok(None)
 }

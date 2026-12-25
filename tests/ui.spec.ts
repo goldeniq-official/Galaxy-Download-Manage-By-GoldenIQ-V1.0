@@ -1131,8 +1131,11 @@ test("Download again: a video opens its quality list; a form's file says why it 
     await finished(page).click({ button: "right" });
     await menuItem(page, "More").click();
     await menuItem(page, "Download again").click();
-    if (q === "video") await expect(page.locator(look).first()).toHaveValue("https://video.test/watch?v=1");
-    else await expect(page.locator(look)).toContainText("which GDM sends only once");
+    if (q === "video") {
+      await expect(page.locator(look).first()).toHaveValue("https://video.test/watch?v=1");
+      // W-02: its look-up reaches no private address until Find is pressed
+      expect(await calls(page, "media_probe")).toEqual([{ url: "https://video.test/watch?v=1", auto: true }]);
+    } else await expect(page.locator(look)).toContainText("which GDM sends only once");
   }
 });
 

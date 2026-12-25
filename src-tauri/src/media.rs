@@ -358,7 +358,7 @@ impl Net {
 
 /// W-02: the row's `allow_private` names its page's host (an address changed later, to another host, is not
 /// covered by a grant made for the old one)
-fn lan_ok_for(page: &str, allowed: Option<&str>) -> bool {
+pub(crate) fn lan_ok_for(page: &str, allowed: Option<&str>) -> bool {
     let host = url::Url::parse(page).ok().and_then(|u| u.host_str().map(String::from));
     matches!((host, allowed), (Some(h), Some(a)) if !a.is_empty() && h.eq_ignore_ascii_case(a))
 }

@@ -128,6 +128,14 @@ async fn move_done_moves_the_file_and_the_row_follows() {
     t.engine.move_done(&id, &sub.join("mine.zip")).unwrap();
     t.engine.remove(&id, true).unwrap();
     assert_eq!(std::fs::read(sub.join("mine.zip")).unwrap(), b"mine");
+    // a file that lost its mark on the way (a USB stick) is no longer listed as a protected one
+    let (id4, r) = t.get(&a.url("/file?size=4096&seed=74")).await;
+    let o4 = r.unwrap();
+    let bytes = std::fs::read(&o4.path).unwrap();
+    std::fs::remove_file(&o4.path).unwrap();
+    std::fs::write(&o4.path, bytes).unwrap();
+    t.engine.move_done(&id4, &sub.join("usb.zip")).unwrap();
+    assert_eq!(t.engine.job(&id4).unwrap().state, "unprotected");
     let id = id3;
     t.engine.move_done(&id, &sub.join("old.zip")).unwrap();
     assert!(!o3.path.exists());

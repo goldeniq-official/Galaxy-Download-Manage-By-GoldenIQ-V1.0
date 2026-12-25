@@ -547,7 +547,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     const more = items([
       one && { label: t("rm.window"), onClick: () => void api.popupOpen(r.id).catch((e) => errText(e) === "busy" && s.notify("busy", r.name)) },
       one && isDone(r) && { label: t("rm.rename"), onClick: () => void api.jobRename(r.id).then((p) => p && s.notify("moved", p), oops(r)) },
-      one && isDone(r) && { label: t("rm.again"), onClick: () => void api.jobAgain(r.id).then((page) => page && s.setDlg({ k: "video", url: page }), oops(r)) },
+      one && isDone(r) && { label: t("rm.again"), onClick: () => void api.jobAgain(r.id).then((page) => page && s.setDlg({ k: "video", url: page, auto: true }), oops(r)) },
       one && !isDone(r) && { label: t("q.refresh"), onClick: () => s.setDlg({ k: "refresh", id: r.id }) },
       one && !isActive(r) && !isDone(r) && { label: t("prop.url"), onClick: () => s.setDlg({ k: "url", id: r.id }) },
       one && !isActive(r) && !isDone(r) && r.done === 0 && {

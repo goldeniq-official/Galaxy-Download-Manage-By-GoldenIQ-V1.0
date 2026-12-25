@@ -1209,7 +1209,9 @@ impl Engine {
         }
         fsx::move_file(&from, &to).map_err(e)?;
         let new = if ours { id_at(&to) } else { job.file_id };
-        if let Err(m) = self.st().set_place(id, &dir.path, leaf, new.as_deref()) {
+        // a disk without Mark-of-the-Web (FAT, exFAT, a USB stick) drops it: Open must not trust the file any more
+        let marked = std::fs::File::open(&to).is_ok_and(|f| fsx::os_protected(&f, fsx::zone_identifier(&dir, leaf).as_deref()).is_ok());
+        if let Err(m) = self.st().set_place(id, &dir.path, leaf, new.as_deref(), marked) {
             let _ = fsx::move_file(&to, &from); // the row still names the old place: the file goes back to it
             return Err(Fail::Io(m));
         }
