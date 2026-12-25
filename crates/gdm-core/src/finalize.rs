@@ -89,6 +89,45 @@ fn vanished(dir: &Dir, part: &str) -> Fail {
     }
 }
 
+/// The file the user wants replaced (`want` = its file id), taken out of the way: renamed through the very handle its
+/// id was read from, so no other file can be the one that goes. It stays beside under a name of its own until the new
+/// file is in place (`gone`), so a power loss in between loses neither; the next try finds it there again.
+/// None = another file has the name, or this one is in use: nothing was touched.
+pub fn aside(dir: &Dir, name: &str, want: &str) -> Option<File> {
+    if let Some(f) = held(dir, &side_name(name), want) {
+        return Some(f);
+    }
+    let f = held(dir, name, want)?;
+    fsx::rename(&f, dir, name, &side_name(name), false).ok()?;
+    Some(f)
+}
+
+fn held(dir: &Dir, leaf: &str, want: &str) -> Option<File> {
+    let f = dir.open_locked(leaf).ok()?;
+    fsx::file_id(&f).is_ok_and(|i| format!("{:08x}:{:016x}", i.0, i.1) == want).then_some(f)
+}
+
+/// the power went after the new file had its name and before the old one was gone
+pub fn leftover(dir: &Dir, name: &str, want: &str) {
+    if let Some(f) = held(dir, &side_name(name), want) {
+        gone(dir, name, f);
+    }
+}
+
+/// the new file has its place: the old one goes
+pub fn gone(dir: &Dir, name: &str, old: File) {
+    let _ = fsx::delete_open(&old, dir, &side_name(name)); // that very file, whatever has the name by now
+}
+
+/// the new file did not come: the old one gets its name back (not when another file took it meanwhile)
+pub fn back(dir: &Dir, name: &str, old: &File) {
+    let _ = fsx::rename(old, dir, &side_name(name), name, false);
+}
+
+fn side_name(name: &str) -> String {
+    format!("{name}.gdm-old")
+}
+
 /// `part`: leaf of the .part; `name`: wanted final leaf; `id`: file identity recorded at creation
 #[allow(clippy::too_many_arguments)]
 pub fn finalize(
@@ -145,17 +184,21 @@ pub fn finalize(
     failpoint::hit("before_rename");
     let mut fin = name.to_string();
     let mut n = 0;
+    let mut old = None;
     loop {
         // persisted BEFORE the rename: a crash right after it is reconciled against this target + hash
         intent(&fin, &sha)?;
-        // sync queue (Q-05): replace the old copy only when the file under the name is still the very file
-        // object this job published (file id); anything else that took the name keeps it (counter name)
-        let own = n == 0
-            && replaces.is_some_and(|want| {
-                dir.open_locked(&fin).ok().and_then(|o| fsx::file_id(&o).ok()).map(|i| format!("{:08x}:{:016x}", i.0, i.1)).as_deref() == Some(want)
-            });
-        match fsx::rename(&f, dir, part, &fin, own) {
+        // sync queue (Q-05): the old copy goes only when the file under the name is still the very file object this job
+        // published (file id); anything else that took the name keeps it (counter name)
+        if n == 0 {
+            old = replaces.and_then(|want| aside(dir, name, want));
+            failpoint::hit("after_aside");
+        }
+        match fsx::rename(&f, dir, part, &fin, false) {
             Ok(()) => {
+                if let Some(o) = old.take() {
+                    gone(dir, name, o);
+                }
                 failpoint::hit("after_rename");
                 break;
             }
@@ -163,7 +206,12 @@ pub fn finalize(
                 n += 1;
                 fin = crate::name::with_counter(name, n);
             } // N-04: someone took the name meanwhile
-            Err(e) => return Err(Fail::Io(format!("rename: {e}"))),
+            Err(e) => {
+                if let Some(o) = &old {
+                    back(dir, name, o);
+                }
+                return Err(Fail::Io(format!("rename: {e}")));
+            }
         }
     }
     let protection = match fsx::os_protected(&f, zone.as_deref()) {

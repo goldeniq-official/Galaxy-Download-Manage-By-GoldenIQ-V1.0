@@ -34,6 +34,7 @@ export function view(r: Row, live?: Live): View {
   switch (r.state) {
     case "downloading":
     case "queued":
+      if (live?.rec) return { key: "recording", tone: "", action: "pause" };
       if (!live && r.state === "queued") return { key: "queued", tone: "" };
       return total ? { key: "downloading", vars: { p: pct(done, total) }, tone: "", bar: pct(done, total), action: "pause" } : { key: "downloadingUnknown", tone: "", bar: 0, action: "pause" };
     case "finalizing":
@@ -75,6 +76,9 @@ export function view(r: Row, live?: Live): View {
     case "gone":
     case "no-formats":
     case "ytdlp-outdated":
+    case "live-empty":
+    case "no-variant":
+      return { key: "liveOver", tone: "warn", action: "retry", bar, barTone: "warn" };
     case "media-expired":
       return { key: "mediaExpired", tone: "warn", action: "openBrowser", bar, barTone: "warn" };
     case "media-manifest":

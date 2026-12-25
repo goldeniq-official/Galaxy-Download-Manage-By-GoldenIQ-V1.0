@@ -29,6 +29,8 @@ pub struct ChoiceView {
 pub struct Probe {
     pub token: String,
     pub title: String,
+    /// a live stream: recorded from now on
+    pub live: bool,
     pub choices: Vec<ChoiceView>,
     /// subtitle tracks (IDM parity): one may be put into a video choice's file
     pub subs: Vec<SubView>,
@@ -183,6 +185,10 @@ pub enum Src {
         url: String,
         total: u64,
     },
+    /// a live stream's playlist, recorded from now on (live.rs)
+    Live {
+        url: String,
+    },
     /// fetched in order, appended to one file
     Segs {
         segs: Vec<Seg>,
@@ -199,6 +205,16 @@ pub struct Seg {
     pub range: Option<(u64, u64)>,
 }
 
+/// a media playlist as GDM fetches it
+pub(crate) struct HlsList {
+    /// (media sequence number, discontinuity number, segment)
+    pub segs: Vec<(u64, u64, Seg)>,
+    pub init: Option<Seg>,
+    pub ended: bool,
+    pub target: Duration,
+    pub band: Option<u64>,
+}
+
 const CHUNK: u64 = 10 << 20;
 const MAX_SEGMENT: u64 = 256 << 20;
 const MAX_CONNS: usize = 16;
@@ -208,7 +224,7 @@ const AHEAD: u64 = if cfg!(test) { 256 << 10 } else { 64 << 20 };
 impl Src {
     fn url(&self) -> Option<&str> {
         match self {
-            Src::Http { url } | Src::Hls { url } | Src::Ranges { url, .. } => Some(url),
+            Src::Http { url } | Src::Hls { url } | Src::Live { url } | Src::Ranges { url, .. } => Some(url),
             Src::Segs { segs } => segs.first().map(|s| s.url.as_str()),
         }
     }
@@ -302,7 +318,7 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
 
 /// Referer, Origin and User-Agent only, and only plain ones: many video servers answer 403 without the page's
 /// Referer. Nothing else yt-dlp names is sent, and never a credential (M-08). Also applied to what job.json says.
-fn send_headers(h: &[(String, String)]) -> Vec<(String, String)> {
+pub(crate) fn send_headers(h: &[(String, String)]) -> Vec<(String, String)> {
     let page =
         |v: &str| url::Url::parse(v).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none());
     h.iter()
@@ -342,7 +358,7 @@ impl Net {
     }
 
     /// the same client for one stream, with that stream's headers
-    fn with(&self, headers: &[(String, String)]) -> Net {
+    pub(crate) fn with(&self, headers: &[(String, String)]) -> Net {
         Net { headers: send_headers(headers), ..self.clone() }
     }
 
@@ -410,11 +426,11 @@ pub fn forget(engine: &gdm_core::Engine, id: &str) {
     }
 }
 
-fn save_json(path: &Path, m: &Manifest) -> Result<(), String> {
+pub(crate) fn save_json(path: &Path, m: &Manifest) -> Result<(), String> {
     write_atomic(path, &serde_json::to_vec(m).map_err(|e| e.to_string())?)
 }
 
-fn write_atomic(path: &Path, b: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, b: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, b).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
@@ -585,7 +601,7 @@ impl App {
 
     /// extract-only yt-dlp for a page (with the cookie the extension sent for it, if still in memory)
     /// `from`: the page that plays `page` when that is a stream or a media file (the click's own, else the row's)
-    async fn probe_info(&self, page: &str, lan_ok: bool, from: Option<&str>, private: bool) -> Result<gdm_media::Info, String> {
+    pub(crate) async fn probe_info(&self, page: &str, lan_ok: bool, from: Option<&str>, private: bool) -> Result<gdm_media::Info, String> {
         if !crate::components::has(&self.data, &crate::components::exe("yt-dlp")) {
             return Err("need-component".into());
         }
@@ -624,7 +640,12 @@ impl App {
             return Err("drm".into()); // M-04, D10: no DRM, ever
         }
         if info.is_live {
-            return Err("live".into());
+            // recorded from its HLS playlist (live.rs); a live stream of another kind cannot be
+            info.formats.retain(|f| f.protocol.starts_with("m3u8"));
+            info.subs.clear();
+            if info.formats.is_empty() {
+                return Err("live".into());
+            }
         }
         Ok(info)
     }
@@ -644,6 +665,7 @@ impl App {
         let p = Probe {
             token: token.clone(),
             title: info.title.clone(),
+            live: info.is_live,
             choices: choices
                 .iter()
                 .map(|c| ChoiceView { label: c.label.clone(), height: c.height, container: c.container.clone(), est_size: c.est_size })
@@ -766,7 +788,7 @@ impl App {
         }
     }
 
-    fn save_done(&self, id: &str, size: Option<u64>, done: u64) {
+    pub(crate) fn save_done(&self, id: &str, size: Option<u64>, done: u64) {
         let st = lock(&self.engine.store);
         let _ = st.conn.execute("UPDATE jobs SET size = ?2, done = ?3 WHERE id = ?1", (id, size.map(|s| s as i64), done as i64));
     }
@@ -790,12 +812,18 @@ impl App {
         let net = Net::new(&page, lan_ok)?;
         let now = gdm_core::store::now();
         let mut refreshed = false;
-        if m.parts.iter().any(|p| p.src.url().is_some_and(|u| gdm_media::url_expired(u, now))) {
+        // a recording looks its addresses up again by itself, and never starts over
+        if !crate::live::is_live(&m) && m.parts.iter().any(|p| p.src.url().is_some_and(|u| gdm_media::url_expired(u, now))) {
             Box::pin(self.media_refresh(&page, from.as_deref(), lan_ok, private, &net, &mut m, parts)).await?;
             refreshed = true;
         }
         let mut files = loop {
+            if crate::live::is_live(&m) {
+                let page = crate::live::Page { url: &page, from: from.as_deref(), lan_ok, private };
+                break Box::pin(self.media_live(id, &page, &net, parts, &mut m, limit.clone(), live)).await?;
+            }
             match Box::pin(self.media_fetch(id, &net, parts, &mut m, limit.clone(), live)).await {
+                Err(e) if e == "live" && crate::live::is_live(&m) => {}
                 Err(e) if e.starts_with("expired") && refreshed => return Err("media-expired".into()),
                 Err(e) if e.starts_with("expired") => {
                     Box::pin(self.media_refresh(&page, from.as_deref(), lan_ok, private, &net, &mut m, parts)).await?;
@@ -813,7 +841,7 @@ impl App {
             files.remove(0)
         } else {
             let out = parts.join(format!("out.{}", m.container));
-            self.mux(&files, m.sub.as_ref(), &m.container, &out, parts).await?;
+            self.mux(&files, m.sub.as_ref(), &m.container, &out, parts, crate::live::is_live(&m)).await?;
             out
         };
         self.check_streams(&out, parts, m.video, m.audio, m.sub.is_some()).await?;
@@ -883,10 +911,16 @@ impl App {
             let net = &net.with(&m.parts[i].headers);
             m.parts[i].src = match &m.parts[i].src {
                 Src::Http { url } => Src::Ranges { url: url.clone(), total: Self::range_total(net, url).await? },
-                Src::Hls { url } => Src::Segs { segs: Self::hls_segments(net, url).await? },
+                Src::Hls { url } => match Self::hls_segments(net, url).await {
+                    Err(e) if e == "live" => Src::Live { url: url.clone() },
+                    r => Src::Segs { segs: r? },
+                },
                 _ => continue,
             };
             save_json(&dir.join("job.json"), m)?;
+        }
+        if crate::live::is_live(m) {
+            return Err("live".into());
         }
         let size = |p: &Part| match p.src {
             Src::Ranges { total, .. } if total > 0 => Some(total),
@@ -1233,7 +1267,7 @@ impl App {
 
     /// one segment's bytes, decrypted when it has an AES-128 key (the key is never written or logged), and how many
     /// it counted into `held` (a failed try takes its own back off)
-    async fn segment(
+    pub(crate) async fn segment(
         net: &Net,
         seg: &Seg,
         key: Option<&(Arc<Vec<u8>>, [u8; 16])>,
@@ -1340,7 +1374,7 @@ impl App {
     }
 
     /// an AES-128 key: exactly 16 bytes, through the same client and policy as the playlist
-    async fn fetch_key(net: &Net, uri: &str) -> Result<Vec<u8>, String> {
+    pub(crate) async fn fetch_key(net: &Net, uri: &str) -> Result<Vec<u8>, String> {
         let mut r = net.get(uri)?.send().await.map_err(|e| format!("net: {e}"))?;
         if let Some(e) = status_err(r.status()) {
             return Err(e);
@@ -1363,6 +1397,16 @@ impl App {
 
     /// HLS read by GDM itself (M-03 limits in the parser; DRM refused there): the best variant's init + segments
     async fn hls_segments(net: &Net, url: &str) -> Result<Vec<Seg>, String> {
+        let l = Self::live_playlist(net, url, None).await?;
+        if !l.ended {
+            return Err("live".into());
+        }
+        Ok(l.init.into_iter().chain(l.segs.into_iter().map(|s| s.2)).collect())
+    }
+
+    /// the media playlist behind `url` as it is now. `band`: the bandwidth picked from a master before (another one is
+    /// another picture: "no-variant"); None = the best
+    pub(crate) async fn live_playlist(net: &Net, url: &str, band: Option<u64>) -> Result<HlsList, String> {
         let get_text = |u: url::Url| async move {
             let mut r = net.get(u.as_str())?.send().await.map_err(|e| format!("net: {e}"))?;
             if let Some(e) = status_err(r.status()) {
@@ -1382,24 +1426,30 @@ impl App {
         };
         let seg = |u: url::Url, k: Option<gdm_media::SegKey>, range| Seg { url: u.to_string(), key: k.map(|k| (k.uri.to_string(), k.iv)), range };
         let mut u = url::Url::parse(url).map_err(|_| "bad-url")?;
+        let mut picked = band;
         for _depth in 0..gdm_media::MAX_DEPTH {
             match gdm_media::parse_m3u8(&get_text(u.clone()).await?, &u)? {
                 gdm_media::Playlist::Master { variants } => {
-                    u = variants.iter().max_by_key(|v| v.bandwidth.unwrap_or(0)).map(|v| v.uri.clone()).ok_or("no-variant")?;
+                    let same = |v: &&gdm_media::Variant| band.is_none_or(|b| v.bandwidth.unwrap_or(0) == b);
+                    let v = variants.iter().filter(same).max_by_key(|v| v.bandwidth.unwrap_or(0)).ok_or("no-variant")?;
+                    (u, picked) = (v.uri.clone(), Some(v.bandwidth.unwrap_or(0)));
                 }
-                gdm_media::Playlist::Media { segments, init, endlist, keys, init_key, ranges, init_range, .. } => {
-                    if !endlist {
-                        return Err("live".into());
-                    }
-                    let segs = segments.into_iter().zip(keys).zip(ranges).map(|((u, k), r)| seg(u, k, r));
-                    return Ok(init.map(|i| seg(i, init_key, init_range)).into_iter().chain(segs).collect());
+                gdm_media::Playlist::Media { segments, init, endlist, keys, init_key, ranges, init_range, seq0, discs, target_duration, .. } => {
+                    let segs = segments.into_iter().zip(keys).zip(ranges).zip(discs).zip(seq0..);
+                    return Ok(HlsList {
+                        segs: segs.map(|((((u, k), r), d), n)| (n, d, seg(u, k, r))).collect(),
+                        init: init.map(|i| seg(i, init_key, init_range)),
+                        ended: endlist,
+                        target: Duration::from_secs_f64(target_duration.filter(|t| (0.0..=60.0).contains(t)).unwrap_or(6.0)),
+                        band: picked,
+                    });
                 }
             }
         }
         Err("playlist-depth".into())
     }
 
-    async fn mux(&self, inputs: &[PathBuf], sub: Option<&SubPart>, container: &str, out: &Path, cwd: &Path) -> Result<(), String> {
+    async fn mux(&self, inputs: &[PathBuf], sub: Option<&SubPart>, container: &str, out: &Path, cwd: &Path, live: bool) -> Result<(), String> {
         let mut pinned = vec![];
         for i in inputs {
             // an HLS part that starts with none of the known marks: the TS reader finds its own sync
@@ -1408,8 +1458,26 @@ impl App {
             pinned.push((i.display().to_string(), demux));
         }
         let sub = sub.map(|s| (cwd.join(s.file()).display().to_string(), s));
-        let args = mux_args(&pinned, sub.as_ref().map(|(p, s)| (p.as_str(), *s)), container, &out.display().to_string())?;
+        let mut args = mux_args(&pinned, sub.as_ref().map(|(p, s)| (p.as_str(), *s)), container, &out.display().to_string())?;
+        // a recording's picture and sound each began at the segment that was newest then: ffmpeg starts every input at
+        // zero, so the sound is moved by what lies between them (live streams of one kind share a clock)
+        if let (true, [v, a]) = (live, pinned.as_slice()) {
+            if v.1 == a.1 {
+                let at = crate::live::offset(&self.start_time(v, cwd).await?, &self.start_time(a, cwd).await?);
+                let second = args.iter().rposition(|x| x == "-i").and_then(|i| args[..i].iter().rposition(|x| *x == v.0));
+                if let (Some(d), Some(i)) = (at, second) {
+                    args.splice(i + 1..i + 1, ["-itsoffset".to_string(), format!("{d:.3}")]);
+                }
+            }
+        }
         run_component(&self.data, &crate::components::exe("ffmpeg"), &args, cwd, 1 << 20, Duration::from_secs(3600)).await.map(|_| ())
+    }
+
+    async fn start_time(&self, (path, demux): &(String, &str), cwd: &Path) -> Result<String, String> {
+        let args = ["-v", "error", "-protocol_whitelist", "file,pipe", "-f", demux, "-show_entries", "format=start_time", "-of", "csv=p=0", path];
+        let out =
+            run_component(&self.data, &crate::components::exe("ffprobe"), &args.map(String::from), cwd, 1 << 16, Duration::from_secs(60)).await?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// M-06: the result really has the streams it should (no silent video without sound)
@@ -1445,25 +1513,32 @@ impl App {
         let (cat, base) = (job.dir.as_path(), job.name.as_str());
         let mut name = base.to_string();
         let mut n = 0;
-        // the file the user wants replaced, while it is still that one (the rename below takes its place)
-        let own = job.replaces.as_ref().is_some_and(|want| {
-            let f = fsx::Dir::open(cat).ok().and_then(|d| d.open_locked(base).ok());
-            f.and_then(|f| fsx::file_id(&f).ok()).is_some_and(|i| format!("{:08x}:{:016x}", i.0, i.1) == *want)
-        });
-        while cat.join(&name).exists() && !(n == 0 && own) {
-            n += 1;
-            name = gdm_core::name::with_counter(base, n);
-        }
         // fail closed (like finalize): the work folder is GDM's own data folder on a normal volume, so a folder
         // that cannot be held or a mark that cannot be written stops the publish instead of skipping MOTW / AV
         let (Some(parent), Some(leaf)) = (out.parent(), out.file_name().and_then(|l| l.to_str())) else { return Err("bad work path".into()) };
         let d = gdm_core::fsx::Dir::open(parent).map_err(|e| format!("work folder: {e}"))?;
-        let saved = gdm_core::fsx::attachment_save(&d, leaf, &name, page, None);
+        let saved = gdm_core::fsx::attachment_save(&d, leaf, base, page, None);
         if !out.exists() {
             return Err("blocked".into()); // the antivirus removed it
         }
         saved?;
-        std::fs::rename(out, cat.join(&name)).map_err(|e| e.to_string())?;
+        // the file the user wants replaced goes only while it is still that one; a file that is under the name
+        // otherwise, or comes there at the last moment, is never written over
+        let home = fsx::Dir::open(cat).map_err(|e| format!("folder: {e}"))?;
+        let old = job.replaces.as_ref().and_then(|want| gdm_core::finalize::aside(&home, base, want));
+        while let Err(e) = fsx::move_file(out, &cat.join(&name)) {
+            if !home.exists(&name) || n >= 10_000 {
+                if let Some(o) = &old {
+                    gdm_core::finalize::back(&home, base, o);
+                }
+                return Err(e.to_string());
+            }
+            n += 1;
+            name = gdm_core::name::with_counter(base, n);
+        }
+        if let Some(o) = old {
+            gdm_core::finalize::gone(&home, base, o);
+        }
         let path = cat.join(&name);
         let f = std::fs::File::open(&path).map_err(|e| e.to_string())?;
         let sha = gdm_core::finalize::sha_handle(&f).map_err(|e| e.to_string())?;

@@ -559,6 +559,9 @@ impl Engine {
         };
         let (state, p) = if prot == finalize::Protection::Protected { ("complete", "protected") } else { ("unprotected", "unprotected") };
         let _ = dir.delete(&sidecar::leaf(&job.name));
+        if let Some(want) = &job.replaces {
+            finalize::leftover(dir, &job.name, want);
+        }
         self.st().finish(&job.id, state, &target, &sha, p).map_err(Fail::Io)?;
         let transfer = seg::Done {
             total: len,

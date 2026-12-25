@@ -228,7 +228,7 @@ function popLive(j: Row) {
   const total = j.size ?? 0;
   const part = total / 8;
   const segs = POP_FILL.map((p, i): [number, number, number] => [i * part, (i + 1) * part, i * part + (part * p) / 100]);
-  return { id: j.id, done: j.done, total, speed: (POP === "b" ? 9.8 : settings.lang === "km" ? 3.4 : 9.2) * MB, conns: 8, segs, resumable: true };
+  return { id: j.id, done: j.done, total, speed: (POP === "b" ? 9.8 : settings.lang === "km" ? 3.4 : 9.2) * MB, conns: 8, segs, resumable: true, rec: P.get("rec") === "1" };
 }
 let refreshPolls = 0;
 let pendingImport = 0;
@@ -304,6 +304,8 @@ function selOf(sel: Sel): Row[] {
 const hook = { jobs: [] as Row[], bump: () => void rev++, fail: 0 };
 (window as unknown as { __mock: typeof hook }).__mock = hook;
 
+const addedB: string[] = [];
+
 export async function mock(cmd: string, args: Record<string, unknown>): Promise<unknown> {
   calls.push([cmd, args]);
   await new Promise((r) => setTimeout(r, 25)); // like real IPC: the UI must render before the first answers arrive
@@ -366,7 +368,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
     case "tick": {
       const live = jobs
         .filter((j) => j.state === "downloading")
-        .map((j) => (POP ? popLive(j) : { id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]], resumable: true }));
+        .map((j) => (POP ? popLive(j) : { id: j.id, done: j.done, total: j.size ?? 0, speed: 8.4 * MB, conns: 6, segs: [[0, (j.size ?? 0) / 2, j.done / 2], [(j.size ?? 0) / 2, j.size ?? 0, (j.size ?? 0) / 2 + j.done / 2]], resumable: true, rec: P.get("rec") === "1" }));
       return {
         rev, live, pending: jobs.filter((j) => pending.includes(j.id)), countdown: counting ? { id: counting, action: "shutdown", left: Math.max(0, 60 - Math.floor((Date.now() - t0) / 1000)) } : null, popups: POP ? jobs.map((j) => j.id) : [], job: POP ? jobs[0]?.id ?? null : null, nav: navOnce(), dropped: dropOnce(), toasts: toastsOut.filter((x) => x.n > Number(args.toastAfter ?? 0)), banner: null, store_build: false,
         update: { state: P.get("update") ?? "idle", version: "0.9.1", security: P.get("update") === "ready", notes_km: null, notes_en: null, error: null },
@@ -381,7 +383,15 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
         ...(P.get("browsers") === "all"
           ? ["Brave", "Vivaldi", "Opera"].map((name) => ({ key: name.toLowerCase(), name, installed: true, connected: false, available: true }))
           : []),
+        ...addedB.map((name) => ({ key: "exe:" + name, name, installed: true, connected: false, available: true, added: true })),
       ];
+    case "browser_add":
+      if (P.get("badexe")) return fail("not-a-browser");
+      addedB.push("Cốc Cốc");
+      return true;
+    case "browser_forget":
+      addedB.length = 0;
+      return null;
     case "add_extension":
       return args.browser === "firefox" ? null : args.browser === "edge" ? "edge://extensions" : "chrome://extensions";
     case "folder_check":
@@ -622,13 +632,14 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       if (!comps.ytdlp || !comps.ffmpeg) return fail("need-component");
       if (u.includes("drm")) return fail("drm");
       if (u.includes("outdated")) return fail("ytdlp-outdated");
-      if (u.includes("live")) return fail("live");
+      if (u.includes("live-other")) return fail("live");
       for (const why of ["login", "site-refused", "geo", "gone", "offline"]) if (u.endsWith("/" + why)) return fail(why);
       if (u.includes("none")) return fail("no-formats");
       return {
         token: "t-1", title: "វគ្គសិក្សា Python មេរៀនទី៤ - Loop",
+        live: u.includes("live"),
         choices: [
-          { label: "1080p", height: 1080, container: "mp4", est_size: 412 * MB },
+          { label: "1080p", height: 1080, container: "mp4", est_size: u.includes("live") ? null : 412 * MB },
           { label: "720p", height: 720, container: "mp4", est_size: 198 * MB },
           { label: "480p", height: 480, container: "webm", est_size: 96 * MB },
           { label: "audio", height: null, container: "m4a", est_size: null },

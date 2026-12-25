@@ -66,6 +66,40 @@ async fn replace_takes_the_place_of_the_very_file_that_was_there() {
         assert_eq!(t.engine.run(&id, Unverified::Ask, None).await.unwrap().name, name);
         assert_eq!(sha_file(&t.dl.join(name)), gdm_fixture::expected_sha256(9, 200000));
     }
+    assert!(!std::fs::read_dir(&t.dl).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".gdm-old")), "nothing is left beside");
+    // the power went after the old file was taken aside: the next try uses the name and clears it
+    let id = add(fx.url("/file?size=200000&seed=7"), "other");
+    std::fs::rename(t.dl.join("other"), t.dl.join("other.gdm-old")).unwrap();
+    assert_eq!(t.engine.run(&id, Unverified::Ask, None).await.unwrap().name, "other");
+    assert!(!t.dl.join("other.gdm-old").exists());
+    // a file beside that has a second name is not taken for the one put aside
+    let id = add(fx.url("/file?size=200000&seed=9"), "other");
+    let old = t.dl.join("other.gdm-old");
+    std::fs::rename(t.dl.join("other"), &old).unwrap();
+    std::fs::hard_link(&old, t.dl.join("keep")).unwrap();
+    assert_eq!(t.engine.run(&id, Unverified::Ask, None).await.unwrap().name, "other");
+    assert!(old.exists());
+    std::fs::remove_file(&old).unwrap();
+    std::fs::remove_file(t.dl.join("keep")).unwrap();
+    // the power went when the new file had its name already: only the very file put aside goes (reconcile)
+    let home = gdm_core::fsx::Dir::open(&t.dl).unwrap();
+    std::fs::write(&old, b"old").unwrap();
+    let id_of = |p: &std::path::Path| {
+        let i = gdm_core::fsx::file_id(&std::fs::File::open(p).unwrap()).unwrap();
+        format!("{:08x}:{:016x}", i.0, i.1)
+    };
+    gdm_core::finalize::leftover(&home, "other", &id_of(&t.dl.join("other")));
+    assert!(old.exists());
+    gdm_core::finalize::leftover(&home, "other", &id_of(&old));
+    assert!(!old.exists() && t.dl.join("other").exists());
+    // the old file is in use: it stays, the new one gets another name
+    let id = add(fx.url("/file?size=200000&seed=9"), "file");
+    let held = std::fs::OpenOptions::new().write(true).open(t.dl.join("file")).unwrap();
+    let got = t.engine.run(&id, Unverified::Ask, None).await.unwrap().name;
+    #[cfg(windows)]
+    assert_eq!((got.as_str(), sha_file(&t.dl.join("file"))), ("file (1)", gdm_fixture::expected_sha256(9, 200000)));
+    let _ = got;
+    drop(held);
     let id = add(fx.url("/file?size=200000&seed=9"), "other");
     std::fs::remove_file(t.dl.join("other")).unwrap();
     std::fs::write(t.dl.join("other"), b"a new one of the user's").unwrap();

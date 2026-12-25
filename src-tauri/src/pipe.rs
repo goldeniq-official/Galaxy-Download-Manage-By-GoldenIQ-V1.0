@@ -134,7 +134,15 @@ pub fn serve(app: Arc<App>, rt: tauri::async_runtime::RuntimeHandle) -> Result<(
                     Ok(()) => match serde_json::from_slice::<Envelope>(&buf[..n as usize]) {
                         // the engine validates again: the bridge is not a security boundary (B-08)
                         Ok(env) if env.msg.validate().is_ok() && (!matches!(env.msg, Msg::Cli { .. }) || client_is_gdm(h)) => {
-                            let (a, m, o) = (app.clone(), env.msg, env.origin);
+                            let (a, mut m, o) = (app.clone(), env.msg, env.origin);
+                            if let Msg::Hello { browser, .. } = &mut m {
+                                // a fork calls itself Chrome: the program that started the bridge says which it is
+                                let mut pid = 0;
+                                let _ = windows::Win32::System::Pipes::GetNamedPipeClientProcessId(h, &mut pid);
+                                if let Some(k) = gdm_bridge::added::started_by(&gdm_bridge::added::load(&a.data), pid) {
+                                    *browser = k;
+                                }
+                            }
                             let reply = rt.block_on(async move { handle(&a, &o, m).await });
                             // B-09 crash-window test only: hold the reply after the job exists (never set in use)
                             if let Some(ms) = std::env::var("GDM_TEST_REPLY_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
@@ -254,7 +262,7 @@ fn status(app: &App) -> Value {
 pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
     match m {
         Msg::Hello { browser, .. } => {
-            app.browser_seen(browser.chars().take(32).collect());
+            app.browser_seen(browser.chars().take(if browser.starts_with("exe:") { 1024 } else { 32 }).collect());
             let s = lock(&app.settings).clone();
             json!({"ok": true, "ver": env!("CARGO_PKG_VERSION"), "catch": {
                 "enabled": s.catch_enabled, "mode": s.catch_mode, "exts": s.catch_exts, "min_kb": s.catch_min_kb, "skip": s.catch_skip,

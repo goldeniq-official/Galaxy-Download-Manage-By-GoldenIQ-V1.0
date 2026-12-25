@@ -14,7 +14,7 @@ async fn live_progress_pause_resume_hash_ok() {
     let a = Fixture::start("127.0.0.1:0").await;
     let t = engine("g6p", quick());
     let (size, seed) = (32 * MIB, 61);
-    let id = t.engine.add(t.job(&a.url(&format!("/file?size={size}&seed={seed}&rate=8000000")))).unwrap();
+    let id = t.engine.add(t.job(&a.url(&format!("/file?size={size}&seed={seed}&rate=2000000")))).unwrap();
     let live = Arc::new(Live::default());
     let run = t.engine.run_live(&id, Unverified::Ask, None, Some(live.clone()));
     // pause = drop the future after some progress

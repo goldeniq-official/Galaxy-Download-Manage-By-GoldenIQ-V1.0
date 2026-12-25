@@ -598,7 +598,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
         {
           items: items([
             list.some((j) => !isActive(j) && !isDone(j)) && { label: t("act.resume"), onClick: () => resume(target) },
-            list.some(isActive) && { label: t("act.pause"), onClick: () => pause(target) },
+            list.some(isActive) && { label: one && live[r.id]?.rec ? t("act.stopSave") : t("act.pause"), onClick: () => pause(target) },
           ]),
         },
         {

@@ -267,16 +267,21 @@ impl Dir {
     }
 
     pub fn delete(&self, leaf: &str) -> Result<(), FsError> {
-        use windows::Wdk::Storage::FileSystem::{FileDispositionInformation, NtSetInformationFile};
         let f = self.nt_open(leaf, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, false)?;
-        let mut iosb = IO_STATUS_BLOCK::default();
-        let yes: u8 = 1; // FILE_DISPOSITION_INFORMATION { BOOLEAN DeleteFile }
-        let st = unsafe { NtSetInformationFile(HANDLE(f.as_raw_handle()), &mut iosb, &yes as *const u8 as _, 1, FileDispositionInformation) };
-        if st.0 == 0 {
-            Ok(())
-        } else {
-            Err(FsError::Io(format!("delete {leaf:?}: NTSTATUS {:#010x}", st.0 as u32)))
-        }
+        delete_open(&f, self, leaf)
+    }
+}
+
+/// delete an open file (opened with DELETE access) through its handle: no other file can be the one that goes
+pub fn delete_open(f: &File, _dir: &Dir, leaf: &str) -> Result<(), FsError> {
+    use windows::Wdk::Storage::FileSystem::{FileDispositionInformation, NtSetInformationFile};
+    let mut iosb = IO_STATUS_BLOCK::default();
+    let yes: u8 = 1; // FILE_DISPOSITION_INFORMATION { BOOLEAN DeleteFile }
+    let st = unsafe { NtSetInformationFile(HANDLE(f.as_raw_handle()), &mut iosb, &yes as *const u8 as _, 1, FileDispositionInformation) };
+    if st.0 == 0 {
+        Ok(())
+    } else {
+        Err(FsError::Io(format!("delete {leaf:?}: NTSTATUS {:#010x}", st.0 as u32)))
     }
 }
 

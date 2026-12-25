@@ -76,7 +76,14 @@ read in the same process 0.17 s). That gate is the AV rule (N-05), not GDM code.
 
 When the third connection brings at least 1.35 times the speed, all of them start at once. Loopback, SSD:
 4 MB/s per connection 10.26 -> 9.99 s; 25 MB/s per connection 5.77 -> 5.56 s; unthrottled 1.28 -> 1.32 s (three
-connections in both, noise). Not measured on an HDD, nor against IDM again.
+connections in both, noise). Not measured on an HDD.
+
+## Ramp, third step (2026-12-26), and IDM again
+
+The first look comes after half a second instead of a whole one, and again when the third connection clearly brings
+more; anything less clear is still judged after the whole second. Against IDM 6.43.21 in Windows Sandbox (5 counted
+pairs each, median of GDM/IDM): 1 GB 1.01, 100 Mbit/s 1.00, 4 MB/s per connection 1.01 (was 0.96), 25 MB/s per
+connection 0.99 (was 0.93), 5 MB file 1.31; geometric mean 1.058. Same server, a virtual machine: not the Internet.
 
 ## Decided not to do (lead, 2026-12-11)
 

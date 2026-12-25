@@ -142,6 +142,14 @@ fn nmh_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"GDM\nmh")
 }
 
+/// the registry folders of the browsers the user added (added.rs); the list is in GDM's own data folder
+#[cfg(windows)]
+fn added_keys() -> Vec<String> {
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("GoldenIQ.GalaxyDownloadManager");
+    let known = |k: &String| KEYS.iter().any(|(o, _)| o.eq_ignore_ascii_case(k));
+    gdm_bridge::added::load(&dir).into_iter().flat_map(|a| a.keys).filter(|k| !known(k)).collect()
+}
+
 #[cfg(windows)]
 fn reg_set_default(key: &str, value: &str) -> Result<(), String> {
     use windows::Win32::System::Registry::*;
@@ -175,6 +183,9 @@ fn register() -> Result<(), String> {
         let file = dir.join(if *ff { "firefox.json" } else { "chromium.json" });
         reg_set_default(&format!(r"{key}\{HOST}"), &file.display().to_string())?;
     }
+    for key in added_keys() {
+        reg_set_default(&format!(r"{key}\{HOST}"), &dir.join("chromium.json").display().to_string())?;
+    }
     println!("registered {} browser keys -> {}", KEYS.len(), dir.display());
     Ok(())
 }
@@ -182,6 +193,9 @@ fn register() -> Result<(), String> {
 #[cfg(windows)]
 fn unregister() {
     let n = KEYS.iter().filter(|(k, _)| reg_delete(&format!(r"{k}\{HOST}"))).count();
+    for k in added_keys() {
+        reg_delete(&format!(r"{k}\{HOST}"));
+    }
     let _ = std::fs::remove_dir_all(nmh_dir());
     remove_wake_tasks();
     println!("unregistered ({n} keys removed)");

@@ -29,6 +29,7 @@ pub const EDGE_ID: &str = ""; // Edge Add-ons
 pub const FIREFOX_IDS: &[&str] = &["gdm@goldeniq.dev"]; // fixed in the manifest, AMO keeps it
 pub const AMO_LISTED: bool = false; // true once the Firefox add-on is published on AMO
 
+pub mod added;
 pub mod browsers;
 
 pub fn chrome_ids() -> impl Iterator<Item = &'static str> {

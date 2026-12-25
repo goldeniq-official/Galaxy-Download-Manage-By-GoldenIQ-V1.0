@@ -27,7 +27,7 @@ export interface Row {
   qpos: number | null;
   retries: number;
 }
-export interface Live { id: string; done: number; total: number; speed: number; conns: number; segs: [number, number, number][]; resumable: boolean }
+export interface Live { id: string; done: number; total: number; speed: number; conns: number; segs: [number, number, number][]; resumable: boolean; rec?: boolean }
 export interface Toast { n: number; kind: string; id: string; name: string; dangerous: boolean }
 export interface UpdateStatus { state: string; version: string | null; security: boolean; notes_km: string | null; notes_en: string | null; error: string | null }
 /** popups: jobs shown in a download window (dl-*), the main window's Info dialog skips them;
@@ -98,10 +98,10 @@ export interface Candidate { url: string; check: RefreshCheck | null; error: str
 export interface SiteLogin { id: string; prefix: string; user: string }
 export interface MediaChoice { label: string; height: number | null; container: string; est_size: number | null }
 export interface MediaSub { name: string; lang: string; auto: boolean }
-export interface Probe { token: string; title: string; choices: MediaChoice[]; subs: MediaSub[] }
+export interface Probe { token: string; title: string; live?: boolean; choices: MediaChoice[]; subs: MediaSub[] }
 export interface Detail { url: string; final_url: string | null; referrer: string | null; dir: string; sha256: string | null; segments: [number, number, number][]; history: [string, string | null][]; secs: number | null; limit_kbps: number; after: string }
 /** available: GDM can add its extension there today (false = no store item yet: "coming soon") */
-export interface Browser { key: string; name: string; installed: boolean; connected: boolean; available: boolean }
+export interface Browser { key: string; name: string; installed: boolean; connected: boolean; available: boolean; added?: boolean }
 export interface FolderCheck { fs: string; free: number; dir: string }
 
 type Args = Record<string, unknown>;
@@ -154,6 +154,8 @@ export const api = {
   openLink: (key: string) => call<void>("open_link", { key }),
   addExtension: (browser: string) => call<string | null>("add_extension", { browser }),
   browsers: () => call<Browser[]>("browsers"),
+  browserAdd: () => call<boolean>("browser_add"),
+  browserForget: (browser: string) => call<void>("browser_forget", { browser }),
   updateCheck: () => call<void>("update_check"),
   updateRestart: () => call<void>("update_restart"),
   // G7: queues + scheduler (F08), import/export/batch (I-0x), refresh address, logins, proxy, sounds, video (F07)

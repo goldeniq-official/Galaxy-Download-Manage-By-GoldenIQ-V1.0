@@ -455,14 +455,14 @@ function ViewB({ r }: { r: Row }) {
     <>
       <Head r={r} meta={meta} />
       <div className="prow end pfig">
-        <div className="pbig">{pct}%</div>
-        <div className="meta pof">{t("pop.of", { a: bytes(done), b: bytes(total || null) })}</div>
+        <div className="pbig">{l?.rec ? bytes(done) : `${pct}%`}</div>
+        <div className="meta pof">{l?.rec ? t("st.recording") : t("pop.of", { a: bytes(done), b: bytes(total || null) })}</div>
         <span className="sp" />
         <div className="pcol right">
           {running && l ? (
             <>
               <div className="pspd num">{speed(l.speed)}</div>
-              <div className="meta">{t("pop.left", { t: eta(t, total - done, l.speed) })}</div>
+              {!l.rec && <div className="meta">{t("pop.left", { t: eta(t, total - done, l.speed) })}</div>}
             </>
           ) : (
             <>
@@ -561,8 +561,8 @@ function ViewB({ r }: { r: Row }) {
           {t("info.cancel")}
         </button>
         <button type="button" className="fx btn btn-s" onClick={() => void (running ? api.pause(r.id) : api.start(r.id))}>
-          <Icon n={running ? "pause" : "play"} />
-          {running ? t("act.pause") : t("act.resume")}
+          <Icon n={l?.rec ? "check" : running ? "pause" : "play"} />
+          {l?.rec ? t("act.stopSave") : running ? t("act.pause") : t("act.resume")}
         </button>
         <button type="button" className="fx btn btn-s" onClick={() => void api.popupClose()}>
           {t("pop.hide")}

@@ -102,6 +102,9 @@ pub struct Live {
     pub segs: std::sync::Mutex<Vec<[u64; 3]>>,
     /// the server answers byte ranges for this job (a pause can resume)
     pub ranged: std::sync::atomic::AtomicBool,
+    /// a live stream is being recorded: the user's pause ends it and saves it (`stop`)
+    pub rec: std::sync::atomic::AtomicBool,
+    pub stop: std::sync::atomic::AtomicBool,
 }
 
 pub type Checkpoint<'a> = &'a mut (dyn FnMut(&Snapshot) -> Result<(), Fail> + Send);
@@ -708,7 +711,12 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
                     ramp_t = Instant::now();
                     ramp_bytes = rx;
                 }
-                if !ramp_stopped && ramp_t.elapsed() >= Duration::from_secs(1) {
+                // half a second is enough for the first look and for a clear yes (the third connection's full share);
+                // anything less clear is judged after the whole second
+                let look = ramp_t.elapsed();
+                let early = look >= Duration::from_millis(500)
+                    && (ramp_base == 0.0 || (target == 3 && (rx - ramp_bytes) as f64 / look.as_secs_f64() >= ramp_base * 1.35));
+                if !ramp_stopped && (early || look >= Duration::from_secs(1)) {
                     let speed = (rx - ramp_bytes) as f64 / ramp_t.elapsed().as_secs_f64();
                     if ramp_base == 0.0 || speed >= ramp_base * 1.10 {
                         let cap = cfg.cap.min(MAX_CONNS);

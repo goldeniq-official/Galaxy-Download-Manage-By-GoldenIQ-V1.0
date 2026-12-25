@@ -8,6 +8,8 @@
 //!     result has 1 video + 1 audio stream.
 //!  3. DASH (IDM parity): a real .mpd made by ffmpeg (SegmentTemplate, separate video and audio); yt-dlp lists the
 //!     fragments, GDM fetches init + segments itself, ffmpeg muxes, ffprobe sees 1 video + 1 audio.
+//!  6. a live stream: separate picture and sound that began at different segments, a pause in the middle, then the
+//!     user's pause = stop and save; the sound stays where it belongs.
 //!  4. HLS that is not MPEG-TS: fragmented MP4 pictures and bare AAC sound (both common today).
 use gdm_app::app::{lock, App};
 use gdm_app::components::{self, Component, ComponentFile};
@@ -462,6 +464,76 @@ async fn f07_real_components_hls_page_and_dash_pair() {
         let is = String::from_utf8_lossy(&out.stdout).to_string();
         assert!(is.contains(demux), "{} is really {is}", j.name);
     }
+
+    // 6. live
+    let hls = ["-f", "hls", "-hls_time", "1", "-hls_list_size", "0", "-hls_segment_filename"];
+    let src = ["-f", "lavfi", "-i", "testsrc=d=9:s=320x240:r=25", "-f", "lavfi", "-i", "sine=d=9"];
+    let v = ["-map", "0:v", "-c:v", "mpeg2video", "-g", "25"];
+    ffmpeg(&b, &gen, &[&src[..], &v, &hls, &["lv%d.ts", "lv.m3u8"]].concat());
+    ffmpeg(&b, &gen, &[&src[..], &["-map", "1:a", "-c:a", "aac"], &hls, &["la%d.ts", "la.m3u8"]].concat());
+    for i in 0..8 {
+        for k in ["lv", "la"] {
+            fx.add_blob(&format!("{k}{i}.ts"), std::fs::read(gen.join(format!("{k}{i}.ts"))).unwrap());
+        }
+    }
+    let window = |k: &str, r: std::ops::Range<usize>| {
+        let segs: String = r.clone().map(|i| format!("#EXTINF:1,\n{k}{i}.ts\n")).collect();
+        let t = format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{}\n{segs}", r.start);
+        fx.add_blob(&format!("live-{k}.m3u8"), t.into_bytes());
+    };
+    window("lv", 0..3);
+    window("la", 2..3);
+    let json = format!(
+        r#"{{"title":"On air","is_live":true,"formats":[
+          {{"format_id":"v1","ext":"mp4","url":"{}","protocol":"m3u8_native","vcodec":"mpeg2video","acodec":"none","height":240}},
+          {{"format_id":"a1","ext":"mp4","url":"{}","protocol":"m3u8_native","vcodec":"none","acodec":"mp4a.40.2"}}]}}"#,
+        fx.url("/static/live-lv.m3u8"),
+        fx.url("/static/live-la.m3u8")
+    );
+    let info = gdm_media::parse_info(&json).unwrap();
+    let choices = gdm_media::choices(&info);
+    let c = choices.iter().find(|c| c.video_id.is_some() && c.audio_id.is_some()).cloned().unwrap();
+    let p = gdm_app::media::Pending { page: fx.url("/static/page.html"), info, choices, lan_ok: true, private: false };
+    let id = a.media_add(&p, &c, None).unwrap();
+    let parts = gdm_app::media::parts_of(&a.engine, &id).unwrap();
+    let size = |f: &str| std::fs::metadata(parts.join(f)).map_or(0, |m| m.len());
+    let seg = |k: &str, r: std::ops::Range<usize>| r.map(|i| std::fs::metadata(gen.join(format!("{k}{i}.ts"))).unwrap().len()).sum::<u64>();
+    let has = |v: usize| size("video.ts") == seg("lv", 0..v) && size("audio.ts") == seg("la", 2..v);
+    macro_rules! wait {
+        ($what:expr, $ok:expr) => {
+            let t = std::time::Instant::now();
+            while !$ok {
+                assert!(t.elapsed() < std::time::Duration::from_secs(30), "{}: {:?}", $what, a.engine.job(&id));
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
+    }
+    a.start(&id, gdm_core::Unverified::Ask);
+    wait!("first window", has(3));
+    let l = a.live().into_iter().find(|l| l.id == id).unwrap();
+    assert!(l.rec && l.total == 0, "{l:?}");
+    a.pause(&id).await; // a queue's stop, or GDM closing
+    assert!(parts.exists());
+    window("lv", 1..5);
+    window("la", 1..5);
+    a.start(&id, gdm_core::Unverified::Ask);
+    wait!("second window", has(5));
+    window("lv", 4..7);
+    window("la", 4..7);
+    wait!("third window", has(7));
+    a.pause_user(&id).await; // [Stop and save]
+    wait!("saved", !a.is_running(&id));
+    let j = a.engine.job(&id).unwrap();
+    assert!(!parts.exists() && (j.state == "complete" || j.state == "unprotected"), "{j:?}");
+    let out = std::process::Command::new(b.join("ffprobe.exe"))
+        .args(["-v", "error", "-show_entries", "stream=codec_type,start_time,duration", "-of", "csv=p=0"])
+        .arg(std::path::Path::new(&j.dir).join(&j.name))
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).to_string();
+    let at = |k: &str| out.lines().find(|l| l.starts_with(k)).and_then(|l| l.split(',').nth(1)?.trim().parse::<f64>().ok()).unwrap();
+    assert!((at("audio") - at("video") - 2.0).abs() < 0.2, "the sound began two segments later: {out}");
+    eprintln!("live result {}: {out}", j.name);
     drop(a);
     let _ = std::fs::remove_dir_all(&d);
 }

@@ -942,6 +942,44 @@ test("v2 catch banner: no browser connected shows it, its button opens Settings 
   await expect(page.locator(".foot .banner", { hasText: "not being caught" })).toHaveCount(0);
 });
 
+test("a browser added by hand: shown in the list, taken off again; a program that is no browser says so", async ({ page }) => {
+  for (const lang of ["en", "km"] as const) {
+    await open(page, `scene=states&lang=${lang}`, 1100, 700);
+    await setSec(2)(page);
+    const row = page.locator(".opt", { hasText: ".exe" });
+    await row.locator("button").click();
+    const mine = page.locator(".opt", { hasText: "Cốc Cốc" });
+    await expect(mine).toBeVisible();
+    await mine.locator("button.btn-s").click();
+    await expect(mine).toContainText("chrome://extensions");
+    await mine.locator("button.chip").click();
+    await expect(mine).toHaveCount(0);
+    await open(page, `scene=states&badexe=1&lang=${lang}`, 1100, 700);
+    await setSec(2)(page);
+    await page.locator(".opt", { hasText: ".exe" }).locator("button").click();
+    const err = page.locator(".opt [role=alert]");
+    await expect(err).toContainText("Chromium");
+    expect(await err.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+  }
+});
+
+test("a live stream: the dialog says it records from now, the window shows no percent and stops and saves", async ({ page }) => {
+  await open(page, "scene=states&lang=en", 1100, 700);
+  await tasks(page, 1);
+  await page.locator(".modal input").fill("https://video.example.org/live");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".modal")).toContainText("records it from now");
+  await expect(page.locator(".modal button.btn-p")).toHaveText("Record");
+  for (const [lang, stop] of [["en", "Stop and save"], ["km", "ឈប់ ហើយរក្សាទុក"]]) {
+    await open(page, `w=dl&mockState=b&rec=1&lang=${lang}`, 520, 388);
+    await expect(page.locator(".pfig")).not.toContainText("%");
+    const b = page.locator("button", { hasText: stop });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+    await b.click();
+    await expect.poll(async () => (await calls(page, "job_pause")).length).toBe(1);
+  }
+});
+
 test("v2 open a moved file: the list says so and offers Remove; the download window asks on its own line", async ({ page }) => {
   await open(page, "scene=v2&lang=en&missing=1", 1120, 640);
   await page.locator(".row", { hasText: "podcast-episode-112.mp3" }).dblclick();
@@ -971,7 +1009,7 @@ test("video: a page the helper cannot read says in plain words what is wrong and
     await open(page, `scene=states&lang=${lang}`, 1100, 700);
     await tasks(page, 1);
     const err = page.locator(".modal .err-line");
-    for (const why of ["login", "site-refused", "offline", "geo", "gone", "drm", "live", "none", "outdated"]) {
+    for (const why of ["login", "site-refused", "offline", "geo", "gone", "drm", "live-other", "none", "outdated"]) {
       await page.locator(".modal input").fill("https://video.example.org/" + why);
       await expect(err).toBeEmpty();
       await page.keyboard.press("Enter");

@@ -40,6 +40,8 @@
     "allow-resume-all",
     "allow-open-link",
     "allow-browsers",
+    "allow-browser-add",
+    "allow-browser-forget",
     "allow-add-extension",
     "allow-update-check",
     "allow-update-restart",

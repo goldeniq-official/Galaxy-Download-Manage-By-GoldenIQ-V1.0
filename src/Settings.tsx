@@ -46,6 +46,8 @@ export function useBrowsers() {
   return b;
 }
 
+const WIN = navigator.userAgent.includes("Windows");
+
 function BrowserRows({ list }: { list: Browser[] }) {
   const { t } = useTranslation();
   // browser -> its extensions page, for browsers without a store item yet (GDM started it and showed the folder)
@@ -55,6 +57,9 @@ function BrowserRows({ list }: { list: Browser[] }) {
     if (!page) return;
     setGuided((x) => ({ ...x, [key]: page }));
   };
+  const [err, setErr] = useState("");
+  // the list itself is read again every 2 s (useBrowsers)
+  const run = (p: Promise<unknown>) => (setErr(""), void p.catch((e) => setErr(errText(e))));
   return (
     <>
       {list
@@ -81,8 +86,27 @@ function BrowserRows({ list }: { list: Browser[] }) {
                 {t("set.installExt")}
               </button>
             )}
+            {b.added && (
+              <button type="button" className="fx chip" aria-label={t("set.forgetB", { n: b.name })} data-tip={t("set.forgetB", { n: b.name })} onClick={() => run(api.browserForget(b.key))}>
+                <Icon n="x" />
+              </button>
+            )}
           </div>
         ))}
+      {WIN && (
+        <div className="opt">
+          <Icon n="plus" lg />
+          <span className="t">
+            <b>{t("set.otherB")}</b>
+            <small role={err ? "alert" : undefined} className={err ? "err-s" : undefined}>
+              {err ? t(`set.bErr.${err}`, { defaultValue: err }) : t("set.otherBS")}
+            </small>
+          </span>
+          <button type="button" className="fx btn btn-s" onClick={() => run(api.browserAdd())}>
+            {t("set.addB")}
+          </button>
+        </div>
+      )}
     </>
   );
 }

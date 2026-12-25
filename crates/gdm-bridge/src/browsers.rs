@@ -52,6 +52,18 @@ pub fn add_unpacked(browser: &str, dir: &std::path::Path) -> Option<&'static str
         _ => "chrome://extensions",
     };
     let exe = WIN.iter().find(|b| b.0 == browser).and_then(|b| find(b.2))?;
+    show_unpacked(&exe, page, dir)
+}
+
+/// is this .exe one GDM lists by itself?
+#[cfg(windows)]
+pub fn known(exe: &std::path::Path) -> bool {
+    WIN.iter().filter_map(|b| find(b.2)).any(|p| crate::norm(&p) == crate::norm(exe))
+}
+
+/// start the browser and show the extension folder, its extensions page copied
+#[cfg(windows)]
+pub fn show_unpacked(exe: &std::path::Path, page: &'static str, dir: &std::path::Path) -> Option<&'static str> {
     if !dir.join("manifest.json").is_file() {
         return None;
     }

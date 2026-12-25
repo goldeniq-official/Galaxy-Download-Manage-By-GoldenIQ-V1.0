@@ -49,6 +49,10 @@ pub enum Playlist {
         target_duration: Option<f64>,
         /// false = live: the caller asks the user for a duration.
         endlist: bool,
+        /// the first segment's media sequence number
+        seq0: u64,
+        /// one entry per segment: how many discontinuities the stream had before it
+        discs: Vec<u64>,
         /// First AES-128 key seen.
         encrypted: Option<Key>,
         /// one entry per segment: None = clear
@@ -135,6 +139,7 @@ pub fn parse_m3u8(text: &str, base: &Url) -> Result<Playlist, String> {
     let (mut keys, mut init_key, mut cur, mut seq0) = (Vec::new(), None, None::<(Url, Option<[u8; 16]>)>, 0u64);
     // byte ranges (RFC 8216 §4.3.2.2): the next segment's (length, offset); the last ranged segment's resource and end
     let (mut ranges, mut init_range, mut next_range, mut last_end) = (Vec::new(), None, None::<(u64, Option<u64>)>, None::<(Url, u64)>);
+    let (mut disc, mut discs) = (0u64, Vec::new());
     for l in lines {
         let (tag, rest) = l.split_once(':').unwrap_or((l, ""));
         match tag {
@@ -198,6 +203,8 @@ pub fn parse_m3u8(text: &str, base: &Url) -> Result<Playlist, String> {
             "#EXT-X-BYTERANGE" => next_range = Some(byterange(rest)?),
             "#EXT-X-TARGETDURATION" => target = rest.parse().ok(),
             "#EXT-X-MEDIA-SEQUENCE" => seq0 = rest.trim().parse().map_err(|_| "bad-playlist")?,
+            "#EXT-X-DISCONTINUITY-SEQUENCE" => disc = rest.trim().parse().map_err(|_| "bad-playlist")?,
+            "#EXT-X-DISCONTINUITY" => disc = disc.saturating_add(1),
             "#EXT-X-ENDLIST" => endlist = true,
             _ if l.starts_with('#') => {} // other tags and comments
             _ => {
@@ -224,6 +231,7 @@ pub fn parse_m3u8(text: &str, base: &Url) -> Result<Playlist, String> {
                     };
                     last_end = r.map(|(o, n)| (uri.clone(), o + n));
                     ranges.push(r);
+                    discs.push(disc);
                     keys.push(cur.as_ref().map(|(k, iv)| SegKey { uri: k.clone(), iv: iv.unwrap_or_else(|| u128::from(seq).to_be_bytes()) }));
                     segments.push(uri);
                 }
@@ -232,7 +240,9 @@ pub fn parse_m3u8(text: &str, base: &Url) -> Result<Playlist, String> {
     }
     match (variants.is_empty(), segments.is_empty() && init.is_none()) {
         (false, true) => Ok(Playlist::Master { variants }),
-        (true, _) => Ok(Playlist::Media { segments, init, target_duration: target, endlist, encrypted, keys, init_key, ranges, init_range }),
+        (true, _) => {
+            Ok(Playlist::Media { segments, init, target_duration: target, endlist, seq0, discs, encrypted, keys, init_key, ranges, init_range })
+        }
         (false, false) => Err("bad-playlist".into()),
     }
 }
@@ -280,8 +290,9 @@ mod tests {
         let Playlist::Media { segments, init, target_duration, endlist, encrypted, .. } = parse_m3u8(t, &base()).unwrap() else { panic!() };
         assert_eq!((segments.len(), target_duration, endlist, encrypted), (2, Some(6.0), true, None));
         assert_eq!(init.unwrap().as_str(), "https://cdn.example/v/init.mp4");
-        let live = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nlive1.ts\n";
-        assert!(matches!(parse_m3u8(live, &base()).unwrap(), Playlist::Media { endlist: false, .. }));
+        let live = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:9\n#EXT-X-DISCONTINUITY-SEQUENCE:2\n#EXTINF:4,\nlive1.ts\n#EXT-X-DISCONTINUITY\nlive2.ts\n";
+        let Playlist::Media { endlist: false, seq0: 9, discs, .. } = parse_m3u8(live, &base()).unwrap() else { panic!() };
+        assert_eq!(discs, [2, 3]);
     }
 
     #[test]

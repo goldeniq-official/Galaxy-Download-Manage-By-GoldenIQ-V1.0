@@ -1220,6 +1220,26 @@ await step("P", async () => {
   check("P8", !!xd, "and Explorer shows the extension folder", xd || explorerDirs().join(", "));
   rec("NOTE", "P8", "screen", shot("P8", "add-extension"));
   closeExplorer();
+  // "Add browser...": the program picked in Windows' dialog; the row turns "connected" when that very program's extension
+  // speaks to GDM (it calls itself Chrome), and goes away again
+  if (!BRANDED) {
+    check("P9", (await dialog("browser_add", {}, ["{ESC}"])) === false, "browser_add: Esc adds nothing");
+    const no = await dialog("browser_add", {}, ["C:\\Windows\\notepad.exe", "{ENTER}"]);
+    check("P9", no === "not-a-browser", "browser_add refuses a program that is no browser", JSON.stringify(no));
+    const yes = await dialog("browser_add", {}, [CHROME, "{ENTER}"]);
+    const mine = async () => (await inv("browsers")).find((x) => x.added);
+    const b0 = await mine();
+    check("P9", yes === true && b0?.installed && b0.available, "browser_add: the picked browser is in the list", JSON.stringify([yes, b0]));
+    await stopBrowser();
+    await startBrowser();
+    check("P9", !!(await until(async () => (await mine())?.connected, 40000, 1000)), "its extension's hello marks that row connected", JSON.stringify(await inv("browsers")));
+    const ap = await inv("add_extension", { browser: b0?.key ?? "" });
+    check("P9", ap === "chrome://extensions" && pwsh("Get-Clipboard") === ap, "add_extension works for it", ap);
+    await sleep(3000);
+    closeExplorer();
+    await inv("browser_forget", { browser: b0?.key ?? "" });
+    check("P9", !(await mine()), "browser_forget takes it off the list");
+  }
   check("P8", (await err(inv("open_link", { key: "nope" }))).includes("unknown link"), "open_link refuses an unknown key");
   // a Sandbox has no default browser: a stand-in for one is registered for http and https (HKCU, as a browser's own
   // setup does); it writes down the address Windows gives it

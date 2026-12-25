@@ -569,6 +569,8 @@ pub struct LiveView {
     pub conns: usize,
     pub segs: Vec<[u64; 3]>,
     pub resumable: bool,
+    /// a live stream is being recorded: pausing it stops and saves
+    pub rec: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -1035,6 +1037,7 @@ impl App {
                     conns: c.live.conns.load(Ordering::Relaxed),
                     segs: lock(&c.live.segs).clone(),
                     resumable: c.live.ranged.load(Ordering::Relaxed),
+                    rec: c.live.rec.load(Ordering::Relaxed),
                 }
             })
             .collect()
@@ -1355,7 +1358,16 @@ impl App {
 
     /// a pause the user asked for (button, Pause all, tray, quit): marked "User" so a running queue does not start
     /// it again by itself; any start clears the mark. Queue stop, quota and update pauses stay plain.
+    /// A live recording ends and is saved instead: what is on air meanwhile cannot be fetched later.
     pub async fn pause_user(self: &Arc<Self>, id: &str) {
+        if let Some(c) = lock(&self.runs).get(id).filter(|c| c.live.rec.load(Ordering::Relaxed) && c.live.written.load(Ordering::Relaxed) > 0) {
+            c.live.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        self.pause_marked(id).await;
+    }
+
+    async fn pause_marked(self: &Arc<Self>, id: &str) {
         self.pause(id).await;
         if self.engine.job(id).is_ok_and(|j| j.state == "paused" && j.error_code.is_none()) {
             let _ = lock(&self.engine.store).set_state(id, "paused", Some("User"));
@@ -1371,6 +1383,14 @@ impl App {
             self.start(&id, Unverified::Ask);
         }
         Ok(())
+    }
+
+    /// GDM closes: everything stops at once and stays "paused by the user", a recording too (Resume goes on)
+    pub async fn pause_quit(self: &Arc<Self>) {
+        let ids: Vec<String> = lock(&self.runs).keys().cloned().collect();
+        for id in ids {
+            self.pause_marked(&id).await;
+        }
     }
 
     pub async fn pause_all(self: &Arc<Self>, user: bool) {

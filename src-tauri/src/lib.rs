@@ -14,6 +14,7 @@ pub mod ftp;
 pub mod grabproj;
 pub mod hook;
 pub mod import;
+pub mod live;
 pub mod media;
 pub mod offline;
 pub mod os;
@@ -1621,8 +1622,15 @@ fn open_link(key: String) -> R<()> {
 /// "Install extension" for one browser: Some(extensions page) = no store item yet, GDM started the browser and
 /// showed the bundled extension folder (with the page copied; the UI shows the steps); None = it opened the store.
 #[tauri::command]
-fn add_extension(browser: String) -> R<Option<&'static str>> {
+fn add_extension(app: A, browser: String) -> R<Option<&'static str>> {
     let dir = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("extension");
+    #[cfg(windows)]
+    if let Some(b) = gdm_bridge::added::load(&app.data).into_iter().find(|b| !b.hidden && !b.firefox && b.key() == browser) {
+        if let Some(page) = gdm_bridge::browsers::show_unpacked(&b.exe, "chrome://extensions", &dir) {
+            return Ok(Some(page));
+        }
+    }
+    let _ = &app;
     if let Some(page) = gdm_bridge::browsers::add_unpacked(&browser, &dir) {
         return Ok(Some(page));
     }
@@ -1631,8 +1639,10 @@ fn add_extension(browser: String) -> R<Option<&'static str>> {
 
 #[derive(Serialize)]
 struct Browser {
-    key: &'static str,
-    name: &'static str,
+    key: String,
+    name: String,
+    /// added by the user: can be taken off the list again
+    added: bool,
     installed: bool,
     connected: bool,
     available: bool,
@@ -1644,13 +1654,79 @@ fn browsers(app: A) -> Vec<Browser> {
     os::browsers()
         .into_iter()
         .map(|(key, name, installed)| Browser {
-            key,
-            name,
+            key: key.into(),
+            name: name.into(),
+            added: false,
             installed,
             connected: seen.contains_key(key),
             available: gdm_bridge::browsers::available(key),
         })
+        .chain(gdm_bridge::added::load(&app.data).into_iter().filter(|b| !b.hidden).map(|b| Browser {
+            connected: seen.contains_key(&b.key()),
+            available: gdm_bridge::browsers::available(if b.firefox { "firefox" } else { "chrome" }),
+            installed: b.exe.is_file(),
+            key: b.key(),
+            name: b.name,
+            added: true,
+        }))
         .collect()
+}
+
+/// IDM's "Add Browser...": the user picks the browser's program in Windows' own dialog. false = the dialog was closed
+#[tauri::command]
+async fn browser_add(app: A<'_>) -> R<bool> {
+    #[cfg(windows)]
+    {
+        let start = std::env::var_os("ProgramFiles").map(std::path::PathBuf::from).unwrap_or_default();
+        let Some(exe) = os::pick_file(&start, "EXE", "*.exe") else { return Ok(false) };
+        browser_add_exe(app.inner(), &exe)?;
+        register_bridge();
+        Ok(true)
+    }
+    #[cfg(unix)]
+    {
+        let _ = app;
+        Err("not-supported".into())
+    }
+}
+
+#[cfg(windows)]
+pub fn browser_add_exe(app: &App, exe: &std::path::Path) -> R<()> {
+    use gdm_bridge::added;
+    if gdm_bridge::browsers::known(exe) {
+        return Err("browser-known".into());
+    }
+    let b = added::identify(exe, added::product_name(exe))?;
+    let mut v = added::load(&app.data);
+    v.retain(|x| x.key() != b.key());
+    if v.iter().filter(|x| !x.hidden).count() >= 20 {
+        return Err("too-many".into());
+    }
+    v.push(b);
+    added::save(&app.data, &v)
+}
+
+#[tauri::command]
+fn browser_forget(app: A, browser: String) -> R<()> {
+    let mut v = gdm_bridge::added::load(&app.data);
+    v.iter_mut().filter(|b| b.key() == browser).for_each(|b| b.hidden = true);
+    gdm_bridge::added::save(&app.data, &v)
+}
+
+/// GDM writes the browsers' native-messaging entries itself on every start (idempotent): macOS / Linux have no per-user
+/// installer step, and on Windows a failed NSIS step (it ignores the exit code) was never repaired, so no browser could
+/// reach GDM. A debug bridge refuses to register (main.rs). A run on a GDM_DATA folder (tests, a second copy) leaves the
+/// browsers pointing at the installed copy.
+fn register_bridge() {
+    let bridge = format!("gdm-bridge{}", std::env::consts::EXE_SUFFIX);
+    if let Some(b) = std::env::current_exe().ok().filter(|_| std::env::var_os("GDM_DATA").is_none()).and_then(|e| e.parent().map(|d| d.join(&bridge)))
+    {
+        let mut c = std::process::Command::new(b);
+        c.arg("register").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+        let _ = c.spawn();
+    }
 }
 
 #[tauri::command]
@@ -2035,7 +2111,7 @@ fn quit(h: &AppHandle, app: Arc<App>) {
         if lock(&STAGED).is_some() {
             install_update(&app).await; // §07: "on quit" installs a staged update
         }
-        app.pause_all(true).await;
+        app.pause_quit().await;
         h.exit(0);
     });
 }
@@ -2192,6 +2268,8 @@ GDM cannot open its data and will close.
             open_link,
             add_extension,
             browsers,
+            browser_add,
+            browser_forget,
             update_check,
             update_restart,
             queue_list,
@@ -2275,20 +2353,7 @@ GDM cannot open its data and will close.
             }
             // the wake tasks too: an uninstall removes them, and a task an older GDM wrote had a 5 minute limit
             os::sync_wake_tasks(&[], &lock(&app.settings).queues.clone());
-            // GDM writes the browsers' native-messaging entries itself on every start (idempotent): macOS / Linux
-            // have no per-user installer step, and on Windows a failed NSIS step (it ignores the exit code) was never
-            // repaired, so no browser could reach GDM. A debug bridge refuses to register (main.rs). A run on a
-            // GDM_DATA folder (tests, a second copy) leaves the browsers pointing at the installed copy.
-            let bridge = format!("gdm-bridge{}", std::env::consts::EXE_SUFFIX);
-            if let Some(b) =
-                std::env::current_exe().ok().filter(|_| std::env::var_os("GDM_DATA").is_none()).and_then(|e| e.parent().map(|d| d.join(&bridge)))
-            {
-                let mut c = std::process::Command::new(b);
-                c.arg("register").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-                #[cfg(windows)]
-                std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
-                let _ = c.spawn();
-            }
+            register_bridge();
             let tray_menu = Menu::with_items(&h, &[&MenuItem::with_id(&h, "open", "GDM", true, None::<&str>)?])?;
             let a2 = app.clone();
             TrayIconBuilder::with_id("gdm")

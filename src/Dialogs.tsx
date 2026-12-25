@@ -551,6 +551,7 @@ function VideoDialog({ initial, auto, priv }: { initial?: string; auto?: boolean
           <span className="lab clip1" data-tip-overflow data-tip={pr.title}>
             {pr.title}
           </span>
+          {pr.live && <div className="meta">{t("vid.live")}</div>}
           <div className="batch grow" role="radiogroup" aria-label={t("vid.quality")}>
             {pr.choices.map((c, i) => (
               <button key={i} type="button" className="fx check" role="radio" aria-checked={pick === i} onClick={() => setPick(i)}>
@@ -558,7 +559,7 @@ function VideoDialog({ initial, auto, priv }: { initial?: string; auto?: boolean
                 <span className="clip1">
                   {c.label === "audio" ? t("vid.audio") : c.label === "best" ? t("vid.best") : c.label} · {c.container}
                 </span>
-                <span className="num">{c.est_size ? "≈ " + bytes(c.est_size) : t("vid.unknown")}</span>
+                <span className="num">{c.est_size ? "≈ " + bytes(c.est_size) : pr.live ? "" : t("vid.unknown")}</span>
               </button>
             ))}
           </div>
@@ -583,7 +584,7 @@ function VideoDialog({ initial, auto, priv }: { initial?: string; auto?: boolean
           {t("info.cancel")}
         </button>
         <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!pr} onClick={() => void start()}>
-          {t("vid.go")}
+          {pr?.live ? t("vid.record") : t("vid.go")}
         </button>
       </div>
     </Modal>

@@ -30,6 +30,8 @@ const COMMANDS: &[&str] = &[
     "resume_all",
     "open_link",
     "browsers",
+    "browser_add",
+    "browser_forget",
     "add_extension",
     "update_check",
     "update_restart",

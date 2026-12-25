@@ -10,6 +10,8 @@
 - **Smart Folders:** GDM ស្គាល់ប្រភេទឯកសារជាង 2,000 ហើយដាក់ឯកសារចូល folder ត្រឹមត្រូវដោយខ្លួនឯង។ អ្នកកែ ឬបង្កើត folder ថ្មីបាន។
 - **Extension:** ចាប់គ្រប់ប្រភេទឯកសារ, ប៊ូតុងលើវីដេអូ និងសំឡេង, ទាញ link ដែលបានជ្រើសទាំងអស់ម្ដង។
 - **វីដេអូ:** ផ្អាក បន្ត និងទាញច្រើនផ្នែកស្របគ្នាបាន រួមទាំងវីដេអូ stream។ បើទំព័រមួយអានមិនបាន GDM ប្រាប់មូលហេតុ និងអ្វីដែលត្រូវធ្វើ។
+- **ការផ្សាយផ្ទាល់ (HLS):** ថតពីពេលអ្នកចុច រហូតដល់វាចប់ ឬអ្នកចុច "ឈប់ ហើយរក្សាទុក"។ ផ្អាកដោយការបិទ GDM ហើយបន្តវិញបាន (ផ្នែកដែលផ្សាយចន្លោះនោះបាត់)។
+- **Browser ផ្សេងទៀត:** Settings › Browsers › "បន្ថែម browser…" សម្រាប់ browser ណាមួយដែលបង្កើតពី Chromium។
 - **បញ្ជី:** រត់រលូនទោះមានការទាញយករាប់លាន, ជ្រើសជួរឈរ, អូសឯកសារចូល queue។
 - **ថ្មីទៀត:** មើលមាតិកាឯកសារ .zip មុនទាញ, "បើកជាមួយ…", គោលដៅទម្លាក់ link លើអេក្រង់, ប៉ារ៉ាម៉ែត្រសម្រាប់កម្មវិធីកម្ចាត់មេរោគ។
 - **ឯកសារដែលទាញរួច:** ផ្លាស់ទី ឬប្ដូរឈ្មោះ, ទាញម្ដងទៀត, "បើកជាមួយ…" និងអូសចេញពីបញ្ជីទៅ Explorer ឬកម្មវិធីផ្សេង។
@@ -41,11 +43,12 @@
 ## ដែនកំណត់ដែលដឹងរួច
 
 1. **គ្មានហត្ថលេខា Authenticode** ដូច្នេះ SmartScreen អាចព្រមាន។ ផ្ទៀងផ្ទាត់ដោយ `SHA256SUMS.txt` និង `gh attestation verify`។
-2. **ល្បឿនធៀប IDM 6.43.21** វាស់តែក្នុង Windows Sandbox ជាមួយ server ក្នុងម៉ាស៊ីន៖ ជាមធ្យមស្មើគ្នា (1.04), លឿនជាងពេលឯកសារតូច, យឺតជាង 4-7% ពេល server កំណត់ល្បឿនក្នុងមួយ connection។ មិនទាន់វាស់លើ Internet ពិតទេ។
+2. **ល្បឿនធៀប IDM 6.43.21** វាស់តែក្នុង Windows Sandbox ជាមួយ server ក្នុងម៉ាស៊ីន៖ ស្មើគ្នាលើ 4 ក្នុង 5 តេស្ត និងលឿនជាង 31% ពេលឯកសារតូច (មធ្យម 1.06)។ មិនទាន់វាស់លើ Internet ពិតទេ។
 3. Extension មិនទាន់នៅក្នុង Chrome Web Store, Edge Add-ons ឬ Firefox Add-ons ទេ។
 4. បានសាកលើម៉ាស៊ីនពិតតែ Windows 11 x64។ Windows 10, ARM64, macOS និង Linux ជា preview។ macOS មិនទាន់ notarize (បើកម្ដង រួច System Settings › Privacy & Security › Open Anyway)។
 5. ការបើកកុំព្យូទ័រពីដេកតាមម៉ោង queue និងការដាច់ភ្លើង មិនទាន់សាកលើម៉ាស៊ីនពិត។
-6. Update ដំឡើងជំនួសកំណែចាស់ ហើយមិនត្រឡប់ទៅកំណែមុនដោយស្វ័យប្រវត្តិទេ។
+6. ការផ្សាយផ្ទាល់ដែលមិនមែន HLS មិនអាចថតបានទេ។ បើការផ្សាយ fMP4 ប្ដូរការកំណត់រូបភាពកណ្ដាលទី (ឧ. ពាណិជ្ជកម្ម) GDM បញ្ឈប់ ហើយរក្សាទុកអ្វីដែលថតបាន។
+7. Update ដំឡើងជំនួសកំណែចាស់ ហើយមិនត្រឡប់ទៅកំណែមុនដោយស្វ័យប្រវត្តិទេ។
 
 <a id="english"></a>
 ## English
@@ -58,6 +61,8 @@ Your downloads and settings from 1.0.0 are kept. If you loaded the extension by 
 - **Smart Folders:** GDM knows more than 2,000 file types and puts each file in the right folder by itself. You can edit the folders or add your own.
 - **Extension:** catches every file type, shows a button on video and audio, and downloads all the links in a selection at once.
 - **Video:** downloads can be paused and resumed, and fetch several parts in parallel, streams included. When a page cannot be read, GDM says why and what to do.
+- **Live streams (HLS):** recorded from the moment you press Record until the stream ends or you press "Stop and save". If GDM is closed meanwhile, Resume goes on (what was on air in between is missing).
+- **Another browser:** Settings › Browsers › "Add browser…" takes any browser made from Chromium.
 - **List:** stays smooth with millions of downloads; choose the columns; drag files into a queue.
 - **Also new:** look inside a .zip before downloading it, "Open with…", an on-screen drop target for links, and your own parameters for the virus scanner.
 - **Finished files:** move or rename, download again, "Open with…", and drag them from the list to Explorer or another app.
@@ -89,8 +94,9 @@ Your downloads and settings from 1.0.0 are kept. If you loaded the extension by 
 ### Known limitations
 
 1. **No Authenticode signature**, so SmartScreen may warn. Check `SHA256SUMS.txt` and `gh attestation verify`.
-2. **Speed against IDM 6.43.21** was measured only in Windows Sandbox with a server on the same PC: equal on average (1.04), faster for small files, 4-7% slower where a server limits each connection. Not yet measured on the real Internet.
+2. **Speed against IDM 6.43.21** was measured only in Windows Sandbox with a server on the same PC: equal in 4 of 5 tests and 31% faster for small files (1.06 on average). Not yet measured on the real Internet.
 3. The extension is not yet in the Chrome Web Store, Edge Add-ons or Firefox Add-ons.
 4. Only Windows 11 x64 has been tested on real machines. Windows 10, ARM64, macOS and Linux are previews. macOS is not notarized (open it once, then System Settings › Privacy & Security › Open Anyway).
 5. Waking the computer for a queue's schedule, and power loss, have not been tested on real machines.
-6. Updates install in place, with no automatic return to the previous version.
+6. Live streams that are not HLS cannot be recorded. When an fMP4 stream changes its picture settings on the way (an advertisement, for example), GDM ends the recording and saves what it has.
+7. Updates install in place, with no automatic return to the previous version.

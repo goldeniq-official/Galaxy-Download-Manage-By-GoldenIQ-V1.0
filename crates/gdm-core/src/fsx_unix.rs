@@ -156,6 +156,11 @@ impl Dir {
     }
 }
 
+/// delete an open file (Windows does it through the handle; here by its name)
+pub fn delete_open(_f: &File, dir: &Dir, leaf: &str) -> Result<(), FsError> {
+    dir.delete(leaf)
+}
+
 /// every symlink on the way is the system's own (macOS /var, /tmp, /etc -> /private/...): owned by root, in a
 /// folder only root can change, and never the destination itself. Like an 8.3 name on Windows, it is the same
 /// folder by another name; nobody but root can point it elsewhere (outside the threat model). Any other link
@@ -234,6 +239,9 @@ pub fn rename(f: &File, dir: &Dir, from: &str, leaf: &str, replace: bool) -> Res
 /// a finished file to another place; another disk = a copy, then the old one goes
 pub fn move_file(from: &Path, to: &Path) -> Result<(), FsError> {
     let e = |x: std::io::Error| FsError::Io(x.to_string());
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(FsError::Exists); // as on Windows: never over a file that is there
+    }
     match std::fs::rename(from, to) {
         Err(x) if x.kind() == std::io::ErrorKind::CrossesDevices => {
             if let Err(x) = std::fs::copy(from, to) {
