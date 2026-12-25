@@ -203,7 +203,7 @@ export const api = {
   componentsState: () => call<{ ytdlp: boolean; ffmpeg: boolean }>("components_state"),
   /** the helpers updated or installed now; empty = already up to date */
   componentsInstall: () => call<string[]>("components_install"),
-  mediaProbe: (url: string, auto = false) => call<Probe>("media_probe", auto ? { url, auto } : { url }),
+  mediaProbe: (url: string, auto = false, priv = false) => call<Probe>("media_probe", { url, ...(auto ? { auto } : {}), ...(priv ? { private: true } : {}) }),
   /** sub: an index into the probe's subtitle tracks, put into the video file */
   mediaStart: (token: string, choice: number, sub?: number) => call<void>("media_start", sub == null ? { token, choice } : { token, choice, sub }),
   categoryPickDir: (id: string, clear: boolean) => call<string | null>("category_pick_dir", { id, clear }),

@@ -689,6 +689,19 @@ test("Download video pressed while a dialog is open: that dialog stays, the ask 
   expect(await calls(page, "media_probe")).toEqual([{ url: "https://video.example.org/watch?v=abc", auto: true }]);
 });
 
+test("Download video pressed in a private window: its look-up says so, at once and from the toast", async ({ page }) => {
+  const want = [{ url: "https://video.example.org/watch?v=abc", auto: true, private: true }];
+  await open(page, "scene=states&lang=en&videoask=2&priv=1", 1100, 700);
+  await expect(page.locator(".modal [role=radio]")).toHaveCount(4);
+  expect(await calls(page, "media_probe")).toEqual(want);
+  await open(page, "scene=info&lang=en&videoask=4&priv=1", 1100, 700);
+  await expect(page.locator(".toast")).toContainText("https://video.example.org/watch?v=abc");
+  await expect(page.locator(".toast")).not.toContainText("private:");
+  await page.keyboard.press("Escape");
+  await page.locator(".toast button", { hasText: "Choose quality" }).click();
+  await expect.poll(() => calls(page, "media_probe")).toEqual(want);
+});
+
 test("main title bar shows the version like About (owner 2026-12-23)", async ({ page }) => {
   await open(page, "scene=states&lang=en", 1100, 700);
   const v = JSON.parse(fs.readFileSync("package.json", "utf8")).version;

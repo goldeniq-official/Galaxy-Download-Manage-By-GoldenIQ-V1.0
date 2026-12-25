@@ -221,7 +221,7 @@ if (P.get("videolink") === "1") toastsOut.push({ n: 2, kind: "video-link", id: "
 if (P.get("bproxy") === "1") toastsOut.push({ n: 3, kind: "browser-proxy", id: "bp1", name: "HTTP 127.0.0.1:8080", dangerous: false });
 // videoask=N: "Download video" pressed in the browser, the one-shot nav the N-th tick reads (the backend takes it once)
 let ticks = 0;
-const navOnce = () => (++ticks === Number(P.get("videoask") ?? 0) ? "video:https://video.example.org/watch?v=abc" : null);
+const navOnce = () => (++ticks === Number(P.get("videoask") ?? 0) ? `video:${P.get("priv") ? "private:" : ""}https://video.example.org/watch?v=abc` : null);
 // the mockups' numbers: 9.2 MB/s while A waits; B at 47 % with 8 connections at 9.8 MB/s
 const POP_FILL = [100, 92, 71, 64, 40, 22, 9, 0];
 function popLive(j: Row) {

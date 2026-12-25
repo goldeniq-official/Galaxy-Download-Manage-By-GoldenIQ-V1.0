@@ -62,7 +62,7 @@ export function G7Dialogs() {
   if (dlg.k === "refresh") return <RefreshDialog id={dlg.id} />;
   if (dlg.k === "url") return <UrlDialog id={dlg.id} />;
   if (dlg.k === "grab") return <GrabberDialog key={dlg.project ?? "new"} project={dlg.project} />;
-  return <VideoDialog initial={dlg.url} auto={dlg.auto} />;
+  return <VideoDialog initial={dlg.url} auto={dlg.auto} priv={dlg.priv} />;
 }
 
 const close = () => useStore.getState().setDlg(null);
@@ -466,7 +466,7 @@ export function HelperUpdate({ onDone }: { onDone?: () => void }) {
 
 /** auto: opened by itself from the browser, its first look-up reaches no private address (the page chose it); Find
  *  (the user's own press, the address in view) may, like a typed address */
-function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
+function VideoDialog({ initial, auto, priv }: { initial?: string; auto?: boolean; priv?: boolean }) {
   const { t, i18n } = useTranslation();
   const [url, setUrl] = useState(initial ?? "");
   const [busy, setBusy] = useState(false);
@@ -484,7 +484,7 @@ function VideoDialog({ initial, auto }: { initial?: string; auto?: boolean }) {
     setErr("");
     setPr(null);
     try {
-      setPr(await api.mediaProbe(url.trim(), unconfirmed.current));
+      setPr(await api.mediaProbe(url.trim(), unconfirmed.current, priv));
       setPick(0);
       setSub(-1);
     } catch (e) {

@@ -380,9 +380,9 @@ pub async fn handle(app: &Arc<App>, _origin: &str, m: Msg) -> Value {
             // too) asks first in a toast that shows it (W-02); the look-up opened by itself gets no private-network
             // exemption either (media_probe auto), so a public-looking name pointed at the LAN is refused
             if url::Url::parse(&page).is_ok_and(|u| !needs_ask(&u)) {
-                crate::show_main_nav(app, format!("video:{page}"), true);
+                crate::show_main_nav(app, format!("video:{}{page}", if private { "private:" } else { "" }), true);
             } else {
-                app.push_toast("video-link", "", &page);
+                app.push_toast("video-link", if private { "private" } else { "" }, &page);
                 crate::show_main(app, true);
             }
             json!({"ok": true})

@@ -1138,11 +1138,11 @@ fn proxy_login_set(app: A, host: String, user: String, password: String, windows
 #[tauri::command]
 /// auto: the quality list opened by itself for a page the browser sent (not typed, not confirmed): its host gets
 /// no private-network exemption (W-02)
-async fn media_probe(app: A<'_>, url: String, auto: Option<bool>) -> R<media::Probe> {
+async fn media_probe(app: A<'_>, url: String, auto: Option<bool>, private: Option<bool>) -> R<media::Probe> {
     if url.len() > gdm_bridge::MAX_URL {
         return Err("bad-url".into());
     }
-    app.inner().clone().media_probe(url.trim(), !auto.unwrap_or(false)).await
+    app.inner().clone().media_probe(url.trim(), !auto.unwrap_or(false), private.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -1294,8 +1294,7 @@ fn job_again(app: A, id: String) -> R<Option<String>> {
         return Err("form-again".into());
     }
     if flags & gdm_core::store::MEDIA != 0 {
-        media::look_again(&j.url, flags & gdm_core::store::PRIVATE != 0);
-        return Ok(Some(j.url));
+        return Ok(Some(if flags & gdm_core::store::PRIVATE != 0 { format!("private:{}", j.url) } else { j.url }));
     }
     if let Some(open) = app.unfinished_from(&j.url, app.is_private(&j.id)) {
         capture(app.inner(), &open);

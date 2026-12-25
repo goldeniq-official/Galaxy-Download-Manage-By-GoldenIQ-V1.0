@@ -7,7 +7,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type Re
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { api, droppedLinks, errText, fileName, type GrabSummary, type QueueView, type Row, type Sel } from "./api";
-import { errSay, findRow, indexOf, isSel, listQ, PAGE, rowAt, selCount, selection, sortModel, useStore } from "./store";
+import { errSay, findRow, indexOf, isSel, listQ, PAGE, rowAt, selCount, selection, sortModel, useStore, videoAsk } from "./store";
 import { bytes, eta, isActive, isDone, speed, view, type Action, type View } from "./status";
 import type { Live } from "./api";
 import { catIcon, ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, type MenuGroup, type MenuItem } from "./ui";
@@ -564,7 +564,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     const more = items([
       one && { label: t("rm.window"), onClick: () => void api.popupOpen(r.id).catch((e) => errText(e) === "busy" && s.notify("busy", r.name)) },
       one && isDone(r) && { label: t("rm.rename"), onClick: () => void api.jobRename(r.id).then((p) => p && s.notify("moved", p), oops(r)) },
-      one && isDone(r) && { label: t("rm.again"), onClick: () => void api.jobAgain(r.id).then((page) => page && s.setDlg({ k: "video", url: page, auto: true }), oops(r)) },
+      one && isDone(r) && { label: t("rm.again"), onClick: () => void api.jobAgain(r.id).then((page) => page && s.setDlg(videoAsk(page)), oops(r)) },
       one && !isDone(r) && { label: t("q.refresh"), onClick: () => s.setDlg({ k: "refresh", id: r.id }) },
       one && !isActive(r) && !isDone(r) && { label: t("prop.url"), onClick: () => s.setDlg({ k: "url", id: r.id }) },
       one && !isActive(r) && !isDone(r) && r.done === 0 && {
@@ -1431,7 +1431,7 @@ function Toasts() {
           </div>
           {x.kind === "video-link" && (
             <>
-              <button type="button" className="fx act" onClick={() => (useStore.getState().setDlg({ k: "video", url: x.name, auto: x.id === "auto" }), useStore.getState().dismiss(x.n))}>
+              <button type="button" className="fx act" onClick={() => (useStore.getState().setDlg({ k: "video", url: x.name, auto: x.id.startsWith("auto"), priv: x.id.endsWith("private") }), useStore.getState().dismiss(x.n))}>
                 {t("toast.chooseQuality")}
               </button>
               <button type="button" className="fx act" onClick={() => useStore.getState().dismiss(x.n)}>

@@ -184,7 +184,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     // 0. W-02: the quality list that opened by itself for a page the browser sent gets no private exemption, so a
     // page on this (loopback) host is refused and never reached
     fx.clear_log();
-    assert!(a.media_probe(&fx.url("/static/v.m3u8"), false).await.is_err());
+    assert!(a.media_probe(&fx.url("/static/v.m3u8"), false, false).await.is_err());
     assert_eq!(fx.log().len(), 0, "an unconfirmed private page was reached");
 
     // 1. HLS page through yt-dlp
@@ -192,7 +192,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     let w = watch_ytdlp(stop.clone());
     let page = fx.url("/static/v.m3u8");
     fx.clear_log();
-    let probe = a.media_probe(&page, true).await;
+    let probe = a.media_probe(&page, true, false).await;
     let fixture_requests = fx.log().len();
     let relayed = gdm_app::media::LAST_RELAY_SERVED.load(Ordering::Relaxed);
     stop.store(true, Ordering::Relaxed);
@@ -342,7 +342,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     assert!(!parts.exists() && a.engine.job(&id).is_err(), "remove deletes the row and its parts");
 
     // 3. DASH: yt-dlp reads the .mpd (through the relay), GDM fetches the fragments, ffmpeg muxes
-    let probe = a.media_probe(&fx.url("/static/d.mpd"), true).await.unwrap();
+    let probe = a.media_probe(&fx.url("/static/d.mpd"), true, false).await.unwrap();
     let pending = lock(&a.media).remove(&probe.token).unwrap();
     let dash = pending.info.formats.iter().filter(|f| f.protocol == "http_dash_segments").collect::<Vec<_>>();
     assert!(dash.len() >= 2 && dash.iter().all(|f| f.fragments.len() >= 4), "video + audio with init + segments: {dash:?}");
@@ -393,7 +393,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
     };
     gdm_app::media::remember_page(&page, sent);
     fx.clear_log();
-    let probe = a.media_probe(&page, true).await.unwrap();
+    let probe = a.media_probe(&page, true, false).await.unwrap();
     assert_eq!(probe.title, "មេរៀនទី១: Loop");
     let pending = lock(&a.media).remove(&probe.token).unwrap();
     let c = pending.choices[0].clone();
@@ -473,7 +473,7 @@ async fn f07_real_components_hls_page_and_dash_pair() {
 fn media_probe_future_stays_small() {
     let d = std::env::temp_dir().join(format!("gdm-futsize-{}", std::process::id()));
     let a = Arc::new(App::open(&d).unwrap());
-    let size = std::mem::size_of_val(&a.media_probe("https://example.com/", true));
+    let size = std::mem::size_of_val(&a.media_probe("https://example.com/", true, false));
     // the shared runner of yt-dlp/ffmpeg/ffprobe: every media future that awaits it carries its size
     let run = std::mem::size_of_val(&gdm_app::media::run_component(&d, "x", &[], &d, 1, std::time::Duration::from_secs(1)));
     drop(a);

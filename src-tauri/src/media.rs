@@ -66,19 +66,9 @@ pub fn remember_page(page: &str, sent: Sent) {
     }
 }
 
-/// what the click sent; `private`: from that kind of window only, None = the newest click
-fn page_sent(page: &str, private: Option<bool>) -> Sent {
-    lock(&PAGES)
-        .iter()
-        .rev()
-        .find(|(p, s, at)| p == page && private.is_none_or(|x| s.private == x) && at.elapsed() < PAGE_TTL)
-        .map(|(_, s, _)| s.clone())
-        .unwrap_or_else(|| Sent { private: private.unwrap_or(false), ..Default::default() })
-}
-
-/// "Download again" for a video row: its look-up uses the session of the row's own kind of window
-pub fn look_again(page: &str, private: bool) {
-    remember_page(page, page_sent(page, Some(private)));
+/// what the click sent, from that kind of window only
+fn page_sent(page: &str, private: bool) -> Sent {
+    lock(&PAGES).iter().find(|(p, s, at)| p == page && s.private == private && at.elapsed() < PAGE_TTL).map(|(_, s, _)| s.clone()).unwrap_or_default()
 }
 
 /// requests/tunnels the last yt-dlp run's relay passed on (E2E evidence for ADR-6)
@@ -601,7 +591,7 @@ impl App {
         }
         let url = url::Url::parse(page).map_err(|_| "bad-url")?;
         let host = url.host_str().ok_or("bad-url")?.to_string();
-        let sent = page_sent(page, Some(private));
+        let sent = page_sent(page, private);
         // only the page's site: yt-dlp repeats it to every host the stream names
         let referer = sent.referrer.as_deref().or(from).and_then(|p| gdm_core::net::referer(p, &url));
         let referer = referer.and_then(|r| Some(url::Url::parse(&r).ok()?.join("/").ok()?.to_string()));
@@ -641,10 +631,10 @@ impl App {
 
     /// paste a page address: extract-only yt-dlp => the quality list (or a clear refusal)
     /// lan_ok: the page was typed or confirmed by the user (its host may be on the LAN, W-02)
-    pub async fn media_probe(self: &Arc<Self>, page: &str, lan_ok: bool) -> Result<Probe, String> {
+    /// private: asked for from a private window (told all the way from the click, never guessed from what is remembered)
+    pub async fn media_probe(self: &Arc<Self>, page: &str, lan_ok: bool, private: bool) -> Result<Probe, String> {
         // boxed: probe_info's state is ~65 KB, and Tauri builds a command's future on the main thread, already deep
         // in WebView2's message loop: unboxed, [Find video] overflowed the release build's main stack (0xC00000FD)
-        let private = page_sent(page, None).private;
         let info = Box::pin(self.probe_info(page, lan_ok, None, private)).await?;
         let choices = gdm_media::choices(&info);
         if choices.is_empty() {
@@ -718,7 +708,7 @@ impl App {
                     url: p.page.clone(),
                     dir: cat,
                     name: Some(name),
-                    referrer: page_sent(&p.page, Some(p.private)).referrer, // kept with the row: "open the page" and a later new look-up
+                    referrer: page_sent(&p.page, p.private).referrer, // kept with the row: "open the page" and a later new look-up
                     typed: p.lan_ok,
                     ..Default::default()
                 },
