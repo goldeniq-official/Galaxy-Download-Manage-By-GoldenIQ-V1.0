@@ -159,6 +159,9 @@ pub struct NewJob {
     pub sha256: Option<String>,
     /// the user typed this URL (a LAN NAS is fine without asking, W-02)
     pub typed: bool,
+    /// the user wants a file already there under this name replaced: the very file there now (its file id), and only
+    /// while it still is that one when the download is done; else the new file gets a counter name
+    pub replace: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -427,6 +430,8 @@ impl Engine {
                 dirs.insert(nj.dir.clone(), dh);
             }
             let dirh = &dirs[&nj.dir];
+            let old = nj.replace.then(|| dirh.open_locked(&name).ok()).flatten().and_then(|f| fsx::file_id(&f).ok());
+            let replaces = old.map(|i| format!("{:08x}:{:016x}", i.0, i.1));
             let id = new_id();
             let dir_id = self.st().dir_id(&dirh.path).map_err(Fail::Io)?;
             // the same rule as a header (W-04): plain visible ASCII, no ; in a value
@@ -467,12 +472,13 @@ impl Engine {
                 file_id: None,
                 allow_private: nj.typed.then(|| url.host_str().unwrap_or("").to_string()),
                 target: None,
-                replaces: None,
+                replaces,
             });
         }
         let by_path: std::collections::HashMap<PathBuf, &fsx::Dir> = dirs.values().map(|d| (d.path.clone(), d)).collect();
         let taken = |j: &store::Job, n: &str| {
-            by_path.get(&j.dir).is_some_and(|d| d.exists(n) || d.exists(&format!("{n}.part")) || d.exists(&sidecar::leaf(n)))
+            let old = j.replaces.is_some() && n == j.name; // the file there is the one to replace
+            by_path.get(&j.dir).is_some_and(|d| (d.exists(n) && !old) || d.exists(&format!("{n}.part")) || d.exists(&sidecar::leaf(n)))
         };
         self.st().insert_jobs(&jobs, &taken, flags).map_err(Fail::Io)?;
         let mut c = self.creds.lock().unwrap_or_else(|p| p.into_inner());

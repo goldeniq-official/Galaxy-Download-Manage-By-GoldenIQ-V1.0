@@ -118,6 +118,16 @@ pub struct Config {
     pub min_size: u64,
     pub max_size: u64,
     pub files_site_only: bool,
+    /// paths of the files wanted / not wanted; when one is set, files follow these and not `include` / `exclude`,
+    /// which then only steer the pages explored (IDM's file filters beside its explore filters)
+    pub file_include: String,
+    pub file_exclude: String,
+    /// step 2: where the files go: "" = the project's folder, "auto" = each file's own Smart Folder, else a Smart
+    /// Folder's id
+    pub place: String,
+    /// step 2: a file already there under the same name is replaced (IDM "overwrite existing files"), not kept
+    /// beside a "(1)"
+    pub replace: bool,
     /// step 2: keep every page explored, for its offline copy (offline.rs)
     pub offline: bool,
     pub limits: Limits,
@@ -148,6 +158,10 @@ impl Default for Config {
             min_size: 0,
             max_size: 0,
             files_site_only: false,
+            file_include: String::new(),
+            file_exclude: String::new(),
+            place: String::new(),
+            replace: false,
             offline: false,
             limits: Limits::default(),
         }
@@ -916,8 +930,13 @@ impl Run<'_> {
     /// explore parent folders" and the path-loop guard
     fn path_rule(&self, u: &Url, home: bool, page: bool) -> Option<&'static str> {
         let p = name::pct_decode(u.path()).to_lowercase();
-        let (inc, exc) = (list(&self.c.include), list(&self.c.exclude));
-        if exc.iter().any(|x| glob(x, &p)) || (!inc.is_empty() && !inc.iter().any(|x| glob(x, &p))) {
+        // a pattern that begins with neither / nor * names the site too: "cdn.example.com/big/*"
+        let full = format!("{}{p}", u.host_str().unwrap_or("").to_ascii_lowercase());
+        let hit = |x: &String| glob(x, if x.starts_with(['/', '*']) { &p } else { &full });
+        let c = self.c;
+        let own = !page && !(c.file_include.trim().is_empty() && c.file_exclude.trim().is_empty());
+        let (inc, exc) = if own { (list(&c.file_include), list(&c.file_exclude)) } else { (list(&c.include), list(&c.exclude)) };
+        if exc.iter().any(hit) || (!inc.is_empty() && !inc.iter().any(hit)) {
             return Some("filter");
         }
         if page && home && self.c.no_parent && same_site(u, &self.start) && !u.path().starts_with(&self.start_dir) {
@@ -1123,7 +1142,8 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
                 if !c.wants(&n) || !seen.insert(format!("file:{u}")) {
                     continue;
                 }
-                if let Some(why) = (c.files_site_only && run.scope(&u) != Some(true)).then_some("other-site-file").or(run.size_rule(size)) {
+                let why = (c.files_site_only && run.scope(&u) != Some(true)).then_some("other-site-file");
+                if let Some(why) = why.or(run.path_rule(&u, false, false)).or(run.size_rule(size)) {
                     run.skip(&u, why);
                     continue;
                 }
@@ -1180,11 +1200,11 @@ pub async fn crawl(c: &Config, stop: &AtomicBool, progress: &(dyn Fn(&Progress) 
                 run.skip(&l, "other-domain");
                 continue;
             };
-            if let Some(why) = run.path_rule(&l, home, false) {
-                run.skip(&l, why);
-                continue;
-            }
             if !page_like(&l) {
+                if let Some(why) = run.path_rule(&l, home, false) {
+                    run.skip(&l, why);
+                    continue;
+                }
                 let mut n = name::file_name(None, &l);
                 if !c.wants(&n) {
                     continue;

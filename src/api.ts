@@ -36,7 +36,7 @@ export interface Settings {
   lang: string; theme: string; onboarded: boolean; download_dir: string; max_conns: number; limit_on: boolean; limit_kbps: number;
   catch_enabled: boolean; catch_mode: "all" | "list"; catch_exts: string[]; catch_min_kb: number; catch_skip: string[]; force_key: string; bypass_key: string;
   show_info: boolean; video_hover: boolean; clipboard: boolean; update_mode: string; update_channel: string; silent: boolean;
-  autostart: boolean; columns: string[]; categories: Category[]; show_progress: boolean; progress_min: boolean; show_done: boolean; drop_target: boolean; drop_pos: [number, number] | null;
+  autostart: boolean; columns: string[]; grab_templates: GrabTemplate[]; categories: Category[]; show_progress: boolean; progress_min: boolean; show_done: boolean; drop_target: boolean; drop_pos: [number, number] | null;
   queues: Queue[]; total_conns: number; host_limits: HostLimit[]; quota_mb: number; quota_hours: number;
   proxy: Proxy; sounds: Partial<Record<SoundEvent, string>>; windows_logins: string[];
   user_agent: string; site_agents: { host: string; ua: string }[]; hash_sidecar: boolean;
@@ -73,9 +73,16 @@ export interface GrabConfig {
   run_js: boolean;
   /** bytes, 0 = no limit (IDM step 4 Advanced); files from the start site only */
   min_size: number; max_size: number; files_site_only: boolean;
+  /** globs for files alone; when one is set, include / exclude steer only the pages */
+  file_include: string; file_exclude: string;
+  /** step 2: "" = the folder, "auto" = each file's own Smart Folder, else a Smart Folder's id; replace = files already there */
+  place: string; replace: boolean;
+  limits?: { pages: number; requests: number; secs: number };
   /** step 2: save the pages too, links made local (IDM "convert links ... for offline browsing") */
   offline: boolean;
 }
+/** a template of the user's own: the wizard without start page, folder and login */
+export interface GrabTemplate { name: string; cfg: GrabConfig; keep: boolean; hide_dup: boolean; start_now: boolean }
 export interface GrabFound { url: string; referrer: string; name: string; size: number | null; dup: boolean }
 /** a saved grabber project (IDM "Grabber projects"); `job` = the download a file became */
 export interface GrabItem extends GrabFound { on: boolean; job?: string | null }
@@ -173,7 +180,7 @@ export const api = {
   grabBrowserTake: () => call<number | null>("grab_browser_take"),
   grabBrowserClose: () => call<void>("grab_browser_close"),
   grabPickDir: (pick: boolean) => call<string>("grab_pick_dir", { pick }),
-  grabAdd: (files: GrabFound[], startUrl: string, keep: boolean, start: boolean, project: string | null = null) => call<number>("grab_add", { files, startUrl, keep, start, project }),
+  grabAdd: (files: GrabFound[], startUrl: string, keep: boolean, start: boolean, project: string | null = null, place = "", replace = false) => call<number>("grab_add", { files, startUrl, keep, start, project, place, replace }),
   grabProjects: () => call<GrabSummary[]>("grab_projects"),
   grabProjectOpen: (id: string) => call<GrabProject>("grab_project_open", { id }),
   grabProjectSave: (id: string | null, name: string, cfg: GrabConfig, keep: boolean, hideDup: boolean, startNow: boolean, files: GrabItem[]) =>

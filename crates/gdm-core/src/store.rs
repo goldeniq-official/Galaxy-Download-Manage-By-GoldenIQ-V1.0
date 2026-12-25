@@ -529,6 +529,14 @@ impl Store {
 
     fn insert_tx(tx: &rusqlite::Transaction, j: &Job, taken: &dyn Fn(&str) -> bool) -> Result<String, String> {
         let mut chosen = None;
+        if j.replaces.is_some() {
+            // the name's file is to be replaced: a finished download that still holds the name gives it up
+            tx.execute(
+                "DELETE FROM names WHERE dir_id = ?1 AND name_key = ?2 AND job_id IN (SELECT id FROM jobs WHERE state IN ('complete', 'unprotected'))",
+                params![j.dir_id, name_key(&j.name)],
+            )
+            .map_err(err)?;
+        }
         for n in 0..10_000u32 {
             let cand = if n == 0 { j.name.clone() } else { crate::name::with_counter(&j.name, n) };
             if taken(&cand) {
@@ -549,6 +557,9 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![j.id, j.url, j.final_url, j.referrer, name, j.dir_id, j.state, j.size.map(|s| s as i64), j.done as i64, j.validator, j.sha256_expected, j.epoch as i64, j.unverified, j.allow_private, now()],
         ).map_err(err)?;
+        if j.replaces.is_some() && name == j.name {
+            tx.execute("UPDATE jobs SET replaces = ?2 WHERE id = ?1", params![j.id, j.replaces]).map_err(err)?;
+        }
         tx.execute("INSERT INTO history(job_id, at, event) VALUES (?1, ?2, 'added')", params![j.id, now()]).map_err(err)?;
         Ok(name)
     }

@@ -306,6 +306,18 @@ impl Default for ProxySettings {
     }
 }
 
+/// a site grabber template of the user (IDM "Save current settings as a template"): the wizard without its start
+/// page, folder and login
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct GrabTemplate {
+    pub name: String,
+    pub cfg: gdm_core::grab::Config,
+    pub keep: bool,
+    pub hide_dup: bool,
+    pub start_now: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -339,6 +351,7 @@ pub struct Settings {
     pub silent: bool,
     pub autostart: bool,
     pub columns: Vec<String>,
+    pub grab_templates: Vec<GrabTemplate>,
     pub categories: Vec<Category>,
     pub highest_seen: String,
     pub last_check: i64,
@@ -404,6 +417,7 @@ impl Default for Settings {
             // owner 2026-12-10: ready at once like IDM (a cold start measured ~4 s); in the tray, --background
             autostart: true,
             columns: ["name", "size", "status", "speed", "eta", "added"].map(String::from).to_vec(),
+            grab_templates: vec![],
             categories: default_categories(),
             highest_seen: env!("CARGO_PKG_VERSION").into(),
             last_check: 0,
@@ -757,6 +771,14 @@ impl App {
             drop(gone);
             s.user_agent = s.user_agent.chars().filter(|c| !c.is_control()).take(512).collect();
             s.site_agents.retain(|a| !a.host.trim().is_empty() && !a.ua.chars().any(|c| c.is_control()) && a.ua.len() <= 512);
+            for g in &mut s.grab_templates {
+                g.name = g.name.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string();
+                g.cfg.start.clear();
+                g.cfg.replace = false; // asked for each time: a template never brings it to another site unseen
+            }
+            let mut names = std::collections::HashSet::new();
+            s.grab_templates.retain(|g| !g.name.is_empty() && names.insert(g.name.to_lowercase()));
+            s.grab_templates.truncate(50);
             s.site_logins = old.site_logins.clone();
             s.windows_logins = old.windows_logins.clone();
             // a sound is off, a built-in one, or the WAV already picked in the file dialog (never a path from the UI)
@@ -1429,8 +1451,17 @@ impl App {
         // again until the download starts (a copied link must not leave empty category folders behind)
         let made = !dir.exists();
         std::fs::create_dir_all(&dir).map_err(|e| format!("dir: {e}"))?;
-        let id =
-            self.engine.add(NewJob { url: nj_url.into(), dir: dir.clone(), name, referrer, creds, cookies: Default::default(), sha256: None, typed });
+        let id = self.engine.add(NewJob {
+            url: nj_url.into(),
+            dir: dir.clone(),
+            name,
+            referrer,
+            creds,
+            cookies: Default::default(),
+            sha256: None,
+            typed,
+            replace: false,
+        });
         if made && (!start || id.is_err()) {
             let _ = std::fs::remove_dir(&dir);
         }
@@ -1486,6 +1517,7 @@ impl App {
             "catch_exts",
             "catch_min_kb",
             "columns",
+            "grab_templates",
             "categories",
             "show_info",
             "show_progress",
@@ -1653,6 +1685,7 @@ impl App {
                     cookies,
                     sha256: j.sha256_expected,
                     typed: j.allow_private.is_some(),
+                    replace: false,
                 },
                 flags,
             )

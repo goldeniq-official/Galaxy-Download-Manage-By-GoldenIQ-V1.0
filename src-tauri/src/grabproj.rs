@@ -163,6 +163,39 @@ pub fn forget_queues(app: &App, queues: &[String]) {
 }
 
 impl App {
+    /// the files as downloads: in one folder, in the site's folders under it (`keep`), or by Smart Folder (`place`:
+    /// "auto" = the one each file belongs to, else that one's id; one deleted meanwhile counts as "auto")
+    pub fn grab_jobs(
+        &self,
+        files: &[Found],
+        dir: &std::path::Path,
+        keep: bool,
+        place: &str,
+        replace: bool,
+        host: Option<&str>,
+    ) -> Result<(Vec<gdm_core::NewJob>, Vec<gdm_core::fsx::Dir>), String> {
+        let (mut jobs, held) = if place.is_empty() {
+            gdm_core::grab::jobs(files, dir, keep, host).map_err(|e| e.code())?
+        } else {
+            let one = crate::app::lock(&self.settings).categories.iter().find(|c| c.id == place).cloned();
+            let mut jobs = Vec::with_capacity(files.len());
+            let mut made = std::collections::HashSet::new();
+            for f in files {
+                let to = self.category_dir(&one.clone().unwrap_or_else(|| self.category_for_url(&f.name, &f.url)));
+                if made.insert(to.clone()) {
+                    std::fs::create_dir_all(&to).map_err(|e| format!("dir: {e}"))?;
+                }
+                // the folder is opened (no junction, N-03) here and again by add_many
+                jobs.extend(gdm_core::grab::jobs(std::slice::from_ref(f), &to, false, host).map_err(|e| e.code())?.0);
+            }
+            (jobs, vec![])
+        };
+        for j in &mut jobs {
+            j.replace = replace;
+        }
+        Ok((jobs, held))
+    }
+
     /// a round of a project's queue (IDM grabber schedule / synchronisation): explore the site with the saved
     /// settings and its saved site login, merge what is found (new files ticked for "explore-add", listed only for
     /// "explore-list"), then every ticked file without a download becomes one in this queue ("explore-list": none).
@@ -225,7 +258,7 @@ impl App {
             let todo: Vec<Found> = p.files.iter().filter(|i| i.on && !live(&i.job)).map(|i| i.f.clone()).collect();
             if !todo.is_empty() {
                 let host = url::Url::parse(&p.cfg.start).ok().and_then(|u| u.host_str().map(str::to_string));
-                let (jobs, held) = gdm_core::grab::jobs(&todo, &p.dir, p.keep, host.as_deref()).map_err(|e| e.code())?;
+                let (jobs, held) = self.grab_jobs(&todo, &p.dir, p.keep, &p.cfg.place, p.cfg.replace, host.as_deref())?;
                 let ids = self.engine.add_many(jobs, true).map_err(|e| e.code())?;
                 drop(held);
                 self.queue_put(&ids, Some(qid))?;
@@ -268,6 +301,39 @@ mod tests {
             assert!(!valid(bad), "{bad}");
         }
         assert!(valid("g-1") && valid("g-42"));
+    }
+
+    /// IDM: by category, or over the files already there
+    #[tokio::test(flavor = "multi_thread")]
+    async fn files_go_to_their_smart_folders_and_replace_only_when_asked() {
+        let d = std::env::temp_dir().join(format!("gdm-grab-jobs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let app = App::open(&d.join("data")).unwrap();
+        let base = d.join("dl");
+        crate::app::lock(&app.settings).download_dir = base.display().to_string();
+        let one = d.join("one");
+        std::fs::create_dir_all(&one).unwrap();
+        let files = [found("https://e.com/x/a.mp3"), found("https://e.com/b.zip")];
+        let of = |place: &str| app.grab_jobs(&files, &one, false, place, false, None).unwrap().0.into_iter().map(|j| j.dir).collect::<Vec<_>>();
+        assert_eq!(of(""), [one.clone(), one.clone()]);
+        let auto = of("auto");
+        let want: Vec<_> = files.iter().map(|f| app.category_dir(&app.category_for_url(&f.name, &f.url))).collect();
+        assert_eq!(auto, want);
+        assert_ne!(auto[0], auto[1], "music and archives are two folders");
+        let zip = app.category_for_url("b.zip", "https://e.com/b.zip").id;
+        assert_eq!(of(&zip), [auto[1].clone(), auto[1].clone()]);
+
+        std::fs::write(one.join("b.zip"), b"old").unwrap();
+        let replaces = |replace: bool| {
+            let (jobs, held) = app.grab_jobs(&files, &one, false, "", replace, None).unwrap();
+            let ids = app.engine.add_many(jobs, true).unwrap();
+            drop(held);
+            ids.iter().map(|i| app.engine.job(i).unwrap().replaces.is_some()).collect::<Vec<_>>()
+        };
+        assert_eq!(replaces(false), [false, false]);
+        assert_eq!(replaces(true), [false, true], "only where a file is there now");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -54,6 +54,7 @@ let settings: Settings = {
   silent: false,
   autostart: false,
   columns: [],
+  grab_templates: [],
   categories: cats,
   queues: [],
   total_conns: 48,

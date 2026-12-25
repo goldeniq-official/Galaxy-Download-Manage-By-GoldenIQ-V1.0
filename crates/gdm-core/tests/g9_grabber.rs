@@ -512,6 +512,23 @@ fn filters() {
     assert!(c.wants("x.PNG") && !c.wants("x.zip"));
 }
 
+/// file paths of their own (IDM's file filters beside its explore filters): with them, the explore filters choose
+/// pages only; a pattern may name the site
+#[tokio::test(flavor = "multi_thread")]
+async fn file_filters_are_apart_from_the_explore_filters() {
+    let f = site().await;
+    let mut c = cfg(f.url("/static/site/index.html"));
+    c.include = "/static/site/*.html".into();
+    assert!(names(&run(&c).await).is_empty(), "alone, the explore filters hold for files too");
+    c.file_exclude = "*/sub/*".into();
+    assert_eq!(names(&run(&c).await), ["a.jpg", "b.zip"]);
+    c.file_exclude = String::new();
+    c.file_include = "127.0.0.1/static/site/sub/*".into();
+    assert_eq!(names(&run(&c).await), ["c.zip"]);
+    c.file_include = "other.example/*".into();
+    assert!(names(&run(&c).await).is_empty());
+}
+
 // ---------------- G-06: size limits and files from this site only (IDM step 4 Advanced) ----------------
 
 #[tokio::test(flavor = "multi_thread")]

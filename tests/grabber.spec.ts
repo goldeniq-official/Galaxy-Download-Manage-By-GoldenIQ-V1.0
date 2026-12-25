@@ -96,9 +96,52 @@ test("g9 grabber: ticked files only, duplicates hidden, no path from the WebView
   expect(add).toHaveLength(1);
   const files = add[0].files as { name: string }[];
   expect(files.map((f) => f.name)).toEqual(["photo-1.jpg", "album.zip"]);
-  expect(Object.keys(add[0]).sort()).toEqual(["files", "keep", "project", "start", "startUrl"]);
+  expect(Object.keys(add[0]).sort()).toEqual(["files", "keep", "place", "project", "replace", "start", "startUrl"]);
   expect(add[0].project, "an unnamed grabber is no project").toBeNull();
   expect(add[0].start, "added paused unless 'start right away' is ticked").toBe(false);
+});
+
+test("g9 grabber (IDM parity): save by Smart Folder, replace, page limit, file paths of their own; the settings are kept as a template", async ({ page }) => {
+  await open(page, "scene=states&lang=en&theme=dark");
+  await wizard(page);
+  await next(page);
+  // by Smart Folder there is no one folder, no site folders and no offline copy
+  await page.getByRole("checkbox", { name: /Keep the site's folder structure/ }).click();
+  await page.getByLabel("Save files").selectOption("auto");
+  await expect(page.getByRole("checkbox", { name: /Keep the site's folder structure/ })).toHaveCount(0);
+  await page.getByRole("checkbox", { name: /Replace files that are already there/ }).click();
+  await page.screenshot({ path: "test-results/grab-step2.png" });
+  await next(page);
+  await page.getByLabel("Most pages to explore").fill("3000");
+  await page.screenshot({ path: "test-results/grab-step3.png" });
+  await next(page);
+  await page.getByLabel("Never files at these paths").fill("*/thumbs/*");
+  await expect(page.locator(".modal")).toContainText("at most 3000 pages");
+  await page.getByLabel("Save these settings as a template").fill("No thumbs");
+  await page.getByRole("button", { name: "Save template" }).click();
+  await page.screenshot({ path: "test-results/grab-step4.png" });
+  const saved = (await calls(page, "settings_set")).at(-1) as { patch: { grab_templates: { name: string; cfg: Record<string, unknown> }[] } };
+  expect(saved.patch.grab_templates).toHaveLength(1);
+  expect(saved.patch.grab_templates[0]).toMatchObject({ name: "No thumbs", keep: false, cfg: { start: "", replace: false, place: "auto", file_exclude: "*/thumbs/*" } });
+  await next(page);
+  await page.waitForSelector(".modal .grab-list .check");
+  const cfg = (await calls(page, "grab_run"))[0].cfg as { limits: { pages: number; requests: number; secs: number } };
+  expect(cfg).toMatchObject({ file_exclude: "*/thumbs/*", limits: { pages: 3000, requests: 12000, secs: 4500 } });
+  await page.locator(".modal .mfoot .btn-p").click();
+  await expect.poll(async () => (await calls(page, "grab_add")).length).toBe(1);
+  expect((await calls(page, "grab_add"))[0]).toMatchObject({ keep: false, place: "auto", replace: true });
+  // the template brings all of it back for another site, but not "replace"; then it is deleted
+  await wizard(page);
+  await page.getByLabel("Template").selectOption({ label: "No thumbs" });
+  await next(page);
+  await expect(page.getByLabel("Save files")).toHaveValue("auto");
+  await expect(page.getByRole("checkbox", { name: /Replace files/ })).toHaveAttribute("aria-checked", "false");
+  await next(page);
+  await expect(page.getByLabel("Most pages to explore")).toHaveValue("3000");
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Delete this template" }).click();
+  await expect(page.getByLabel("Template").locator("option", { hasText: "No thumbs" })).toHaveCount(0);
 });
 
 test("g9 grabber: a non-http start address cannot go on", async ({ page }) => {

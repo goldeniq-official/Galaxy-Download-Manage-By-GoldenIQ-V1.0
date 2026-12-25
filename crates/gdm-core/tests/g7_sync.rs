@@ -43,6 +43,28 @@ async fn q05_sync_304_reads_nothing_and_changed_replaces_only_own_file() {
     assert_eq!(std::fs::read(t.dl.join("file")).unwrap(), b"the user's own file");
 }
 
+/// the grabber's "replace files already there": the file there when it was added goes, whoever made it; a file that
+/// took the name meanwhile stays
+#[tokio::test(flavor = "multi_thread")]
+async fn replace_takes_the_place_of_the_very_file_that_was_there() {
+    let fx = gdm_fixture::Fixture::start("127.0.0.1:0").await;
+    let t = engine("replace", quick());
+    let (_, r) = t.get(&fx.url("/file?size=300000&seed=7")).await; // GDM's own finished download holds the name
+    assert_eq!(r.unwrap().name, "file");
+    std::fs::write(t.dl.join("other"), b"the user's").unwrap();
+    let add = |url: String, name: &str| t.engine.add(gdm_core::NewJob { name: Some(name.into()), replace: true, ..t.job(&url) }).unwrap();
+    for name in ["file", "other"] {
+        let id = add(fx.url("/file?size=200000&seed=9"), name);
+        assert_eq!(t.engine.run(&id, Unverified::Ask, None).await.unwrap().name, name);
+        assert_eq!(sha_file(&t.dl.join(name)), gdm_fixture::expected_sha256(9, 200000));
+    }
+    let id = add(fx.url("/file?size=200000&seed=9"), "other");
+    std::fs::remove_file(t.dl.join("other")).unwrap();
+    std::fs::write(t.dl.join("other"), b"a new one of the user's").unwrap();
+    assert_eq!(t.engine.run(&id, Unverified::Ask, None).await.unwrap().name, "other (1)");
+    assert_eq!(std::fs::read(t.dl.join("other")).unwrap(), b"a new one of the user's");
+}
+
 #[test]
 fn queue_order_retry_and_claims() {
     let t = engine("qorder", quick());

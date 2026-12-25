@@ -682,7 +682,9 @@ async fn grab_run(
     login: Option<u64>,
 ) -> R<gdm_core::grab::Report> {
     let mut cfg = cfg;
-    if cfg.start.len() > gdm_bridge::MAX_URL || [&cfg.avoid, &cfg.domains, &cfg.include, &cfg.exclude, &cfg.types].iter().any(|s| s.len() > 4096) {
+    if cfg.start.len() > gdm_bridge::MAX_URL
+        || [&cfg.avoid, &cfg.domains, &cfg.include, &cfg.exclude, &cfg.types, &cfg.file_include, &cfg.file_exclude].iter().any(|s| s.len() > 4096)
+    {
         return Err("bad-url".into());
     }
     cfg.typed = true; // the wizard's start page is always typed or pasted by the user
@@ -921,13 +923,24 @@ async fn grab_pick_dir(pick: bool) -> R<String> {
 /// queue and start it). `keep` = mirror the site's folders (G-03). With a project: a file it already
 /// downloads is not added again, and the new downloads are recorded in it.
 #[tauri::command]
-fn grab_add(app: A, files: Vec<gdm_core::grab::Found>, start_url: String, keep: bool, start: bool, project: Option<String>) -> R<usize> {
+#[allow(clippy::too_many_arguments)] // one per part of the wizard
+fn grab_add(
+    app: A,
+    files: Vec<gdm_core::grab::Found>,
+    start_url: String,
+    keep: bool,
+    start: bool,
+    project: Option<String>,
+    place: Option<String>,
+    replace: Option<bool>,
+) -> R<usize> {
     if files.len() > import::MAX_ITEMS || files.iter().any(|f| f.url.len() > gdm_bridge::MAX_URL || f.referrer.len() > gdm_bridge::MAX_URL) {
         return Err("too-many".into());
     }
     let host = url::Url::parse(&start_url).ok().and_then(|u| u.host_str().map(str::to_string));
     let dir = grab_dir();
-    if !dir.exists() {
+    let place = place.unwrap_or_default();
+    if place.is_empty() && !dir.exists() {
         // the default Downloads\Grabber: created by handle under a checked Downloads (no junction followed)
         let (Some(parent), Some(leaf)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str())) else { return Err("dir".into()) };
         gdm_core::fsx::Dir::open(parent).and_then(|p| p.subdir(leaf)).map_err(|e| e.to_string())?;
@@ -940,7 +953,7 @@ fn grab_add(app: A, files: Vec<gdm_core::grab::Found>, start_url: String, keep: 
             p.files.iter().filter(|i| i.job.as_deref().is_some_and(|j| app.engine.job(j).is_ok())).map(|i| i.f.url.as_str()).collect();
         files.retain(|f| !have.contains(f.url.as_str()));
     }
-    let (mut jobs, held) = gdm_core::grab::jobs(&files, &dir, keep, host.as_deref()).map_err(|e| e.code())?;
+    let (mut jobs, held) = app.grab_jobs(&files, &dir, keep, &place, replace.unwrap_or(false), host.as_deref())?;
     if let Some(s) = lock(&GRAB_SESSION).clone().filter(|s| s.start == start_url.trim()) {
         session_for(&mut jobs, &s);
     }

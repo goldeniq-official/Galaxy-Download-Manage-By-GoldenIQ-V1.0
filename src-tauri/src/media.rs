@@ -1428,7 +1428,12 @@ impl App {
         let (cat, base) = (job.dir.as_path(), job.name.as_str());
         let mut name = base.to_string();
         let mut n = 0;
-        while cat.join(&name).exists() {
+        // the file the user wants replaced, while it is still that one (the rename below takes its place)
+        let own = job.replaces.as_ref().is_some_and(|want| {
+            let f = fsx::Dir::open(cat).ok().and_then(|d| d.open_locked(base).ok());
+            f.and_then(|f| fsx::file_id(&f).ok()).is_some_and(|i| format!("{:08x}:{:016x}", i.0, i.1) == *want)
+        });
+        while cat.join(&name).exists() && !(n == 0 && own) {
             n += 1;
             name = gdm_core::name::with_counter(base, n);
         }

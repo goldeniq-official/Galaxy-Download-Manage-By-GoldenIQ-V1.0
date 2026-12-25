@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { api, errText, type GrabConfig, type GrabFound, type GrabProgress, type GrabReport } from "./api";
 import { useStore } from "./store";
 import { Icon, Modal } from "./ui";
+import { catName } from "./App";
 import { Spinner } from "./Dialogs";
 import { bytes } from "./status";
 
@@ -40,7 +41,17 @@ const DEFAULTS: GrabConfig = {
   min_size: 0,
   max_size: 0,
   files_site_only: false,
+  file_include: "",
+  file_exclude: "",
+  place: "",
+  replace: false,
   offline: false,
+};
+const PAGES = 1000;
+/** the page limit is the user's; the other two budgets grow with it, so that it is the one that counts */
+const withLimits = (c: GrabConfig): GrabConfig => {
+  const pages = c.limits?.pages ?? PAGES;
+  return { ...c, limits: { pages, requests: Math.max(5000, pages * 4), secs: Math.max(900, Math.ceil((pages * c.delay_ms * 1.5) / 1000)) } };
 };
 
 function Check({ on, set, label, sub }: { on: boolean; set: (v: boolean) => void; label: string; sub?: string }) {
@@ -90,6 +101,9 @@ export function GrabberDialog({ project }: { project?: string }) {
   const [pass, setPass] = useState("");
   const [dir, setDir] = useState("");
   const [keep, setKeep] = useState(false);
+  const [tplName, setTplName] = useState("");
+  const mine = useStore((s) => s.settings!.grab_templates);
+  const cats = useStore((s) => s.settings!.categories);
   const [startNow, setStartNow] = useState(false);
   const [hideDup, setHideDup] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -130,7 +144,7 @@ export function GrabberDialog({ project }: { project?: string }) {
   /** a named grabber is a project: saved after each exploration and before Add (no "save?" question) */
   const persist = async (files: GrabFound[], unticked: Set<string>): Promise<string | null> => {
     if (!name.trim()) return pid;
-    const id = await api.grabProjectSave(pid, name.trim(), { ...c, start: c.start.trim() }, keep, hideDup, startNow, files.map((f) => ({ ...f, on: !unticked.has(f.url) })));
+    const id = await api.grabProjectSave(pid, name.trim(), withLimits({ ...c, start: c.start.trim() }), keep, hideDup, startNow, files.map((f) => ({ ...f, on: !unticked.has(f.url) })));
     setPid(id);
     void useStore.getState().refreshGrab();
     return id;
@@ -164,7 +178,7 @@ export function GrabberDialog({ project }: { project?: string }) {
     setProg(null);
     try {
       const l = browserLogin && logged.current?.start === c.start.trim() ? logged.current.token : null;
-      const r = await api.grabRun({ ...c, start: c.start.trim() }, user.trim() || null, pass || null, remember, l);
+      const r = await api.grabRun(withLimits({ ...c, start: c.start.trim() }), user.trim() || null, pass || null, remember, l);
       // exploring again: what was found before and not this time stays listed; the user's unticks stay
       const urls = new Set(r.files.map((f) => f.url));
       const files = [...r.files, ...(rep?.files ?? []).filter((f) => !urls.has(f.url))];
@@ -237,7 +251,7 @@ export function GrabberDialog({ project }: { project?: string }) {
     sending.current = true;
     try {
       const id = rep ? await persist(rep.files, off) : pid;
-      const n = await api.grabAdd(chosen, c.start.trim(), keep, startNow, id);
+      const n = await api.grabAdd(chosen, c.start.trim(), keep, startNow, id, c.place, c.replace);
       useStore.getState().notify("grabbed", String(n));
       close();
     } catch (e) {
@@ -247,6 +261,24 @@ export function GrabberDialog({ project }: { project?: string }) {
     }
   };
   const title = t("grab.title");
+  const saveTpls = (l: typeof mine) => useStore.getState().saveSettings({ grab_templates: l });
+  /** the wizard as it is now, without its start page, folder and login; the same name is written over */
+  const keepTpl = async () => {
+    const n = tplName.trim();
+    if (!n) return;
+    await saveTpls([...mine.filter((g) => g.name.toLowerCase() !== n.toLowerCase()), { name: n, cfg: { ...withLimits(c), start: "", replace: false }, keep, hide_dup: hideDup, start_now: startNow }]);
+    setTplName("");
+    setTpl("my:" + n);
+  };
+  const pickTpl = (k: string) => {
+    setTpl(k);
+    const g = k.startsWith("my:") ? mine.find((x) => x.name === k.slice(3)) : undefined;
+    if (!g) return setC({ ...c, types: TEMPLATES[k] ?? "*" });
+    setC({ ...DEFAULTS, ...g.cfg, start: c.start });
+    setKeep(g.keep);
+    setHideDup(g.hide_dup);
+    setStartNow(g.start_now);
+  };
 
   if (waiting) {
     let host = c.start.trim();
@@ -281,70 +313,70 @@ export function GrabberDialog({ project }: { project?: string }) {
       <Modal label={title} onClose={() => (busy ? void api.grabCancel() : close())} wide>
         <h2>{title}</h2>
         {busy && (
-          <>
-            <Spinner text={t("grab.running", { pages: prog?.pages ?? 0, files: prog?.files ?? 0 })} />
-            {prog && (
-              <div className="url clip1 meta" data-tip-overflow data-tip={prog.url}>
-                {prog.url}
-              </div>
-            )}
-          </>
-        )}
-        {rep && (
-          <>
-            <span className="lab">{t("grab.summary", { files: rep.files.length, pages: rep.pages, requests: rep.requests })}</span>
-            <p className="meta">{rep.stop === "saved" ? t("grab.saved", { name }) : t(`grab.stop.${rep.stop}`, { defaultValue: rep.stop })}</p>
-            <Check on={hideDup} set={setHideDup} label={t("grab.hideDup")} />
-            <div className="row-btns">
-              <button type="button" className="fx btn btn-g" onClick={() => setOff(new Set())}>
-                {t("grab.all")}
-              </button>
-              <button type="button" className="fx btn btn-g" onClick={() => setOff(new Set(shown.map((f) => f.url)))}>
-                {t("grab.none")}
-              </button>
-            </div>
-            <div className="url lines grab-list" role="group" aria-label={t("grab.found")}>
-              {shown.slice(0, 2000).map((f) => (
-                <Check
-                  key={f.url}
-                  on={!off.has(f.url)}
-                  set={(v) => {
-                    const n = new Set(off);
-                    if (v) n.delete(f.url);
-                    else n.add(f.url);
-                    setOff(n);
-                  }}
-                  label={f.name}
-                  sub={f.size != null ? `${bytes(f.size)} · ${f.url}` : f.url}
-                />
-              ))}
-              {shown.length > 2000 && <div className="meta">{t("grab.more", { n: shown.length - 2000 })}</div>}
-              {!shown.length && <div className="meta">{t("grab.nothing")}</div>}
-            </div>
-          </>
-        )}
-        <p className="err-line" role="alert">
-          {err && t(`grab.e.${err}`, { defaultValue: err })}
-        </p>
-        <div className="mfoot">
-          <span className="sp" />
-          {busy ? (
-            <button type="button" className="fx btn btn-g" onClick={() => void api.grabCancel()}>
-              {t("grab.stopBtn")}
-            </button>
-          ) : (
             <>
-              <button type="button" className="fx btn btn-g" onClick={() => (setRep(null), setStep(4))}>
-                {t("grab.back")}
-              </button>
-              {rep?.stop === "saved" && (
-                <button type="button" className="fx btn btn-g" onClick={() => void run()}>
-                  {t("grab.again")}
+                <Spinner text={t("grab.running", { pages: prog?.pages ?? 0, files: prog?.files ?? 0 })} />
+                {prog && (
+                  <div className="url clip1 meta" data-tip-overflow data-tip={prog.url}>
+                    {prog.url}
+                  </div>
+                )}
+              </>
+            )}
+            {rep && (
+              <>
+                <span className="lab">{t("grab.summary", { files: rep.files.length, pages: rep.pages, requests: rep.requests })}</span>
+                <p className="meta">{rep.stop === "saved" ? t("grab.saved", { name }) : t(`grab.stop.${rep.stop}`, { defaultValue: rep.stop })}</p>
+                <Check on={hideDup} set={setHideDup} label={t("grab.hideDup")} />
+                <div className="row-btns">
+                  <button type="button" className="fx btn btn-g" onClick={() => setOff(new Set())}>
+                    {t("grab.all")}
+                  </button>
+                  <button type="button" className="fx btn btn-g" onClick={() => setOff(new Set(shown.map((f) => f.url)))}>
+                    {t("grab.none")}
+                  </button>
+                </div>
+                <div className="url lines grab-list" role="group" aria-label={t("grab.found")}>
+                  {shown.slice(0, 2000).map((f) => (
+                    <Check
+                      key={f.url}
+                      on={!off.has(f.url)}
+                      set={(v) => {
+                        const n = new Set(off);
+                        if (v) n.delete(f.url);
+                        else n.add(f.url);
+                        setOff(n);
+                      }}
+                      label={f.name}
+                      sub={f.size != null ? `${bytes(f.size)} · ${f.url}` : f.url}
+                    />
+                  ))}
+                  {shown.length > 2000 && <div className="meta">{t("grab.more", { n: shown.length - 2000 })}</div>}
+                  {!shown.length && <div className="meta">{t("grab.nothing")}</div>}
+                </div>
+              </>
+            )}
+            <p className="err-line" role="alert">
+              {err && t(`grab.e.${err}`, { defaultValue: err })}
+            </p>
+            <div className="mfoot">
+              <span className="sp" />
+              {busy ? (
+                <button type="button" className="fx btn btn-g" onClick={() => void api.grabCancel()}>
+                  {t("grab.stopBtn")}
                 </button>
-              )}
-              <button ref={addBtn} type="button" className="fx btn btn-p fx-strong" aria-disabled={!chosen.length} onClick={() => void add()}>
-                {t("grab.add", { n: chosen.length })}
-              </button>
+              ) : (
+                <>
+                  <button type="button" className="fx btn btn-g" onClick={() => (setRep(null), setStep(4))}>
+                    {t("grab.back")}
+                  </button>
+                  {rep?.stop === "saved" && (
+                    <button type="button" className="fx btn btn-g" onClick={() => void run()}>
+                      {t("grab.again")}
+                    </button>
+                  )}
+                  <button ref={addBtn} type="button" className="fx btn btn-p fx-strong" aria-disabled={!chosen.length} onClick={() => void add()}>
+                    {t("grab.add", { n: chosen.length })}
+                  </button>
             </>
           )}
         </div>
@@ -365,19 +397,32 @@ export function GrabberDialog({ project }: { project?: string }) {
             <select
               className="fx sel"
               value={tpl}
-              onChange={(e) => {
-                setTpl(e.target.value);
-                setC({ ...c, types: TEMPLATES[e.target.value] });
-              }}
+              onChange={(e) => pickTpl(e.target.value)}
             >
               {Object.keys(TEMPLATES).map((k) => (
                 <option key={k} value={k}>
                   {t(`grab.tpl.${k}`)}
                 </option>
               ))}
+              {mine.length > 0 && (
+                <optgroup label={t("grab.tplMine")}>
+                  {mine.map((g) => (
+                    <option key={g.name} value={"my:" + g.name}>
+                      {g.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </label>
-          <div className="two">
+          {tpl.startsWith("my:") && (
+            <div className="row-btns">
+              <button type="button" className="fx btn btn-g" onClick={() => void saveTpls(mine.filter((g) => "my:" + g.name !== tpl)).then(() => setTpl("all"))}>
+                {t("grab.tplDel")}
+              </button>
+            </div>
+          )}
+          <div className="two even">
             <Text label={t("grab.user")} value={user} set={setUser} />
             <label className="fld">
               <span>{t("grab.pass")}</span>
@@ -396,6 +441,30 @@ export function GrabberDialog({ project }: { project?: string }) {
       {step === 2 && (
         <>
           <label className="fld">
+            <span>{t("grab.place")}</span>
+            <select
+              className="fx sel"
+              value={c.place}
+              onChange={(e) => {
+                const place = e.target.value;
+                setC({ ...c, place, offline: place ? false : c.offline });
+                if (place) setKeep(false);
+              }}
+            >
+              <option value="">{t("grab.placeDir")}</option>
+              <option value="auto">{t("grab.placeAuto")}</option>
+              <optgroup label={t("grab.placeOne")}>
+                {cats.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {catName(i18n.language, x)}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          </label>
+          {!c.place && (
+          <>
+          <label className="fld">
             <span>{t("grab.dir")}</span>
             <span className="in">
               <input className="mono" value={dir} readOnly />
@@ -406,6 +475,9 @@ export function GrabberDialog({ project }: { project?: string }) {
           </label>
           <Check on={keep} set={(v) => { setKeep(v); if (!v) set("offline")(false); }} label={t("grab.keep")} sub={t("grab.keepS")} />
           <Check on={c.offline} set={(v) => { set("offline")(v); if (v) setKeep(true); }} label={t("grab.offline")} sub={t("grab.offlineS")} />
+          </>
+          )}
+          <Check on={c.replace} set={set("replace")} label={t("grab.replace")} sub={t("grab.replaceS")} />
           <Check on={startNow} set={setStartNow} label={t("grab.startNow")} sub={t("grab.startNowS")} />
         </>
       )}
@@ -416,10 +488,11 @@ export function GrabberDialog({ project }: { project?: string }) {
             <Num label={t("grab.otherDepth")} value={c.other_depth} set={set("other_depth")} min={0} max={5} />
             <Num label={t("grab.delay")} value={c.delay_ms / 1000} set={(v) => set("delay_ms")(v * 1000)} min={1} max={60} />
           </div>
+          <Num label={t("grab.pages")} value={c.limits?.pages ?? PAGES} set={(pages) => setC(withLimits({ ...c, limits: { pages, requests: 0, secs: 0 } }))} min={1} max={5000} />
           <Text label={t("grab.domains")} value={c.domains} set={set("domains")} ph="cdn.example.com, *.example.net" mono />
           <Check on={c.subdomains} set={set("subdomains")} label={t("grab.subdomains")} />
           <Check on={c.no_parent} set={set("no_parent")} label={t("grab.noParent")} />
-          <div className="two">
+          <div className="two even">
             <Text label={t("grab.include")} value={c.include} set={set("include")} ph="/gallery/*" mono />
             <Text label={t("grab.exclude")} value={c.exclude} set={set("exclude")} ph="*/thumbs/*" mono />
           </div>
@@ -437,8 +510,22 @@ export function GrabberDialog({ project }: { project?: string }) {
             <Num label={t("grab.maxMb")} value={Math.round(c.max_size / 1048576)} set={(v) => set("max_size")(v * 1048576)} min={0} max={10_000_000} />
           </div>
           {(c.min_size > 0 || c.max_size > 0) && <p className="meta">{t("grab.sizeS")}</p>}
+          <div className="two even">
+            <Text label={t("grab.fileInclude")} value={c.file_include} set={set("file_include")} ph="cdn.example.com/full/*" mono />
+            <Text label={t("grab.fileExclude")} value={c.file_exclude} set={set("file_exclude")} ph="*/thumbs/*" mono />
+          </div>
+          <p className="meta">{t("grab.fileS")}</p>
           <Check on={c.files_site_only} set={set("files_site_only")} label={t("grab.siteOnly")} sub={t("grab.siteOnlyS")} />
-          <p className="meta">{t("grab.limits")}</p>
+          <p className="meta">{t("grab.limits", { n: c.limits?.pages ?? PAGES })}</p>
+          <label className="fld">
+            <span>{t("grab.tplSave")}</span>
+            <span className="in">
+              <input value={tplName} maxLength={60} placeholder={t("grab.tplPh")} onChange={(e) => setTplName(e.target.value)} />
+              <button type="button" className="fx btn btn-g" disabled={!tplName.trim()} onClick={() => void keepTpl().catch((e) => setErr(errText(e)))}>
+                {t("grab.tplBtn")}
+              </button>
+            </span>
+          </label>
         </>
       )}
       <p className="err-line" role="alert">
