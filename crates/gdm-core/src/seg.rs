@@ -220,6 +220,8 @@ struct Shared {
     client: Client,
     single: Option<Single>,
     url: Arc<std::sync::RwLock<Url>>,
+    /// the user's own address: a link that only came from it by a redirect can be asked for again
+    origin: Url,
     creds: Creds,
     validator: Option<String>,
     total: Option<u64>,
@@ -492,6 +494,7 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
         client,
         single,
         url: cur.clone(),
+        origin: rq.url.clone(),
         creds: rq.creds.clone(),
         validator: validator.clone(),
         total,
@@ -653,7 +656,7 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
                     if pending_split.is_some_and(|(st, _, _)| st == segs[i].start) { pending_split = None; }
                     if !ranged && total.is_none() && err.is_none() { segs[i].end = segs[i].next; } // EOF of an unknown length
                     match err {
-                        None => {}
+                        None => segs[i].stalls = 0,
                         Some(WErr::Stalled) => {
                             if segs[i].next >= segs[i].fail_pos + MIB { (segs[i].stalls, segs[i].tries) = (0, 0); }
                             segs[i].fail_pos = segs[i].next;
@@ -933,12 +936,16 @@ async fn run_worker(
 ) -> Result<(), WErr> {
     let start = *next;
     // silent for this long: a new connection takes over (None = only the timeouts of `Config` apply)
-    let patience = |d: Duration| Some(d.saturating_mul(1 << stalls.min(16))).filter(|d| ranged && *d < sh.cfg.read_timeout);
+    // an address with a query that no redirect can renew may be a signed link that has run out since: the connection it
+    // still has is the only one it will get, so that one is given four times as long
+    let url = sh.url();
+    let last_link = url.query().is_some() && url == sh.origin;
+    let patience =
+        |d: Duration| Some(d.saturating_mul((1 << stalls.min(16)) * if last_link { 4 } else { 1 })).filter(|d| ranged && *d < sh.cfg.read_timeout);
     let resp = match pre {
         Some(r) => r,
         None => {
             let range = if ranged { format!("bytes={start}-{}", end - 1) } else { "bytes=0-".into() };
-            let url = sh.url();
             let quiet = patience(sh.cfg.stall * 2);
             let limit = tokio::time::sleep(quiet.unwrap_or(sh.cfg.read_timeout));
             let request = send(get(sh, &url, range, ranged), &url, &sh.creds, &sh.single);

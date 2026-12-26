@@ -67,9 +67,9 @@ fn serve(mut s: TcpStream, mode: Mode, n: usize) -> std::io::Result<()> {
     Ok(())
 }
 
-async fn run(tag: &str, mode: Mode, cfg: Config) -> Duration {
+async fn run(tag: &str, mode: Mode, query: &str, cfg: Config) -> Duration {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/f.bin", l.local_addr().unwrap());
+    let url = format!("http://{}/f.bin{query}", l.local_addr().unwrap());
     let n = Arc::new(AtomicUsize::new(0));
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
@@ -93,18 +93,25 @@ fn cfg() -> Config {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_connection_is_replaced() {
-    let took = run("stall-body", Mode::SilentBody, cfg()).await;
+    let took = run("stall-body", Mode::SilentBody, "", cfg()).await;
     assert!(took < Duration::from_secs(10), "{took:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_without_an_answer_is_asked_again() {
-    let took = run("stall-head", Mode::SilentHead, cfg()).await;
+    let took = run("stall-head", Mode::SilentHead, "", cfg()).await;
     assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+/// a signed link that nothing can renew: its connection may be the last one it gets, so it is waited for longer
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_link_is_given_more_time() {
+    let took = run("stall-signed", Mode::SilentBody, "?Expires=1&Signature=x", cfg()).await;
+    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(12), "{took:?}");
 }
 
 /// a server that is slow to answer is waited for (longer each time), never given up
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_server_still_finishes() {
-    run("stall-slow", Mode::SlowHead, Config { stall: Duration::from_millis(200), ..cfg() }).await;
+    run("stall-slow", Mode::SlowHead, "", Config { stall: Duration::from_millis(200), ..cfg() }).await;
 }

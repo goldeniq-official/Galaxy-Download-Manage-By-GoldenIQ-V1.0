@@ -93,8 +93,11 @@ is full with one connection, so nobody can win by much. A second look at Cloudfl
 0.95, and one GDM run stood at 0 B/s for 20 s with the file all but done: one connection had gone silent, its read
 timeout is 60 s, and while it waited for a reply it did not answer a split, so no idle connection could help.
 Now a ranged connection without a byte for 5 s (10 s before its reply starts) is replaced from the same byte, each
-time in a row twice as patient, never counted as a failed try (`Config::stall`, tests/stall.rs: 40 s -> under 10 s).
-The runs at a steady 9 MB/s hit both programs: that is the line.
+time in a row twice as patient, never counted as a failed try; 20 s / 40 s for an address with a query that no
+redirect renews, because a signed link may have run out and its open connection may be the last (`Config::stall`, tests/stall.rs: 40 s -> under 10 s).
+The runs at a steady 9 MB/s hit both programs: that is the line. After the change (8 pairs, same day): median 0.98,
+slowest GDM run 35.6 s (IDM 33.9 s), no stall; two runs still ended with 3 to 5 s at 0.2 MB/s (a slow, not a silent, last
+connection), which is left as it is.
 
 `bench/bench.ps1` gives each file its own extension: named ".bin", IDM waited at a question ("save as ZIP?") for the
 whole run and looked stalled. A Sandbox result of that kind was thrown away; the runs of November (docs/p0) used the
