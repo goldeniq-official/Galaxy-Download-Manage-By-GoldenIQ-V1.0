@@ -93,17 +93,17 @@ class Cdp {
       ws.onerror = () => ko(new Error(`cannot open ${url}`));
     });
   }
-  send(method, params = {}) {
+  send(method, params = {}, ms = 20000) {
     if (this.dead) return Promise.reject(new Error("closed"));
     const id = ++this.n;
     this.ws.send(JSON.stringify({ id, method, params }));
     return new Promise((ok, ko) => {
       this.wait.set(id, [ok, ko]);
-      setTimeout(() => this.wait.delete(id) && ko(new Error(`timeout ${method}`)), 20000);
+      setTimeout(() => this.wait.delete(id) && ko(new Error(`timeout ${method}`)), ms);
     });
   }
-  async eval(expr) {
-    const r = await this.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+  async eval(expr, ms) {
+    const r = await this.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }, ms);
     if (r.exceptionDetails) throw new Error(String(r.exceptionDetails.exception?.description ?? r.exceptionDetails.exception?.value ?? r.exceptionDetails.text));
     return r.result.value;
   }
@@ -294,7 +294,7 @@ function offGdm() {
 }
 const WAKES = "(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object TaskPath -like '*GoldenIQ*').TaskName";
 const RUNS = "(Get-Item HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run).Property | ForEach-Object { $_ + '=' + (Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run).$_ } | Where-Object { $_ -match 'gdm' }";
-const inv = (cmd, args = {}) => gdm.eval(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
+const inv = (cmd, args = {}, ms) => gdm.eval(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`, ms);
 // the newest 1000 rows are enough for every QA step (the list API is paged since the million-row change)
 const jobs = () => inv("list_page", { lq: { view: "all" }, offset: 0, limit: 1000, count: false }).then((p) => p.rows, () => inv("snapshot", { q: null }).then((s) => s.jobs)); // snapshot: the public 1.0.0 (step U)
 const jobBy = async (name) => (await jobs()).find((j) => j.name === name || j.url.endsWith("/" + name));
@@ -1088,7 +1088,8 @@ await step("D16", async () => {
 // ---- P: every command no other test calls, through the real app (native dialogs get real keys) ----
 // a native dialog blocks its command: send it, wait for the dialog, type `keys`, then read the answer
 async function dialog(cmd, args, keys) {
-  const p = inv(cmd, args).then((v) => ({ v }), (e) => ({ e: String(e.message).split("\n")[0] }));
+  // a native dialog is open as long as the typing takes, and typing again takes longer than a usual command may
+  const p = inv(cmd, args, 90000).then((v) => ({ v }), (e) => ({ e: String(e.message).split("\n")[0] }));
   await sleep(2500);
   // over GDM's window and with the keyboard: it opened behind it, where nobody sees it (2026-12-25)
   const fg = win("fg");
@@ -1227,7 +1228,7 @@ await step("P", async () => {
     pwsh("Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2");
     win("front", "gdm");
     check("P9", (await dialog("browser_add", {}, ["{ESC}"])) === false, "browser_add: Esc adds nothing");
-    const no = await dialog("browser_add", {}, ["C:\\Windows\\notepad.exe", "{ENTER}"]);
+    const no = await dialog("browser_add", {}, ["C:\\Windows\\regedit.exe", "{ENTER}"]);
     check("P9", no === "not-a-browser", "browser_add refuses a program that is no browser", JSON.stringify(no));
     const yes = await dialog("browser_add", {}, [CHROME, "{ENTER}"]);
     const mine = async () => (await inv("browsers")).find((x) => x.added);
