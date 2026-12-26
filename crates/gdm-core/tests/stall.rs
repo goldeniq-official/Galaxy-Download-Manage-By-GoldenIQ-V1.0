@@ -21,6 +21,8 @@ enum Mode {
     SilentBody,
     /// the second request never gets an answer
     SilentHead,
+    /// the second connection gives 200 KB/s, the others all they can
+    SlowOne,
     /// every request is answered only after 1.2 s
     SlowHead,
 }
@@ -58,6 +60,13 @@ fn serve(mut s: TcpStream, mode: Mode, n: usize) -> std::io::Result<()> {
     if n == 1 && mode == Mode::SilentBody {
         s.write_all(&body[..100_000])?;
         hold();
+        return Ok(());
+    }
+    if n == 1 && mode == Mode::SlowOne {
+        for c in body.chunks(20_000) {
+            s.write_all(c)?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
         return Ok(());
     }
     for c in body.chunks(256 << 10) {
@@ -101,6 +110,20 @@ async fn a_silent_connection_is_replaced() {
 async fn a_request_without_an_answer_is_asked_again() {
     let took = run("stall-head", Mode::SilentHead, "", cfg()).await;
     assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+/// the last piece of a slow connection is shared with the idle ones, even below the usual 1 MiB (it took up to 10 s)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_connection_does_not_hold_the_end() {
+    let took = run("stall-tail", Mode::SlowOne, "", cfg()).await;
+    assert!(took < Duration::from_secs(6), "{took:?}");
+}
+
+/// not for a signed link: one that has run out answers the new request with 403, and the job that was about to finish fails
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_link_keeps_its_last_connection() {
+    let took = run("stall-tail-signed", Mode::SlowOne, "?Expires=1&Signature=x", cfg()).await;
+    assert!(took > Duration::from_secs(6), "{took:?}");
 }
 
 /// a signed link that nothing can renew: its connection may be the last one it gets, so it is waited for longer

@@ -266,6 +266,13 @@ impl Shared {
     fn url(&self) -> Url {
         self.url.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
+
+    /// an address with a query that no redirect can renew may be a signed link that has run out since: the connections
+    /// it still has are the only ones it will get
+    fn last_link(&self) -> bool {
+        let url = self.url();
+        url.query().is_some() && url == self.origin
+    }
 }
 
 fn get(sh: &Shared, url: &Url, range: String, if_range: bool) -> reqwest::RequestBuilder {
@@ -590,6 +597,13 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
     }
     drop(probe);
 
+    // the end: idle connections and only pieces too small to split. Still so after a second, a slow connection holds
+    // the rest: it is shared in smaller pieces, one split every half second. Only where the server has already served
+    // more connections than run now and never refused one, no speed limit makes it slow, and the address can be asked
+    // again (`last_link`)
+    const TAIL_SPLIT: u64 = 128 * 1024;
+    let mut tail_at = Instant::now() + Duration::from_secs(1);
+    let mut refused = false;
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     loop {
         // fill idle slots: unassigned segments first, then split the largest remaining half
@@ -597,6 +611,12 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
         // a further connection needs a free slot in every shared limit (all or none)
         let permits = || -> Option<Vec<tokio::sync::OwnedSemaphorePermit>> { cfg.slots.iter().map(|s| s.clone().try_acquire_owned().ok()).collect() };
         let free = cfg.slots.iter().all(|s| s.available_permits() > 0) || (active == 0 && !first_permits.is_empty());
+        let left = segs.iter().filter(|s| s.worker.is_some()).map(|s| s.end - s.next).max().unwrap_or(0);
+        let shareable =
+            free && active > 0 && active < target.min(peak) && !refused && !sh.last_link() && !sh.limit.as_ref().is_some_and(|l| l.limited());
+        if !shareable || left / 2 >= cfg.min_split {
+            tail_at = Instant::now() + Duration::from_secs(1);
+        }
         if active < target && free {
             let now = Instant::now();
             if let Some(i) = segs.iter().position(|s| s.worker.is_none() && s.next < s.end && s.not_before.is_none_or(|t| t <= now)) {
@@ -610,7 +630,11 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
             if ranged && pending_split.is_none() {
                 if let Some(s) = segs.iter().filter(|s| s.worker.is_some()).max_by_key(|s| s.end - s.next) {
                     let mid = s.next + (s.end - s.next) / 2;
-                    if s.end - mid >= cfg.min_split {
+                    let tail = Instant::now() >= tail_at && s.end - mid >= TAIL_SPLIT;
+                    if tail || s.end - mid >= cfg.min_split {
+                        if tail {
+                            tail_at = Instant::now() + Duration::from_millis(500);
+                        }
                         let g = s.gen + 1;
                         let _ = ctl[&s.worker.unwrap()].send(Ctl::Shrink { gen: g, end: mid });
                         pending_split = Some((s.start, g, mid));
@@ -690,6 +714,7 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
                             if let Err(err) = (rq.checkpoint)(&snap(&segs, &|s| s.committed, e)) { fail!(err); }
                         }
                         Some(e) => {
+                            refused |= matches!(e, WErr::RetryAfter(_) | WErr::Backoff | WErr::NoRange);
                             // a 200 on one connection while others proved ranges (a CDN node that has not cached the
                             // file yet): that connection retries and the job runs one connection fewer
                             // (twice per job: a server that keeps answering 200 gets the E-01 restart above)
@@ -936,10 +961,9 @@ async fn run_worker(
 ) -> Result<(), WErr> {
     let start = *next;
     // silent for this long: a new connection takes over (None = only the timeouts of `Config` apply)
-    // an address with a query that no redirect can renew may be a signed link that has run out since: the connection it
-    // still has is the only one it will get, so that one is given four times as long
+    // (the last connection of a signed link is given four times as long)
     let url = sh.url();
-    let last_link = url.query().is_some() && url == sh.origin;
+    let last_link = sh.last_link();
     let patience =
         |d: Duration| Some(d.saturating_mul((1 << stalls.min(16)) * if last_link { 4 } else { 1 })).filter(|d| ranged && *d < sh.cfg.read_timeout);
     let resp = match pre {

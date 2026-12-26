@@ -75,6 +75,11 @@ pub struct JobLimit {
 }
 
 impl JobLimit {
+    /// the user slows this job down (0 = no limit)
+    pub fn limited(&self) -> bool {
+        self.job.rate() > 0 || self.global.rate() > 0 || self.queue.as_ref().is_some_and(|q| q.rate() > 0)
+    }
+
     pub async fn take(&self, n: u64) {
         self.job.take(n).await;
         if let Some(q) = &self.queue {

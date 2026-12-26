@@ -97,7 +97,8 @@ time in a row twice as patient, never counted as a failed try; 20 s / 40 s for a
 redirect renews, because a signed link may have run out and its open connection may be the last (`Config::stall`, tests/stall.rs: 40 s -> under 10 s).
 The runs at a steady 9 MB/s hit both programs: that is the line. After the change (8 pairs, same day): median 0.98,
 slowest GDM run 35.6 s (IDM 33.9 s), no stall; two runs still ended with 3 to 5 s at 0.2 MB/s (a slow, not a silent, last
-connection), which is left as it is.
+connection): pieces under 2 MiB were never split. Now idle connections share them after a second, down to 128 KiB
+(tests/stall.rs: 8.4 -> 4.5 s), except for signed links, limited jobs and servers that refused a connection.
 
 `bench/bench.ps1` gives each file its own extension: named ".bin", IDM waited at a question ("save as ZIP?") for the
 whole run and looked stalled. A Sandbox result of that kind was thrown away; the runs of November (docs/p0) used the
