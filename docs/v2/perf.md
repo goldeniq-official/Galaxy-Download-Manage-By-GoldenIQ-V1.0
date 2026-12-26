@@ -85,6 +85,21 @@ more; anything less clear is still judged after the whole second. Against IDM 6.
 pairs each, median of GDM/IDM): 1 GB 1.01, 100 Mbit/s 1.00, 4 MB/s per connection 1.01 (was 0.96), 25 MB/s per
 connection 0.99 (was 0.93), 5 MB file 1.31; geometric mean 1.058. Same server, a virtual machine: not the Internet.
 
+## A silent connection no longer holds the end (2026-12-26)
+
+Real Internet, five CDNs, 5 pairs each against IDM 6.43.21 in Windows Sandbox on a ~100 Mbit/s line (IDM time / GDM
+time, median): GitHub 1.02, Google 1.00, CloudFront 0.99, Fastly 0.97, Cloudflare 0.83; geometric mean 0.961. The line
+is full with one connection, so nobody can win by much. A second look at Cloudflare (8 pairs, speed of every second):
+0.95, and one GDM run stood at 0 B/s for 20 s with the file all but done: one connection had gone silent, its read
+timeout is 60 s, and while it waited for a reply it did not answer a split, so no idle connection could help.
+Now a ranged connection without a byte for 5 s (10 s before its reply starts) is replaced from the same byte, each
+time in a row twice as patient, never counted as a failed try (`Config::stall`, tests/stall.rs: 40 s -> under 10 s).
+The runs at a steady 9 MB/s hit both programs: that is the line.
+
+`bench/bench.ps1` gives each file its own extension: named ".bin", IDM waited at a question ("save as ZIP?") for the
+whole run and looked stalled. A Sandbox result of that kind was thrown away; the runs of November (docs/p0) used the
+same names, so their "IDM timeout" rows are not proof of a slow IDM.
+
 ## Decided not to do (lead, 2026-12-11)
 
 - No HTTP client shared across jobs: per-job policy and credential isolation matters more than one TLS handshake.

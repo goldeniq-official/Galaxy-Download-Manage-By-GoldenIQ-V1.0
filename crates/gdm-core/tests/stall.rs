@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: RPL-1.5
+//! E-07: a connection that goes silent is replaced after `Config::stall`, not after the 60 s read timeout: measured
+//! against Cloudflare (2026-12-26) one silent connection held a finished-looking download at the end for 20 s.
+mod common;
+use common::*;
+use gdm_core::seg::Config;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const SIZE: usize = 24 << 20;
+fn byte(i: usize) -> u8 {
+    (i % 251) as u8 ^ (i >> 16) as u8
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// the second request gets its head and 100 000 bytes, then nothing more
+    SilentBody,
+    /// the second request never gets an answer
+    SilentHead,
+    /// every request is answered only after 1.2 s
+    SlowHead,
+}
+
+fn serve(mut s: TcpStream, mode: Mode, n: usize) -> std::io::Result<()> {
+    let mut b = Vec::new();
+    let mut one = [0u8; 1024];
+    while !b.windows(4).any(|w| w == b"\r\n\r\n") {
+        let k = s.read(&mut one)?;
+        if k == 0 {
+            return Ok(());
+        }
+        b.extend_from_slice(&one[..k]);
+    }
+    let head = String::from_utf8_lossy(&b).to_ascii_lowercase();
+    let r = head.split("range: bytes=").nth(1).and_then(|r| r.split("\r\n").next()).unwrap_or("0-").to_string();
+    let (from, to) = r.split_once('-').unwrap();
+    let from: usize = from.parse().unwrap();
+    let to = to.parse::<usize>().map_or(SIZE, |t| t + 1);
+    let hold = || std::thread::sleep(Duration::from_secs(40));
+    if n == 1 && mode == Mode::SilentHead {
+        hold();
+        return Ok(());
+    }
+    if mode == Mode::SlowHead {
+        std::thread::sleep(Duration::from_millis(1200));
+    }
+    write!(
+        s,
+        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nETag: \"x\"\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{}/{SIZE}\r\nConnection: close\r\n\r\n",
+        to - from,
+        to - 1
+    )?;
+    let body: Vec<u8> = (from..to).map(byte).collect();
+    if n == 1 && mode == Mode::SilentBody {
+        s.write_all(&body[..100_000])?;
+        hold();
+        return Ok(());
+    }
+    for c in body.chunks(256 << 10) {
+        s.write_all(c)?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+async fn run(tag: &str, mode: Mode, cfg: Config) -> Duration {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/f.bin", l.local_addr().unwrap());
+    let n = Arc::new(AtomicUsize::new(0));
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let n = n.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || serve(s, mode, n));
+        }
+    });
+    let t = engine(tag, cfg);
+    let t0 = Instant::now();
+    let (_, r) = t.get(&url).await;
+    let took = t0.elapsed();
+    let o = r.unwrap();
+    let got = std::fs::read(&o.path).unwrap();
+    assert!(got.len() == SIZE && got.iter().enumerate().all(|(i, b)| *b == byte(i)), "every byte right");
+    took
+}
+
+fn cfg() -> Config {
+    Config { stall: Duration::from_millis(500), retries: 1, ..Config::default() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_connection_is_replaced() {
+    let took = run("stall-body", Mode::SilentBody, cfg()).await;
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_without_an_answer_is_asked_again() {
+    let took = run("stall-head", Mode::SilentHead, cfg()).await;
+    assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+/// a server that is slow to answer is waited for (longer each time), never given up
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_server_still_finishes() {
+    run("stall-slow", Mode::SlowHead, Config { stall: Duration::from_millis(200), ..cfg() }).await;
+}

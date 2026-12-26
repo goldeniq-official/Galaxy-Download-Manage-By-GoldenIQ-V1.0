@@ -42,6 +42,10 @@ pub struct Config {
     pub read_timeout: Duration,
     /// slow-connection watchdog (E-07): fewer than .0 bytes/s over .1 => reconnect
     pub min_speed: (u64, Duration),
+    /// a ranged connection without a single byte for this long (twice as long before its reply starts) is replaced by
+    /// a new one from the same byte. Not a failed try; each one in a row waits twice as long, and from `read_timeout`
+    /// on the rules above decide alone
+    pub stall: Duration,
     pub retries: u32,
     /// unknown length: stop here (E-03); None = min(20 GB, 90 % of free space minus the 1 GB reserve)
     pub unknown_cap: Option<u64>,
@@ -67,6 +71,7 @@ impl Default for Config {
             flush_every: Duration::from_secs(2),
             read_timeout: Duration::from_secs(60),
             min_speed: (1024, Duration::from_secs(120)),
+            stall: Duration::from_secs(5),
             retries: 10,
             unknown_cap: None,
             slots: vec![],
@@ -152,6 +157,8 @@ struct Seg {
     worker: Option<usize>,
     gen: u64,
     tries: u32,
+    /// connections replaced in a row because they went silent (`Config::stall`)
+    stalls: u32,
     fail_pos: u64,
     /// a failed connection waits until then before its segment is leased again (backoff; the loop never sleeps)
     not_before: Option<Instant>,
@@ -160,7 +167,20 @@ struct Seg {
 }
 impl Seg {
     fn new(start: u64, end: u64, done: u64) -> Seg {
-        Seg { start, end, next: done, written: done, committed: done, worker: None, gen: 0, tries: 0, fail_pos: done, not_before: None, url_gen: 0 }
+        Seg {
+            start,
+            end,
+            next: done,
+            written: done,
+            committed: done,
+            worker: None,
+            gen: 0,
+            tries: 0,
+            stalls: 0,
+            fail_pos: done,
+            not_before: None,
+            url_gen: 0,
+        }
     }
 }
 
@@ -180,6 +200,8 @@ enum WErr {
     Fatal(Fail),
     NoRange,
     Retry(String),
+    /// no byte for a while (`Config::stall`): a new connection takes over
+    Stalled,
     RetryAfter(u64),
     Backoff,
 }
@@ -532,6 +554,7 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
                 s.start,
                 s.next,
                 s.end,
+                s.stalls,
                 epoch_cell.load(Ordering::SeqCst),
                 sh.clone(),
                 $resp,
@@ -631,6 +654,11 @@ pub async fn download(mut rq: Request<'_>, cfg: Config) -> Result<Done, Fail> {
                     if !ranged && total.is_none() && err.is_none() { segs[i].end = segs[i].next; } // EOF of an unknown length
                     match err {
                         None => {}
+                        Some(WErr::Stalled) => {
+                            if segs[i].next >= segs[i].fail_pos + MIB { (segs[i].stalls, segs[i].tries) = (0, 0); }
+                            segs[i].fail_pos = segs[i].next;
+                            segs[i].stalls += 1;
+                        }
                         // an expired signed link (GitHub release, S3, Drive: valid for minutes): get a fresh one
                         // from the user's address (IDM parity). A connection that failed with an OLDER link (many
                         // die together) just retries with the current one; at most 20 refreshes per run.
@@ -872,6 +900,7 @@ async fn worker(
     seg: u64,
     start: u64,
     end: u64,
+    stalls: u32,
     epoch: u64,
     sh: Arc<Shared>,
     pre: Option<Response>,
@@ -882,7 +911,7 @@ async fn worker(
     let n = LIVE_CONNS.fetch_add(1, Ordering::SeqCst) + 1;
     PEAK_CONNS.fetch_max(n, Ordering::SeqCst);
     let mut next = start;
-    let r = run_worker(wid, gen, seg, &mut next, end, epoch, &sh, pre, &mut ctl, &ev, ranged).await;
+    let r = run_worker(wid, gen, seg, &mut next, end, stalls, epoch, &sh, pre, &mut ctl, &ev, ranged).await;
     LIVE_CONNS.fetch_sub(1, Ordering::SeqCst);
     let _ = ev.send(Ev::Exit { wid, next, err: r.err() });
 }
@@ -894,6 +923,7 @@ async fn run_worker(
     seg: u64,
     next: &mut u64,
     mut end: u64,
+    stalls: u32,
     epoch: u64,
     sh: &Shared,
     pre: Option<Response>,
@@ -902,13 +932,29 @@ async fn run_worker(
     ranged: bool,
 ) -> Result<(), WErr> {
     let start = *next;
+    // silent for this long: a new connection takes over (None = only the timeouts of `Config` apply)
+    let patience = |d: Duration| Some(d.saturating_mul(1 << stalls.min(16))).filter(|d| ranged && *d < sh.cfg.read_timeout);
     let resp = match pre {
         Some(r) => r,
         None => {
             let range = if ranged { format!("bytes={start}-{}", end - 1) } else { "bytes=0-".into() };
             let url = sh.url();
-            let sent = tokio::time::timeout(sh.cfg.read_timeout, send(get(sh, &url, range, ranged), &url, &sh.creds, &sh.single)).await;
+            let quiet = patience(sh.cfg.stall * 2);
+            let limit = tokio::time::sleep(quiet.unwrap_or(sh.cfg.read_timeout));
+            let request = send(get(sh, &url, range, ranged), &url, &sh.creds, &sh.single);
+            tokio::pin!(limit, request);
+            // a split is answered here too: one server that takes its time to reply held up every idle connection
+            let sent = loop {
+                tokio::select! {
+                    r = &mut request => break Ok(r),
+                    _ = &mut limit => break Err(()),
+                    Some(Ctl::Shrink { gen: g, end: e }) = ctl.recv() => {
+                        if start >= e { let _ = ev.send(Ev::Nack); } else { end = e; _gen = g; let _ = ev.send(Ev::Ack { wid, gen: g, end: e }); }
+                    }
+                }
+            };
             let r = match sent {
+                Err(_) if quiet.is_some() => return Err(WErr::Stalled),
                 Err(_) => return Err(WErr::Retry("timed out waiting for response headers".into())),
                 Ok(Err(f)) => {
                     return Err(match f {
@@ -974,6 +1020,9 @@ async fn run_worker(
     let mut buf: Vec<u8> = Vec::with_capacity(sh.cfg.buf);
     let (mut win_t, mut win_b) = (tokio::time::Instant::now(), 0u64);
     let (min_bps, win) = sh.cfg.min_speed;
+    let quiet = patience(sh.cfg.stall);
+    // since the last byte was dealt with: waiting for the disk or for the user's speed limit is not silence
+    let mut heard = tokio::time::Instant::now();
     // hand the buffer to the writer; `next` = bytes admitted (queued or written): the split cursor
     macro_rules! flush_buf {
         () => {{
@@ -1000,6 +1049,10 @@ async fn run_worker(
                 if win_b < min_bps * win.as_secs() { flush_buf!(); return Err(WErr::Retry("timed out: below minimum speed".into())); }
                 win_t = tokio::time::Instant::now();
                 win_b = 0;
+            }
+            _ = tokio::time::sleep_until(heard + quiet.unwrap_or_default()), if quiet.is_some() => {
+                flush_buf!();
+                return Err(WErr::Stalled);
             }
             c = ctl.recv() => match c {
                 Some(Ctl::Shrink { gen: g, end: e }) => {
@@ -1040,6 +1093,7 @@ async fn run_worker(
                     let room = (end - cur) as usize;
                     buf.extend_from_slice(&b[..room.min(b.len())]);
                     if buf.len() >= sh.cfg.buf || *next + buf.len() as u64 >= end { flush_buf!(); }
+                    heard = tokio::time::Instant::now();
                 }
             }
         }

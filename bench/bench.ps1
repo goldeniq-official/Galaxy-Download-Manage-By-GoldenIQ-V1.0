@@ -77,12 +77,15 @@ foreach ($u in $urls) {
         foreach ($t in $tools) {
             $dir = Join-Path $root "$($u.id)-$i-$t"; New-Item -ItemType Directory -Force $dir | Out-Null
             if ($t -eq 'IDM') { Restart-Idm }
-            $r = Measure-Run $t $u $dir "$($u.id).bin"
+            # the file's own extension: with ".bin" IDM stops at a question ("save it as ZIP?") that nobody answers, and the
+            # run looked like a stall of IDM (2026-12-26)
+            $ext = if (([uri]$u.url).AbsolutePath -match '(\.tar)?\.[a-z0-9]{2,4}$') { $Matches[0] } else { '.bin' }
+            $r = Measure-Run $t $u $dir "$($u.id)$ext"
             if ($i -le 0 -and -not $u.sha) { if ($t -eq 'GDM') { $u.sha = $r.sha256 } elseif ($u.sha -ne $r.sha256) { Write-Warning "$($u.id): GDM and IDM warm-up hashes differ" } }
             $r | Add-Member url_id $u.id; $r | Add-Member pair $i; $r | Add-Member order $order; $r | Add-Member config $Config; $r | Add-Member sha_ok ($r.sha256 -eq $u.sha)
             $rows += $r
             Write-Host ("{0} pair {1} {2} {3}: {4}s {5} MB/s conns {6} sha_ok {7}" -f $u.id, $i, $order, $t, $r.done_s, $r.MBps, $r.tcp_conns_peak, $r.sha_ok)
-            Get-ChildItem $dir -Filter "*.bin*" | ForEach-Object { [IO.File]::Delete($_.FullName) }   # free disk between runs
+            Get-ChildItem $dir -Filter "$($u.id)$ext*" | ForEach-Object { [IO.File]::Delete($_.FullName) }   # free disk between runs
             $rows | Export-Csv $Out -NoTypeInformation   # keep raw data even if a later run fails
         }
     }
