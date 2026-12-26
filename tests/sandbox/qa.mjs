@@ -1013,7 +1013,21 @@ await step("D13", async () => {
   offGdm();
   spawn(path.join(INST, "gdm.exe"), [], { stdio: "ignore", detached: true }).unref();
   await gdmPage();
-  const back = await until(() => jobBy("gdm-qa-crash.zip"), 15000);
+  // the page joined while GDM starts may be replaced by the real one: a list that cannot be asked is asked anew, and
+  // only an answer without the row counts as lost
+  const asked = [];
+  const back = await until(async () => {
+    try {
+      const all = await jobs();
+      asked.push(all.length);
+      return all.find((x) => x.name === "gdm-qa-crash.zip");
+    } catch (e) {
+      asked.push(e.message.split("\n")[0]);
+      await gdmPage(10000);
+      return null;
+    }
+  }, 60000);
+  if (!back || asked.length > 1) rec("NOTE", "D13", "the list after the restart (rows, or why it did not answer)", asked.join(", "));
   check("D13", back && back.done > 0, "after the crash the job is still listed with its progress", `${back?.state} ${back?.done}`);
   rec("NOTE", "D13", "screen", shot("D13", "after-crash"));
   if (back && back.state !== "complete") await inv("job_start", { id: back.id, decision: null }).catch((e) => rec("NOTE", "D13", "resume said", e.message));
