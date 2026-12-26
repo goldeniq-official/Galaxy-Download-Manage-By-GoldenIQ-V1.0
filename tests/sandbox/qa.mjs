@@ -1223,6 +1223,9 @@ await step("P", async () => {
   // "Add browser...": the program picked in Windows' dialog; the row turns "connected" when that very program's extension
   // speaks to GDM (it calls itself Chrome), and goes away again
   if (!BRANDED) {
+    // Edge, just started above, comes to the front seconds later and would take the keys
+    pwsh("Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2");
+    win("front", "gdm");
     check("P9", (await dialog("browser_add", {}, ["{ESC}"])) === false, "browser_add: Esc adds nothing");
     const no = await dialog("browser_add", {}, ["C:\\Windows\\notepad.exe", "{ENTER}"]);
     check("P9", no === "not-a-browser", "browser_add refuses a program that is no browser", JSON.stringify(no));
