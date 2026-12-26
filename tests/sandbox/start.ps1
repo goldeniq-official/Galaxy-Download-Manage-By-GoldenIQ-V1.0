@@ -30,6 +30,7 @@ $map = { param($h, $s, $ro) "    <MappedFolder><HostFolder>$h</HostFolder><Sandb
 $wsb = @"
 <Configuration>
   <Networking>Enable</Networking>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
   <MemoryInMB>6144</MemoryInMB>
   <MappedFolders>
 $(& $map $in "C:\sbx\in" "true")

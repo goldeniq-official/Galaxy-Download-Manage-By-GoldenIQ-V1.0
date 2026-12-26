@@ -278,7 +278,15 @@ const isDlUrl = (t) => t.url.includes("w=dl");
 const isMain = (u) => /^http:\/\/tauri\.localhost\/(index\.html)?$/.test(u);
 async function gdmPage(ms = 30000) {
   gdm?.close();
+  const t0 = Date.now();
   gdm = await attach(P_GDM, (t) => isApp(t) && isMain(t.url), ms);
+  if (!gdm && ms >= 30000) {
+    // slow or stuck? say what runs, wait on, and say how long it took: a start over the limit is a FAIL either way
+    const ps = () => pwsh("$c = (Get-CimInstance Win32_Processor).LoadPercentage; \"cpu $c %; free $([int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1KB)) MB; \" + ((Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'gdm*' -or ($_.Name -eq 'msedgewebview2.exe' -and $_.CommandLine -like '*GalaxyDownloadManager*' -and $_.CommandLine -notlike '*--type=*') } | ForEach-Object { \"$($_.Name) $($_.ProcessId) $($_.CreationDate.ToString('HH:mm:ss')) \" + ($_.CommandLine -replace '^.*?\\.exe\"?', '').Substring(0, [Math]::Min(60, ($_.CommandLine -replace '^.*?\\.exe\"?', '').Length)) }) -join ' | ')");
+    rec("NOTE", "START", "no main window page yet", `${ps()} ;; pages ${JSON.stringify((await list(P_GDM))?.map((t) => t.url) ?? null)} ;; ${shot("START", "late")}`);
+    gdm = await attach(P_GDM, (t) => isApp(t) && isMain(t.url), 180000);
+    check("START", false, "GDM's main window is up in time", gdm ? `slow: ${Math.round((Date.now() - t0) / 1000)} s` : `never in ${Math.round((Date.now() - t0) / 1000)} s; ${ps()}`);
+  }
   // attached to a page that only begins to load: nothing can be asked of it yet
   if (gdm) await until(() => gdm.eval("!!window.__TAURI_INTERNALS__").catch(() => false), 10000, 250);
   return gdm;
@@ -1103,7 +1111,7 @@ await step("D16", async () => {
 // a native dialog blocks its command: send it, wait for the dialog, type `keys`, then read the answer
 async function dialog(cmd, args, keys) {
   // a native dialog is open as long as the typing takes, and typing again takes longer than a usual command may
-  const p = inv(cmd, args, 90000).then((v) => ({ v }), (e) => ({ e: String(e.message).split("\n")[0] }));
+  const p = inv(cmd, args, 240000).then((v) => ({ v }), (e) => ({ e: String(e.message).split("\n")[0] }));
   await sleep(2500);
   // over GDM's window and with the keyboard: it opened behind it, where nobody sees it (2026-12-25)
   const fg = win("fg");
