@@ -207,7 +207,7 @@ if (!P.get("scene") || P.get("scene") === "states")
 const qstate: Record<string, QState> = {};
 const qs = (id: string) => (qstate[id] ??= { active: false, manual_stop: false, key: null, gen: 0, countdown: null, action: null });
 const hooks: Record<string, Hook> = { main: { program: "C:\\Tools\\after-download.bat", args: ["{folder}"] } };
-const logins: SiteLogin[] = [{ id: "l-1", prefix: "https://files.example.edu/course/", user: "student01" }];
+let logins: SiteLogin[] = [{ id: "l-1", prefix: "https://files.example.edu/course/", user: "student01" }];
 const comps = { ytdlp: P.get("comp") !== "0", ffmpeg: P.get("comp") !== "0" };
 const t0 = Date.now();
 // scheduled backend toasts: tick returns those after toastAfter
@@ -596,9 +596,15 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
     case "catch_default":
       return ["zip", "rar", "7z", "exe", "msi", "iso", "mp4", "mkv", "mp3", "pdf"];
     case "login_set": {
-      const l = { id: "l-" + (logins.length + 1), prefix: String(args.prefix), user: String(args.user) };
-      if (!/^(https?|ftps?):\/\/\S+$/i.test(l.prefix) || !l.user) return fail("bad-login");
-      logins.push(l);
+      const prefix = String(args.prefix);
+      const user = String(args.user);
+      if (!/^(https?|ftps?):\/\/\S+$/i.test(prefix) || !user) return fail("bad-login");
+      // Same prefix edits the existing login, just as App::login_set does.
+      const old = logins.find((x) => x.prefix === prefix);
+      let n = 1;
+      while (logins.some((x) => x.id === "l-" + n)) n++;
+      const l = { id: old?.id ?? "l-" + n, prefix, user };
+      logins = old ? logins.map((x) => x === old ? l : x) : [...logins, l];
       return l;
     }
     case "windows_login_allow": {
@@ -614,7 +620,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       settings = { ...settings, windows_logins: settings.windows_logins.filter((h) => h !== args.host) };
       return null;
     case "login_delete":
-      logins.splice(logins.findIndex((l) => l.id === args.id), 1);
+      logins = logins.filter((l) => l.id !== args.id);
       return null;
     case "proxy_login_set":
       settings.proxy = { ...settings.proxy, auth: args.windows ? "windows" : "basic", user: String(args.user), auth_host: String(args.host) };
