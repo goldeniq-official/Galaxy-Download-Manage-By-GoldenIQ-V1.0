@@ -1,0 +1,5 @@
+# cargo audit (core.yml check). Same advisory as in deny.toml [advisories], and why: see there.
+[advisories]
+ignore = [
+  "RUSTSEC-2026-0724", # zbus 5 of tauri-plugin-notification / single-instance (Linux); remove with deny.toml's entry
+]
