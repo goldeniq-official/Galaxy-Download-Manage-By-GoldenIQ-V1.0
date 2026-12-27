@@ -113,18 +113,18 @@ export const useStore = create<S>((set, get) => ({
     set({ q, ...(q.trim() !== get().q.trim() ? { sel: new Set<string>(), selAll: false, cur: null } : {}) });
     // typing: one search when the keys stop (a common word on a million rows takes a few hundred ms)
     clearTimeout(qTimer);
-    qTimer = setTimeout(() => void get().fill(), 150);
+    qTimer = setTimeout(requestFill, 150);
   },
   setNav: (nav) => {
     set({ nav, ...(nav !== get().nav ? { sel: new Set<string>(), selAll: false, cur: null } : {}) });
-    void get().fill();
+    requestFill();
   },
   setSel: (ids, cur) => set({ sel: new Set(ids), selAll: false, cur: cur === undefined ? (ids[ids.length - 1] ?? null) : cur }),
   setView: (a, b) => {
     const [x, y] = get().view;
     if (x === a && y === b) return;
     set({ view: [a, b] });
-    void get().fill();
+    requestFill();
   },
   fill: async () => {
     const st = get();
@@ -135,14 +135,11 @@ export const useStore = create<S>((set, get) => ({
     // another view, search or sort: start again (a query selection belongs to the view it was made in)
     if (list.key !== key) {
       list = { key, gen: list.gen, total: -1, pages: {} };
-      set({ list, ...(st.selAll ? { selAll: false, sel: new Set<string>() } : {}) });
+      set({ list, view: [0, 50], ...(st.selAll ? { selAll: false, sel: new Set<string>() } : {}) });
     }
-    const [a, b] = st.view;
-    const first = Math.max(0, Math.floor((a - PAGE / 2) / PAGE));
-    const last = Math.floor((b + PAGE / 2) / PAGE);
+    const [first, last] = pageRange(get().view);
     const need = [];
     for (let p = first; p <= last; p++) if ((list.pages[p]?.gen ?? -1) < list.gen && !inflight.has(`${key}#${list.gen}#${p}`)) need.push(p);
-    if (list.total < 0 && !need.includes(first)) need.unshift(first);
     await Promise.all(
       need.map(async (p, i) => {
         const tag = `${key}#${list.gen}#${p}`;
@@ -152,8 +149,10 @@ export const useStore = create<S>((set, get) => ({
           const cur = get().list;
           if (cur.key !== key || cur.gen !== list.gen) return;
           const pages = { ...cur.pages, [p]: { gen: list.gen, rows: r.rows } };
-          // only the pages near the view stay in memory
-          for (const k of Object.keys(pages).map(Number)) if (k < first - 4 || k > last + 4) delete pages[k];
+          // A slow response after a scrollbar jump must not evict the pages
+          // on screen now. The scroll event that requested them has passed.
+          const [lo, hi] = pageRange(get().view);
+          for (const k of Object.keys(pages).map(Number)) if (k < lo - 4 || k > hi + 4) delete pages[k];
           set({ list: { ...cur, pages, total: r.total ?? cur.total } });
         } finally {
           inflight.delete(tag);
@@ -268,7 +267,7 @@ export async function boot() {
       else if (t.nav?.startsWith("job:")) {
         const id = t.nav.slice(4);
         set({ nav: "all", q: "", sel: new Set([id]), selAll: false, cur: id, reveal: id });
-        void useStore.getState().fill();
+        requestFill();
       }
       // the toasts as they are now, not the snapshot: a toast notify() added in this tick (a video ask) must stay
       set({ tick: t, live, ...(fresh.length ? { toasts: [...useStore.getState().toasts.filter((x) => !ids.has(x.id)), ...fresh].slice(-4) } : {}) });
@@ -292,6 +291,7 @@ export async function boot() {
         // last: a refresh that failed is tried again at the next tick, not lost until something else changes
         set({ rev: t.rev });
       }
+      if (main && retryFill) requestFill();
       // the sidebar numbers: one GROUP BY, at most once a second
       if (main && t.rev !== countsRev && Date.now() - countsAt > 1000) {
         countsAt = Date.now();
@@ -311,6 +311,18 @@ export async function boot() {
 
 const set = (p: Partial<S>) => useStore.setState(p);
 const inflight = new Set<string>();
+
+function pageRange([a, b]: [number, number]) {
+  return [Math.max(0, Math.floor((a - PAGE / 2) / PAGE)), Math.floor((b + PAGE / 2) / PAGE)];
+}
+
+// A scroll or search can be the last input for a while. Retry a transient
+// failure on the next successful tick, using the then-current viewport.
+let retryFill = false;
+export function requestFill() {
+  retryFill = false;
+  void useStore.getState().fill().catch(() => { retryFill = true; });
+}
 
 /** the sort rides in settings.columns as one "sort:<col>:<asc|desc>" entry */
 export function sortModel(list: string[]) {

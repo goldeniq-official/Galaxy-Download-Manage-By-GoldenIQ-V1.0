@@ -3,11 +3,11 @@
 // Per-file controls live in the download window (Popup.tsx); double-click opens it. Download Info stays here as the
 // fallback when every download window is busy, and for batches.
 // All text is rendered as React text nodes (X-01); actions call commands with job ids only (X-02).
-import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type RefObject, type KeyboardEvent as RKE, type MouseEvent as RME } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type RefObject, type KeyboardEvent as RKE, type MouseEvent as RME } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { api, droppedLinks, errText, fileName, type GrabSummary, type QueueView, type Row, type Sel } from "./api";
-import { errSay, findRow, indexOf, isSel, listQ, PAGE, rowAt, selCount, selection, sortModel, useStore, videoAsk } from "./store";
+import { errSay, findRow, indexOf, isSel, listQ, PAGE, requestFill, rowAt, selCount, selection, sortModel, useStore, videoAsk } from "./store";
 import { bytes, eta, isActive, isDone, speed, view, type Action, type View } from "./status";
 import type { Live } from "./api";
 import { catIcon, ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, type MenuGroup, type MenuItem } from "./ui";
@@ -93,7 +93,11 @@ export default function App() {
 
 function Shell() {
   const { t, i18n } = useTranslation();
-  const { nav, setNav, settings, queues, grabProjects } = useStore();
+  const nav = useStore((s) => s.nav);
+  const setNav = useStore((s) => s.setNav);
+  const settings = useStore((s) => s.settings);
+  const queues = useStore((s) => s.queues);
+  const grabProjects = useStore((s) => s.grabProjects);
   const c = useStore((s) => s.counts);
   const setOpen = useStore((s) => s.settingsOpen);
   const [why, setWhy] = useState<string | null>(null);
@@ -268,23 +272,27 @@ const MAX_H = 8_000_000;
 const OVERSCAN = 8;
 
 /** fixed-height rows over `total`: what is on screen and how to scroll a row into view */
-function useRows(el: RefObject<HTMLDivElement | null>, total: number) {
-  const [{ top, h, w }, setPos] = useState({ top: 0, h: 600, w: 1e4 });
-  useEffect(() => {
+function useRows(el: RefObject<HTMLDivElement | null>, total: number, listKey: string) {
+  const [{ top, h, w, header }, setPos] = useState({ top: 0, h: 600, w: 1e4, header: 0 });
+  useLayoutEffect(() => {
     const e = el.current;
     if (!e) return;
-    const on = () => setPos({ top: e.scrollTop, h: e.clientHeight, w: e.clientWidth });
+    const cols = e.querySelector(".cols");
+    e.scrollTop = 0;
+    const on = () => setPos({ top: e.scrollTop, h: e.clientHeight, w: e.clientWidth, header: cols?.clientHeight ?? 0 });
     on();
     e.addEventListener("scroll", on, { passive: true });
     const ro = new ResizeObserver(on);
     ro.observe(e);
     return () => (e.removeEventListener("scroll", on), ro.disconnect());
-  }, [el]);
+  }, [el, listKey]);
   const full = total * ROW_H;
   const height = Math.min(full, MAX_H);
-  const fit = Math.max(0, total - h / ROW_H);
+  // The header occupies space above the rows even when it sticks to the top.
+  const visible = Math.max(ROW_H, h - header);
+  const fit = Math.max(0, total - visible / ROW_H);
   // the first row on screen, fractional: exact below MAX_H, proportional to the scroll bar above it
-  const span = Math.max(1, height - h);
+  const span = Math.max(1, height - visible);
   const first = full <= MAX_H ? top / ROW_H : Math.min(fit, (top / span) * fit);
   const items: { index: number; start: number }[] = [];
   for (let i = Math.max(0, Math.floor(first) - OVERSCAN); i < Math.min(total, Math.ceil(first + h / ROW_H) + OVERSCAN); i++) items.push({ index: i, start: top + (i - first) * ROW_H });
@@ -292,13 +300,13 @@ function useRows(el: RefObject<HTMLDivElement | null>, total: number) {
     const e = el.current;
     if (!e) return;
     if (full > MAX_H) {
-      const rows = h / ROW_H;
-      if (!center && i >= first + 1 && i + 1 <= first + rows) return;
-      const t = center ? i - rows / 2 : i < first + 1 ? i - 1 : i + 1 - rows;
+      const rows = visible / ROW_H;
+      if (!center && i >= first && i + 1 <= first + rows) return;
+      const t = center ? i - (rows - 1) / 2 : i < first ? i : i + 1 - rows;
       e.scrollTop = (Math.min(fit, Math.max(0, t)) / Math.max(1, fit)) * span;
-    } else if (center) e.scrollTop = i * ROW_H - (h - ROW_H) / 2;
-    else if (i * ROW_H < e.scrollTop + ROW_H) e.scrollTop = i * ROW_H - ROW_H; // under the sticky header
-    else if ((i + 1) * ROW_H > e.scrollTop + h) e.scrollTop = (i + 1) * ROW_H - h;
+    } else if (center) e.scrollTop = i * ROW_H - (visible - ROW_H) / 2;
+    else if (i * ROW_H < e.scrollTop) e.scrollTop = i * ROW_H;
+    else if ((i + 1) * ROW_H > e.scrollTop + visible) e.scrollTop = (i + 1) * ROW_H - visible;
   };
   return { items, height, scrollToIndex, w };
 }
@@ -440,7 +448,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   const { sortBy, desc } = sortModel(settings!.columns);
   // the search box has its own pause (store.setQ): only the view and the sort fetch at once
   const key = JSON.stringify(listQ({ nav, q: "", settings }));
-  useEffect(() => void useStore.getState().fill(), [key]);
+  useEffect(requestFill, [key]);
   const total = Math.max(0, list.total);
   // speed/eta: the backend puts the downloading rows first; they are ordered here by live speed
   const head = useMemo(() => {
@@ -490,8 +498,8 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
       ],
     });
   const scroller = useRef<HTMLDivElement>(null);
-  const v = useRows(scroller, total);
-  const cols = narrow ? want : fitCols(want, v.w);
+  const v = useRows(scroller, total, list.key);
+  const cols = narrow ? want : fitCols(want, v.w - 16); // .list has 8px padding at each side
   const grid = narrow ? GRID_NARROW : cols.map((c) => WIDTH[c]).join(" ");
   const items = v.items;
   // the pages around what is on screen are fetched (store.fill); nothing else of the list is held
@@ -692,10 +700,17 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
       const a = indexOf(s.list, s.cur) >= 0 ? indexOf(s.list, s.cur) : anchor.current;
       const [lo, hi] = a < 0 ? [i, i] : [Math.min(a, i), Math.max(a, i)];
       const ids: string[] = [];
-      for (let k = lo; k <= hi; k++) ids.push(rowIx(k)?.id ?? "");
+      for (let k = lo; k <= hi; k++) {
+        const row = rowIx(k);
+        if (!row) break; // no need to walk the rest of a million-row range
+        ids.push(row.id);
+      }
       // a range reaching rows not loaded asks the backend for their ids (at most 100 000)
-      if (ids.every(Boolean)) s.setSel(ids, s.cur);
-      else void api.listIds(listQ(s), lo, hi - lo + 1).then((x) => useStore.getState().setSel(x, s.cur));
+      if (ids.length === hi - lo + 1) s.setSel(ids, s.cur);
+      else void api.listIds(listQ(s), lo, hi - lo + 1).then((x) => {
+        const now = useStore.getState();
+        if (now.sel === s.sel && now.list.key === s.list.key) now.setSel(x, s.cur);
+      }, (e) => s.say(e));
     } else if (e.ctrlKey || e.metaKey) {
       // works the same after Ctrl+A: there `sel` holds the rows taken off
       const n = new Set(s.sel);
@@ -1159,7 +1174,7 @@ function InfoDialog() {
   // IDM "Hide HTML files / Hide images": a hidden file is not downloaded (it is cancelled with the unticked ones)
   const hidden = (it: Row) => (filt.pages && PAGE_EXT.test(it.ext ?? "")) || (filt.images && IMAGE_EXT.test(it.ext ?? ""));
   const shown = items.filter((it) => !hidden(it));
-  const isOn = (id: string) => !hidden(items.find((i) => i.id === id)!) && (checked[id] ?? true);
+  const isOn = (it: Row) => !hidden(it) && (checked[it.id] ?? true);
   const tickAll = (on: boolean) => setChecked(Object.fromEntries(items.map((i) => [i.id, on])));
   const confirm = async (later: boolean) => {
     hide(items.map((i) => i.id));
@@ -1169,7 +1184,7 @@ function InfoDialog() {
     for (const it of many ? items : [first]) {
       try {
         if (!many) ids.push(await api.infoConfirm(it.id, name, cat, later));
-        else if (isOn(it.id)) ids.push(await api.infoConfirm(it.id, null, null, later));
+        else if (isOn(it)) ids.push(await api.infoConfirm(it.id, null, null, later));
         else await api.infoCancel(it.id);
       } catch (e) {
         failed.push(it.id);
@@ -1190,7 +1205,7 @@ function InfoDialog() {
   const started = items.some((i) => live[i.id]);
   // the footer size is what will be downloaded: the checked files; unknown sizes are said, never counted as 0
   const sizeOf = (it: Row) => live[it.id]?.total || it.size || 0;
-  const picked = many ? items.filter((i) => isOn(i.id)) : [first];
+  const picked = many ? items.filter(isOn) : [first];
   const known = picked.reduce((a, i) => a + sizeOf(i), 0);
   const unknown = picked.filter((i) => !sizeOf(i)).length;
   const c = settings.categories.find((x) => x.id === cat);
@@ -1221,8 +1236,8 @@ function InfoDialog() {
         </div>
         <div className="batch" role="group" aria-label={t("info.batch", { n: items.length })}>
           {shown.map((it) => (
-            <button key={it.id} type="button" className="fx check" role="checkbox" aria-checked={isOn(it.id)} onClick={() => setChecked({ ...checked, [it.id]: !isOn(it.id) })}>
-              <i>{isOn(it.id) && <Icon n="check" />}</i>
+            <button key={it.id} type="button" className="fx check" role="checkbox" aria-checked={isOn(it)} onClick={() => setChecked({ ...checked, [it.id]: !isOn(it) })}>
+              <i>{isOn(it) && <Icon n="check" />}</i>
               <span className="clip1" data-tip-overflow data-tip={it.name}>
                 {it.name}
               </span>

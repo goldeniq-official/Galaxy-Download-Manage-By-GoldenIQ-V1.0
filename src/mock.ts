@@ -301,7 +301,7 @@ function selOf(sel: Sel): Row[] {
 }
 (window as unknown as { __calls: typeof calls }).__calls = calls;
 /** tests change the jobs like the engine does; `fail` = that many rows_get calls fail */
-const hook = { jobs: [] as Row[], bump: () => void rev++, fail: 0 };
+const hook = { jobs: [] as Row[], bump: () => void rev++, fail: 0, beforePage: null as null | ((offset: number) => Promise<void>) };
 (window as unknown as { __mock: typeof hook }).__mock = hook;
 
 const addedB: string[] = [];
@@ -328,6 +328,7 @@ export async function mock(cmd: string, args: Record<string, unknown>): Promise<
       }
       return settings;
     case "list_page": {
+      await hook.beforePage?.(Number(args.offset));
       const l = listOf(args.lq as ListQ);
       const off = Number(args.offset);
       const rows = Array.from({ length: Math.max(0, Math.min(Number(args.limit), l.n - off)) }, (_, i) => l.at(off + i));
