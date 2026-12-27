@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, errText, type GrabConfig, type GrabFound, type GrabProgress, type GrabReport } from "./api";
 import { useStore } from "./store";
-import { Icon, Modal } from "./ui";
+import { Icon, Modal, useSubmission } from "./ui";
 import { catName } from "./App";
 import { Spinner } from "./Dialogs";
 import { bytes } from "./status";
@@ -239,27 +239,18 @@ export function GrabberDialog({ project }: { project?: string }) {
   const shown: GrabFound[] = useMemo(() => (rep ? rep.files.filter((f) => !(hideDup && f.dup)) : []), [rep, hideDup]);
   const chosen = shown.filter((f) => !off.has(f.url));
   // a second click while the first add is still running would add every file twice (add_many does not dedupe)
-  const sending = useRef(false);
+  const { busy: sending, submit } = useSubmission();
   // the button pressed (Run, Explore again) is gone while it explores: focus comes back to the dialog, so the
   // keyboard (Escape, Enter) keeps working there
   const addBtn = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (!busy && rep) addBtn.current?.focus();
+    if (!busy && rep) addBtn.current?.focus({ preventScroll: true });
   }, [busy, rep]);
-  const add = async () => {
-    if (!chosen.length || sending.current) return;
-    sending.current = true;
-    try {
-      const id = rep ? await persist(rep.files, off) : pid;
-      const n = await api.grabAdd(chosen, c.start.trim(), keep, startNow, id, c.place, c.replace);
-      useStore.getState().notify("grabbed", String(n));
-      close();
-    } catch (e) {
-      setErr(errText(e));
-    } finally {
-      sending.current = false;
-    }
-  };
+  const add = () => chosen.length && submit(async () => {
+    const id = rep ? await persist(rep.files, off) : pid;
+    const n = await api.grabAdd(chosen, c.start.trim(), keep, startNow, id, c.place, c.replace);
+    useStore.getState().notify("grabbed", String(n));
+  }, close, (e) => setErr(errText(e)));
   const title = t("grab.title");
   const saveTpls = (l: typeof mine) => useStore.getState().saveSettings({ grab_templates: l });
   /** the wizard as it is now, without its start page, folder and login; the same name is written over */
@@ -288,7 +279,7 @@ export function GrabberDialog({ project }: { project?: string }) {
       /* shown as typed */
     }
     return (
-      <Modal label={title} onClose={stopWaiting} wide>
+      <Modal key="login" label={title} onClose={stopWaiting} wide>
         <h2>{title}</h2>
         <p className="lab">{t("grab.loginWait", { host })}</p>
         <p className="meta">{t("grab.loginWaitS")}</p>
@@ -310,7 +301,7 @@ export function GrabberDialog({ project }: { project?: string }) {
 
   if (busy || rep) {
     return (
-      <Modal label={title} onClose={() => (busy ? void api.grabCancel() : close())} wide>
+      <Modal key="results" label={title} onClose={() => (busy ? void api.grabCancel() : close())} wide>
         <h2>{title}</h2>
         {busy && (
             <>
@@ -374,7 +365,7 @@ export function GrabberDialog({ project }: { project?: string }) {
                       {t("grab.again")}
                     </button>
                   )}
-                  <button ref={addBtn} type="button" className="fx btn btn-p fx-strong" aria-disabled={!chosen.length} onClick={() => void add()}>
+                  <button ref={addBtn} type="button" className="fx btn btn-p fx-strong" aria-disabled={!chosen.length || sending} aria-busy={sending} onClick={() => void add()}>
                     {t("grab.add", { n: chosen.length })}
                   </button>
             </>
@@ -385,7 +376,7 @@ export function GrabberDialog({ project }: { project?: string }) {
   }
 
   return (
-    <Modal label={title} onClose={close} wide>
+    <Modal key={step} label={title} onClose={close} wide>
       <h2>{title}</h2>
       <p className="lab">{t("grab.step", { n: i18n.language === "km" ? "១២៣៤"[step - 1] : step, name: t(`grab.s${step}`) })}</p>
       {step === 1 && (

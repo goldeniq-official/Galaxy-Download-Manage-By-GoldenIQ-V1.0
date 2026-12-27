@@ -79,6 +79,7 @@ interface S {
 }
 
 let lastToast = 0;
+let localToast = 0;
 let qTimer: ReturnType<typeof setTimeout> | undefined;
 
 export const useStore = create<S>((set, get) => ({
@@ -200,7 +201,7 @@ export const useStore = create<S>((set, get) => ({
   refreshGrab: async () => set({ grabProjects: await api.grabProjects().catch(() => []) }),
   setDlg: (dlg) => set({ dlg }),
   openSettings: (sec, qEdit = "main") => set({ settingsOpen: true, sec, qEdit }),
-  notify: (kind, name, id = "") => set({ toasts: [...get().toasts, { n: -Date.now(), kind, id, name, dangerous: false }].slice(-4) }),
+  notify: (kind, name, id = "") => set({ toasts: [...get().toasts, { n: --localToast, kind, id, name, dangerous: false }].slice(-4) }),
   say: (e, what = "") => {
     const msg = errSay(e);
     get().notify("error", what ? `${what} · ${msg}` : msg);

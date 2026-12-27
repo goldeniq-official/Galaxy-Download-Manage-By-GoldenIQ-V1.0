@@ -6,6 +6,33 @@ import { useTranslation } from "react-i18next";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { PH } from "./icons";
 
+/** Block a second click or Enter immediately, even before the busy state paints.
+ * A delayed success must not close a newer dialog after the user has moved on. */
+export function useSubmission() {
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const submit = async (work: () => Promise<void>, done: () => void, fail: (e: unknown) => void) => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    try {
+      await work();
+      if (mounted.current) done();
+    } catch (e) {
+      if (mounted.current) fail(e);
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  };
+  return { busy, submit };
+}
+
 export function Icon({ n, lg, fill }: { n: string; lg?: boolean; fill?: boolean }) {
   const d = PH[fill && PH[n + "#fill"] ? n + "#fill" : n] ?? [];
   return (
@@ -116,31 +143,58 @@ export function ErrLine({ msg }: { msg?: string | false | null }) {
   );
 }
 
-// dialogs can stack (Settings, then a download's Info dialog): the app stays inert until the last one closes
-let open = 0;
-const FOCUSABLE = "input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex='0']";
+// A capture can arrive over Settings. Only the most recently opened dialog
+// should take keys, including when a step removes the focused button.
+const dialogs: HTMLElement[] = [];
+function stops(dialog: HTMLElement) {
+  return [...dialog.querySelectorAll<HTMLElement>("input, select, textarea, button, [tabindex]")]
+    .filter((el) => el.tabIndex >= 0 && !el.dataset.sentinel && !el.matches(":disabled") && el.getClientRects().length);
+}
 
 /** modal with focus moved in on open and returned on close (P1 #22), Esc closes */
 export function Modal({ label, onClose, children, wide, tall, cls }: { label: string; onClose: () => void; children: ReactNode; wide?: boolean; tall?: boolean; cls?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
     const back = document.activeElement as HTMLElement | null;
     const app = document.getElementById("shell");
-    open++;
+    const previous = dialogs.at(-1);
+    previous?.parentElement?.setAttribute("inert", "");
+    dialogs.push(dialog);
     app?.setAttribute("inert", "");
-    [...(ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].find((el) => !el.dataset.sentinel)?.focus();
+    stops(dialog)[0]?.focus({ preventScroll: true });
     return () => {
-      if (--open === 0) app?.removeAttribute("inert");
-      back?.focus?.();
+      const top = dialogs.at(-1) === dialog;
+      dialogs.splice(dialogs.indexOf(dialog), 1);
+      if (!top) return;
+      const next = dialogs.at(-1);
+      if (next) next.parentElement?.removeAttribute("inert");
+      else app?.removeAttribute("inert");
+      if (back?.isConnected && !dialog.contains(back)) back.focus({ preventScroll: true });
+      else if (next) stops(next)[0]?.focus();
     };
   }, []);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const dialog = ref.current;
+      if (!dialog || dialog !== dialogs.at(-1) || e.defaultPrevented || e.isComposing || document.querySelector(".menu")) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === "Tab" && !dialog.contains(document.activeElement)) {
+        e.preventDefault();
+        stops(dialog).at(e.shiftKey ? -1 : 0)?.focus();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [onClose]);
   // Tab past either end wraps inside the dialog (two sentinels)
   const wrap = (last: boolean) => {
-    const all = [...(ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter((el) => !el.dataset.sentinel);
-    (last ? all[all.length - 1] : all[0])?.focus();
+    if (ref.current) stops(ref.current).at(last ? -1 : 0)?.focus();
   };
   return (
-    <div className="scrim" onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), onClose())}>
+    <div className="scrim">
       <div ref={ref} className={"modal" + (wide ? " wide" : "") + (tall ? " tall" : "") + (cls ? " " + cls : "")} role="dialog" aria-modal="true" aria-label={label}>
         <span tabIndex={0} data-sentinel="1" onFocus={() => wrap(true)} />
         {children}
@@ -173,10 +227,24 @@ export function Menu({ label, x, y, groups, onClose }: { label: string; x: numbe
   const back = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const el = ref.current!;
-    const r = el.getBoundingClientRect();
-    setPos({ left: Math.max(8, Math.min(x, innerWidth - r.width - 8)), top: Math.max(8, Math.min(y, innerHeight - r.height - 8)) });
+    const place = () => {
+      const r = el.getBoundingClientRect();
+      const left = Math.max(8, Math.min(x, innerWidth - r.width - 8));
+      const top = Math.max(48, Math.min(y, innerHeight - r.height - 8));
+      setPos((p) => p.left === left && p.top === top ? p : { left, top });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    window.addEventListener("resize", place);
     if (!el.contains(document.activeElement)) back.current = document.activeElement as HTMLElement | null;
-    el.querySelector<HTMLElement>("[role^=menuitem]:not([disabled])")?.focus();
+    const first = el.querySelector<HTMLElement>("[role^=menuitem]:not([disabled])");
+    (first ?? el).focus({ preventScroll: true });
+    el.scrollTop = 0;
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", place);
+    };
   }, [x, y, sub]);
   const close = (refocus: boolean) => {
     if (refocus) back.current?.focus?.();
@@ -190,9 +258,11 @@ export function Menu({ label, x, y, groups, onClose }: { label: string; x: numbe
     else if (e.key === "Home") items[0]?.focus();
     else if (e.key === "End") items[items.length - 1]?.focus();
     else if (e.key === "ArrowRight" && (document.activeElement as HTMLElement | null)?.dataset.sub) (document.activeElement as HTMLElement).click();
+    else if (e.key === "ArrowLeft" && sub) setSub(null);
     else if (e.key === "Escape" || e.key === "Tab") close(true);
     else return;
     e.preventDefault();
+    e.stopPropagation(); // Escape in a download's folder menu must never cancel the download
   };
   const item = (it: MenuItem, k: number) => (
     <button
@@ -215,7 +285,7 @@ export function Menu({ label, x, y, groups, onClose }: { label: string; x: numbe
   return createPortal(
     <>
       <div className="mscrim" onPointerDown={() => close(false)} onContextMenu={(e) => (e.preventDefault(), close(false))} />
-      <div ref={ref} className="menu" role="menu" aria-label={label} style={pos} onKeyDown={onKey} onBlur={(e) => !ref.current?.contains(e.relatedTarget) && close(false)}>
+      <div ref={ref} className="menu" tabIndex={-1} role="menu" aria-label={label} style={pos} onKeyDown={onKey} onBlur={(e) => !ref.current?.contains(e.relatedTarget) && close(false)}>
         {shown.map((g, gi) =>
           g.label ? (
             <div key={gi} role="group" aria-label={g.label}>

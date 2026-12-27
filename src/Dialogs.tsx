@@ -7,7 +7,7 @@ import type { TFunction } from "i18next";
 import { api, errText, type Batch, type BatchPreview, type Candidate, type ImportPreview, type Probe, type Queue } from "./api";
 import { useRow, useStore } from "./store";
 import { bytes } from "./status";
-import { ErrLine, Icon, Modal } from "./ui";
+import { ErrLine, Icon, Modal, useSubmission } from "./ui";
 import { GrabberDialog } from "./Grabber";
 
 /** the two built-in queues are named in the user's language; user queues keep their own name */
@@ -76,9 +76,9 @@ function BatchDialog() {
   const [queue, setQueue] = useState("main");
   useEffect(() => {
     let live = true;
+    setPv(null);
     setOk(false);
     if (!b.pattern.trim()) {
-      setPv(null);
       setErr("");
       return;
     }
@@ -105,19 +105,10 @@ function BatchDialog() {
   );
   const can = !!pv && !err && pv.count > 0 && (!pv.needs_confirm || ok);
   // a second click while the first add is still running would add every file twice (add_many does not dedupe)
-  const sending = useRef(false);
-  const add = async () => {
-    if (!can || sending.current) return;
-    sending.current = true;
-    try {
-      await api.batchAdd(b, ok, queue || null);
-      close();
-    } catch (e) {
-      setErr(errText(e));
-    } finally {
-      sending.current = false;
-    }
-  };
+  const { busy, submit } = useSubmission();
+  const add = () => can && submit(async () => {
+    await api.batchAdd(b, ok, queue || null);
+  }, close, (e) => setErr(errText(e)));
   return (
     <Modal label={t("batch.title")} onClose={close} wide>
       <h2>{t("batch.title")}</h2>
@@ -173,7 +164,7 @@ function BatchDialog() {
         <button type="button" className="fx btn btn-g" onClick={close}>
           {t("info.cancel")}
         </button>
-        <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!can} onClick={() => void add()}>
+        <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!can || busy} aria-busy={busy} onClick={() => void add()}>
           {t("batch.add", { n: pv && !err ? pv.count.toLocaleString("en-US") : 0 })}
         </button>
       </div>
@@ -186,15 +177,11 @@ function ImportDialog({ pv }: { pv: ImportPreview }) {
   const [queue, setQueue] = useState("");
   const [restore, setRestore] = useState(false);
   const [err, setErr] = useState("");
-  const add = async () => {
-    try {
-      const n = await api.importCommit(queue || null, restore);
-      close();
-      useStore.getState().notify("imported", t("imp.added", { n }));
-    } catch (e) {
-      setErr(errText(e));
-    }
-  };
+  const { busy, submit } = useSubmission();
+  const add = () => submit(async () => {
+    const n = await api.importCommit(queue || null, restore);
+    useStore.getState().notify("imported", t("imp.added", { n }));
+  }, close, (e) => setErr(errText(e)));
   return (
     <Modal label={t("imp.title")} onClose={close} wide>
       <h2>{t("imp.title")}</h2>
@@ -228,7 +215,7 @@ function ImportDialog({ pv }: { pv: ImportPreview }) {
         <button type="button" className="fx btn btn-g" onClick={close}>
           {t("info.cancel")}
         </button>
-        <button type="button" className="fx btn btn-p fx-strong" onClick={() => void add()}>
+        <button type="button" className="fx btn btn-p fx-strong" aria-disabled={busy} aria-busy={busy} onClick={() => void add()}>
           {t("batch.add", { n: pv.count })}
         </button>
       </div>
@@ -477,31 +464,41 @@ function VideoDialog({ initial, auto, priv }: { initial?: string; auto?: boolean
   // W-02: the page the browser sent stays unconfirmed (no private-network exemption) through automatic retries
   // (a component install, a helper update) until the user presses Find or edits the address
   const unconfirmed = useRef(!!auto);
+  const request = useRef(0);
+  const { busy: starting, submit } = useSubmission();
   const find = async (user = false) => {
+    if (busy || starting) return;
     if (user) unconfirmed.current = false;
     if (!/^https?:\/\/\S+$/i.test(url.trim())) return setErr("bad-url");
+    const current = ++request.current;
     setBusy(true);
     setErr("");
     setPr(null);
     try {
-      setPr(await api.mediaProbe(url.trim(), unconfirmed.current, priv));
+      const result = await api.mediaProbe(url.trim(), unconfirmed.current, priv);
+      if (current !== request.current) return;
+      setPr(result);
       setPick(0);
       setSub(-1);
     } catch (e) {
+      if (current !== request.current) return;
       setErr(errText(e));
     }
     setBusy(false);
   };
-  const start = async () => {
-    if (!pr) return;
-    try {
-      await api.mediaStart(pr.token, pick, canSub && sub >= 0 ? sub : undefined);
-      close();
-      useStore.getState().notify("videoStarted", pr.title);
-    } catch (e) {
-      setErr(errText(e));
-    }
+  const edit = (value: string) => {
+    // A result (including a late reply) only belongs to the address looked up.
+    request.current++;
+    unconfirmed.current = false;
+    setBusy(false);
+    setPr(null);
+    setUrl(value);
+    setErr("");
   };
+  const start = () => pr && submit(async () => {
+    await api.mediaStart(pr.token, pick, canSub && sub >= 0 ? sub : undefined);
+    useStore.getState().notify("videoStarted", pr.title);
+  }, close, (e) => setErr(errText(e)));
   // a copied video link (toast "video-link") opens here and looks it up; it never starts by itself
   const asked = useRef(false); // once, also under StrictMode's double effect
   useEffect(() => {
@@ -523,10 +520,10 @@ function VideoDialog({ initial, auto, priv }: { initial?: string; auto?: boolean
         <label className="fld">
           <span>{t("vid.page")}</span>
           <span className="in">
-            <input className="mono" value={url} aria-invalid={!!err} onChange={(e) => ((unconfirmed.current = false), setUrl(e.target.value), setErr(""))} onKeyDown={(e) => e.key === "Enter" && void find(true)} />
+            <input className="mono" value={url} readOnly={starting} aria-invalid={!!err} onChange={(e) => edit(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && void find(true)} />
           </span>
         </label>
-        <button type="button" className="fx btn btn-s" onClick={() => void find(true)}>
+        <button type="button" className="fx btn btn-s" aria-disabled={busy || starting} onClick={() => void find(true)}>
           {t("vid.find")}
         </button>
       </div>
@@ -583,7 +580,7 @@ function VideoDialog({ initial, auto, priv }: { initial?: string; auto?: boolean
         <button type="button" className="fx btn btn-g" onClick={close}>
           {t("info.cancel")}
         </button>
-        <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!pr} onClick={() => void start()}>
+        <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!pr || starting} aria-busy={starting} onClick={() => void start()}>
           {pr?.live ? t("vid.record") : t("vid.go")}
         </button>
       </div>
@@ -607,6 +604,7 @@ export function Countdown() {
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
+      e.stopPropagation(); // cancel the countdown only, keeping the current dialog and its edits
       void cancelCountdown(id);
     };
     window.addEventListener("keydown", esc, true);

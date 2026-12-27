@@ -10,7 +10,7 @@ import { api, droppedLinks, errText, fileName, type GrabSummary, type QueueView,
 import { errSay, findRow, indexOf, isSel, listQ, PAGE, requestFill, rowAt, selCount, selection, sortModel, useStore, videoAsk } from "./store";
 import { bytes, eta, isActive, isDone, speed, view, type Action, type View } from "./status";
 import type { Live } from "./api";
-import { catIcon, ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, type MenuGroup, type MenuItem } from "./ui";
+import { catIcon, ErrLine, ftClass, ftIcon, Icon, Menu, Modal, TitleBar, useSubmission, type MenuGroup, type MenuItem } from "./ui";
 import { Onboarding, SettingsView, useBrowsers } from "./Settings";
 import { Countdown, G7Dialogs, qName, QueueSelect, rememberDir } from "./Dialogs";
 import { SmartFolders } from "./SmartFolders";
@@ -46,7 +46,7 @@ export const openJob = (id: string, folder = false) =>
     },
   );
 /** a dialog is open: window-wide shortcuts (Ctrl+N, Ctrl+F, paste a link) must not act behind it */
-const dialogOpen = () => !!document.querySelector(".scrim");
+const dialogOpen = () => !!document.querySelector(".scrim, .menu");
 const typing = () => {
   const el = document.activeElement;
   return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT");
@@ -980,7 +980,9 @@ function RowView({ r, idx, sel, focusable, onWhy, cols, grid, onClick, onMenu }:
       style={{ gridTemplateColumns: grid }}
       onMouseDown={(e) => e.shiftKey && e.preventDefault()}
       onClick={onClick}
-      onDoubleClick={() => openRow(r, onWhy)}
+      onDoubleClick={(e) => {
+        if (!(e.target as Element).closest("button")) openRow(r, onWhy);
+      }}
       draggable
       onDragStart={(e) => {
         const s = useStore.getState();
@@ -1317,6 +1319,7 @@ function AddDialog() {
   const [url, setUrl] = useState("");
   const [bad, setBad] = useState<string | false>(false);
   const [auth, setAuth] = useState(false);
+  const { busy, submit } = useSubmission();
   const [user, setUser] = useState("");
   const [pass, setPass] = useState("");
   const close = () => useStore.getState().setAdding(false);
@@ -1329,14 +1332,13 @@ function AddDialog() {
   }, []);
   const go = async () => {
     if (!LINK.test(url.trim())) return setBad(t("addDlg.bad"));
-    try {
+    await submit(async () => {
       if (auth && user.trim()) await api.loginSet(url.trim(), user.trim(), pass);
       await addLink(url);
-      close();
-    } catch (e) {
+    }, close, (e) => {
       const c = errText(e);
       setBad(c === "bad-url" ? t("addDlg.bad") : t(`errs.${c.split(":")[0].trim()}`, { defaultValue: c }));
-    }
+    });
   };
   return (
     <Modal label={t("addDlg.title")} onClose={close}>
@@ -1344,7 +1346,7 @@ function AddDialog() {
       <label className="fld">
         <span>{t("addDlg.url")}</span>
         <span className="in">
-          <input className="mono" value={url} aria-invalid={!!bad} onChange={(e) => (setUrl(e.target.value), setBad(false))} onKeyDown={(e) => e.key === "Enter" && void go()} />
+          <input className="mono" value={url} readOnly={busy} aria-invalid={!!bad} onChange={(e) => (setUrl(e.target.value), setBad(false))} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && void go()} />
         </span>
       </label>
       <ErrLine msg={bad} />
@@ -1376,7 +1378,7 @@ function AddDialog() {
         <button type="button" className="fx btn btn-g" onClick={close}>
           {t("info.cancel")}
         </button>
-        <button type="button" className="fx btn btn-p fx-strong" onClick={() => void go()}>
+        <button type="button" className="fx btn btn-p fx-strong" aria-disabled={busy} aria-busy={busy} onClick={() => void go()}>
           {t("addDlg.go")}
         </button>
       </div>
@@ -1412,20 +1414,28 @@ const toneOf = (k: string) =>
 function Toasts() {
   const { t } = useTranslation();
   const toasts = useStore((s) => s.toasts);
+  const countdown = useStore((s) => !!s.tick?.countdown);
   const queues = useStore((s) => s.settings!.queues);
   // queue-done names the queue (the built-in ones come as ""); refresh names the file
   const sub = (x: { kind: string; id: string; name: string }) =>
     x.kind === "queue-done" ? qName(t, queues.find((q) => q.id === x.id)) : x.kind === "refresh" ? (findRow(x.id)?.name ?? "") : x.name;
   useEffect(() => {
-    if (!toasts.length) return;
-    const tm = setTimeout(() => useStore.getState().dismiss(toasts[0].n), 8000);
+    if (!toasts.length || countdown) return;
+    const expire = () => {
+      // Keep actions available while the pointer or keyboard is inside, or
+      // a dialog is covering them (e.g. a video request during Download Info).
+      if (document.querySelector(".scrim, .toasts:hover, .toasts:focus-within") || document.hidden) {
+        tm = setTimeout(expire, 1000);
+      } else useStore.getState().dismiss(toasts[0].n);
+    };
+    let tm = setTimeout(expire, 8000);
     return () => clearTimeout(tm);
-  }, [toasts]);
+  }, [toasts, countdown]);
   return (
     <div className="toasts" role="status" aria-live="polite">
       {/* the shutdown countdown is the first card of the toast stack: it floats over the list corner, never over the toolbar */}
       <Countdown />
-      {toasts.map((x) => (
+      {!countdown && toasts.map((x) => (
         <div key={x.n} className={"toast " + x.kind} data-tone={toneOf(x.kind)}>
           <span className="badge">
             <Icon n={toneOf(x.kind) === "err" ? "warning-circle" : x.kind === "info" || x.kind === "busy" ? "info" : x.kind === "video-link" ? "file-video" : x.kind === "browser-proxy" ? "plugs-connected" : toneOf(x.kind) === "warn" ? "warning" : "check-circle"} />

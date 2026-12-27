@@ -280,7 +280,18 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .foot .spd b { color: var(--tx-1); font-weight: 500; font-size: 12px; min-width: 9ch; display: inline-block; }
 .foot .pill { color: var(--tx-2); }
 .foot .cnt { flex: 0 1 auto; min-width: 0; }
-.toasts { bottom: 44px; }
+.toasts { bottom: 28px; inset-inline-end: 0; width: min(412px, 100vw); padding: 16px; max-height: calc(100vh - 64px); overflow-y: auto; }
+.toast { flex: none; }
+.toasts:has(.cd) { z-index: calc(var(--z-menu) + 1); }
+@media (max-height: 260px) {
+  .toasts { bottom: 0; padding-block: 6px; max-height: calc(100vh - 42px); }
+  .toast { padding-block: 6px; }
+}
+@media (max-width: 439px) {
+  .toast { gap: 6px; }
+  .toast:not(.cd) .badge { display: none; }
+  .toast .act { margin: 0; padding-inline: 4px; }
+}
 .mi > .ico:last-child { margin-inline-start: auto; width: 14px; height: 14px; color: var(--tx-muted); }
 .mi > span { flex: 1; }
 .btn kbd, .btn-p kbd { font-family: var(--f-mono), monospace; font-size: 10px; font-weight: 500; padding: 1px 5px; margin-inline-start: 4px; border-radius: var(--r-xs); background: var(--chip); color: var(--tx-muted); }
