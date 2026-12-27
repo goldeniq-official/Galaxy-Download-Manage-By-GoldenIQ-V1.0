@@ -99,6 +99,8 @@ The runs at a steady 9 MB/s hit both programs: that is the line. After the chang
 slowest GDM run 35.6 s (IDM 33.9 s), no stall; two runs still ended with 3 to 5 s at 0.2 MB/s (a slow, not a silent, last
 connection): pieces under 2 MiB were never split. Now idle connections share them after a second, down to 128 KiB
 (tests/stall.rs: 8.4 -> 4.5 s), except for signed links, limited jobs and servers that refused a connection.
+All five CDNs again with both changes (5 pairs, 2026-12-27): CloudFront 1.01, GitHub 1.01, Google 1.00, Cloudflare 0.97,
+Fastly 0.97; geometric mean 0.992 (was 0.961).
 
 `bench/bench.ps1` gives each file its own extension: named ".bin", IDM waited at a question ("save as ZIP?") for the
 whole run and looked stalled. A Sandbox result of that kind was thrown away; the runs of November (docs/p0) used the
