@@ -1968,6 +1968,11 @@ mod tests {
         lock(&app.settings).limit_kbps = 321;
         app.save_settings().unwrap();
         app.browser_seen("edge".into());
+        // a restart: the old GDM is gone first. Its smart-folder fill thread (App::open) holds the App and its
+        // database a while; reopened under it, the FTS table failed to connect (macos-15-intel, 2026-12-27)
+        while std::sync::Arc::strong_count(&app) > 1 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         drop(app);
         let again = App::open(&d).unwrap();
         assert!(lock(&again.browsers_seen).contains_key("edge"), "a browser that said hello is remembered");
