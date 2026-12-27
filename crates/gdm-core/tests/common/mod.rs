@@ -27,6 +27,9 @@ pub fn tmpdir(tag: &str) -> Tmp {
     let d = std::env::temp_dir().join(format!("gdm-t-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
+    // the engine keeps a folder's real path: macOS's temp folder is under /var, a link to /private/var
+    #[cfg(unix)]
+    let d = d.canonicalize().unwrap();
     Tmp(d)
 }
 

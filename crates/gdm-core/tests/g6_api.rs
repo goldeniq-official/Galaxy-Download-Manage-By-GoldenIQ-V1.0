@@ -135,7 +135,9 @@ async fn move_done_moves_the_file_and_the_row_follows() {
     std::fs::remove_file(&o4.path).unwrap();
     std::fs::write(&o4.path, bytes).unwrap();
     t.engine.move_done(&id4, &sub.join("usb.zip")).unwrap();
-    assert_eq!(t.engine.job(&id4).unwrap().state, "unprotected");
+    // (Linux has no such mark: a file there is protected while it is not executable, so it stays complete)
+    let lost = if cfg!(any(windows, target_vendor = "apple")) { "unprotected" } else { "complete" };
+    assert_eq!(t.engine.job(&id4).unwrap().state, lost);
     let id = id3;
     t.engine.move_done(&id, &sub.join("old.zip")).unwrap();
     assert!(!o3.path.exists());

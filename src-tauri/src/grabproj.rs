@@ -308,6 +308,9 @@ mod tests {
     async fn files_go_to_their_smart_folders_and_replace_only_when_asked() {
         let d = std::env::temp_dir().join(format!("gdm-grab-jobs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        #[cfg(unix)] // the engine keeps a folder's real path: macOS's /var is a link to /private/var
+        let d = d.canonicalize().unwrap();
         let app = App::open(&d.join("data")).unwrap();
         let base = d.join("dl");
         crate::app::lock(&app.settings).download_dir = base.display().to_string();

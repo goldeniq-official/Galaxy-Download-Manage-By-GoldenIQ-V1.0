@@ -165,6 +165,9 @@ fn own(set: &str, files: &[(String, String)]) {
 
 /// the pages of a new exploration (with the downloads they may link to): kept, named, written
 pub fn keep(app: &App, set: &str, gen: u64, top: &Path, pages: Vec<Page>, files: Vec<(String, String)>) -> Result<usize, String> {
+    // the folder's real path, as the engine keeps its downloads' and `write` checks them: a system link on the
+    // way (macOS /var and /tmp, Silverblue's /home) made every page "not where it was named", none was written
+    let top = &gdm_core::fsx::Dir::open(top).map(|d| d.path).unwrap_or_else(|_| top.to_path_buf());
     {
         let _g = lock(&LOCK);
         let old = load(app, set).unwrap_or_default();

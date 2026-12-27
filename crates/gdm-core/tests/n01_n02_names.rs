@@ -228,12 +228,14 @@ fn long_names_truncated_keep_extension() {
 #[test]
 fn long_names_are_cut_between_whole_letters() {
     let stem = |n: &str| n.strip_suffix(".mp4").unwrap().to_string();
-    // the cut (196 units before ".mp4") falls right after a COENG: the subscript goes with it, or both stay out
-    let k = sanitize(&format!("{}ក្កក{}.mp4", "ក".repeat(194), "ក".repeat(50)));
+    // the cut falls right after a COENG: the subscript goes with it, or both stay out. Windows cuts at 196 UTF-16
+    // units before ".mp4", Linux/macOS at 238 bytes (a Khmer letter is 3), so the letters before it differ
+    let (k_pre, v_pre) = if cfg!(windows) { (194, 195) } else { (77, 78) };
+    let k = sanitize(&format!("{}ក្កក{}.mp4", "ក".repeat(k_pre), "ក".repeat(50)));
     assert!(!stem(&k).ends_with('\u{17D2}'), "{k}");
-    assert_eq!(stem(&k), "ក".repeat(194));
+    assert_eq!(stem(&k), "ក".repeat(k_pre));
     // a consonant and its vowel sign stay together
-    let v = sanitize(&format!("{}កាកា{}.mp4", "ក".repeat(195), "ក".repeat(50)));
+    let v = sanitize(&format!("{}កាកា{}.mp4", "ក".repeat(v_pre), "ក".repeat(50)));
     assert!(!stem(&v).ends_with('\u{17B6}') && stem(&v).chars().count() <= 196, "{v}");
     // an emoji family (ZWJ sequence) is kept whole or left out
     let fam = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";

@@ -112,18 +112,22 @@ async fn a_request_without_an_answer_is_asked_again() {
     assert!(took < Duration::from_secs(10), "{took:?}");
 }
 
+/// between the two ends of SlowOne: shared, it took 5.8 s here and 6.2-6.3 s on CI runners (2026-12-27, where 6 s
+/// failed); held by the slow connection, 9.9 s (paced by the server, not by the machine)
+const SHARED_BY: Duration = Duration::from_secs(8);
+
 /// the last piece of a slow connection is shared with the idle ones, even below the usual 1 MiB (it took up to 10 s)
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_connection_does_not_hold_the_end() {
     let took = run("stall-tail", Mode::SlowOne, "", cfg()).await;
-    assert!(took < Duration::from_secs(6), "{took:?}");
+    assert!(took < SHARED_BY, "{took:?}");
 }
 
 /// not for a signed link: one that has run out answers the new request with 403, and the job that was about to finish fails
 #[tokio::test(flavor = "multi_thread")]
 async fn a_signed_link_keeps_its_last_connection() {
     let took = run("stall-tail-signed", Mode::SlowOne, "?Expires=1&Signature=x", cfg()).await;
-    assert!(took > Duration::from_secs(6), "{took:?}");
+    assert!(took > SHARED_BY, "{took:?}");
 }
 
 /// a signed link that nothing can renew: its connection may be the last one it gets, so it is waited for longer
