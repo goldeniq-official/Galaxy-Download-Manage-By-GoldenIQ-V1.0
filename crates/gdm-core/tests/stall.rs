@@ -14,6 +14,12 @@ const SIZE: usize = 24 << 20;
 fn byte(i: usize) -> u8 {
     (i % 251) as u8 ^ (i >> 16) as u8
 }
+/// the file, made once before the clock starts: made per request (a debug build, a slow runner) it kept the server
+/// silent for longer than `stall`, so healthy connections were replaced again and again (12 s on macos-15-intel)
+fn file() -> &'static [u8] {
+    static F: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    F.get_or_init(|| (0..SIZE).map(byte).collect())
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -21,7 +27,7 @@ enum Mode {
     SilentBody,
     /// the second request never gets an answer
     SilentHead,
-    /// the second connection gives 200 KB/s, the others all they can
+    /// the second connection gives 100 KB/s, the others all they can
     SlowOne,
     /// every request is answered only after 1.2 s
     SlowHead,
@@ -56,7 +62,7 @@ fn serve(mut s: TcpStream, mode: Mode, n: usize) -> std::io::Result<()> {
         to - from,
         to - 1
     )?;
-    let body: Vec<u8> = (from..to).map(byte).collect();
+    let body = &file()[from..to];
     if n == 1 && mode == Mode::SilentBody {
         s.write_all(&body[..100_000])?;
         hold();
@@ -65,7 +71,7 @@ fn serve(mut s: TcpStream, mode: Mode, n: usize) -> std::io::Result<()> {
     if n == 1 && mode == Mode::SlowOne {
         for c in body.chunks(20_000) {
             s.write_all(c)?;
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(200));
         }
         return Ok(());
     }
@@ -76,7 +82,12 @@ fn serve(mut s: TcpStream, mode: Mode, n: usize) -> std::io::Result<()> {
     Ok(())
 }
 
+/// one at a time: these are times, and six downloads at once on a slow runner (4 cores, debug build) kept every one
+/// waiting for the CPU past `stall`, so healthy connections were replaced too (macos-15-intel, 2026-12-27)
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn run(tag: &str, mode: Mode, query: &str, cfg: Config) -> Duration {
+    let _one = ONE.lock().await;
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/f.bin{query}", l.local_addr().unwrap());
     let n = Arc::new(AtomicUsize::new(0));
@@ -87,12 +98,12 @@ async fn run(tag: &str, mode: Mode, query: &str, cfg: Config) -> Duration {
         }
     });
     let t = engine(tag, cfg);
+    file();
     let t0 = Instant::now();
     let (_, r) = t.get(&url).await;
     let took = t0.elapsed();
     let o = r.unwrap();
-    let got = std::fs::read(&o.path).unwrap();
-    assert!(got.len() == SIZE && got.iter().enumerate().all(|(i, b)| *b == byte(i)), "every byte right");
+    assert!(std::fs::read(&o.path).unwrap() == file(), "every byte right");
     took
 }
 
@@ -112,9 +123,10 @@ async fn a_request_without_an_answer_is_asked_again() {
     assert!(took < Duration::from_secs(10), "{took:?}");
 }
 
-/// between the two ends of SlowOne: shared, it took 5.8 s here and 6.2-6.3 s on CI runners (2026-12-27, where 6 s
-/// failed); held by the slow connection, 9.9 s (paced by the server, not by the machine)
-const SHARED_BY: Duration = Duration::from_secs(8);
+/// between the two ends of SlowOne, one test at a time on 2 or 4 cores: shared, 4.4-4.7 s; held by the slow
+/// connection, 16.3-16.9 s (paced by the server, not by the machine). At 200 KB/s the two were 5-8 s and 9-11 s,
+/// too close: 8 s failed both ways (2026-12-27/28)
+const SHARED_BY: Duration = Duration::from_secs(10);
 
 /// the last piece of a slow connection is shared with the idle ones, even below the usual 1 MiB (it took up to 10 s)
 #[tokio::test(flavor = "multi_thread")]
