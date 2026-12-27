@@ -108,6 +108,22 @@ for (const lang of ["km", "en"]) {
       await reachable(page.locator(".pacts button"));
     }
   });
+
+  test(`the minimum window shows Add link and search feedback without scrolling (${lang})`, async ({ page }) => {
+    await open(page, `scene=empty&lang=${lang}`, 360, 140);
+    const list = page.locator(".list");
+    for (const width of [360, 520]) {
+      await page.setViewportSize({ width, height: 140 });
+      await expect(list.locator(".empty .btn")).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Control+f");
+      const search = page.locator(".search input");
+      await search.fill("no-results");
+      await expect(list.locator(".empty p")).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => list.evaluate((e) => e.scrollHeight - e.clientHeight)).toBe(0);
+      await search.press("Escape");
+      await search.press("Escape");
+    }
+  });
 }
 
 test("mini mode uses the whole row and the current filter stays editable", async ({ page }) => {

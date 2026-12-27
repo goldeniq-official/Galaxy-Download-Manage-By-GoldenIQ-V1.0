@@ -156,6 +156,15 @@ span.bar { display: block; }
 /* empty list: one caption + the way forward, centred in the list */
 .empty { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 72px 12px; text-align: center; color: var(--tx-muted); }
 .empty p { margin: 0; font-size: 13px; }
+/* Leave room for the empty message and Add link even at the minimum height. */
+@media (max-height: 420px) {
+  .list .empty { padding-block: clamp(6px, (100vh - 276px) / 2, 72px); gap: 8px; }
+}
+@media (max-height: 200px) {
+  .list .empty { flex-direction: row; justify-content: center; }
+  .list .empty .btn { flex: none; }
+  .top[data-search] + .list .cols { display: none; }
+}
 
 /* Settings: one dialog over the app (IDM Options, Mazer Settings). Fixed size: switching sections never resizes it. */
 .modal.setdlg { width: 1040px; height: 720px; padding: 0; overflow: hidden; display: grid; grid-template-columns: clamp(170px, 23vw, 232px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
