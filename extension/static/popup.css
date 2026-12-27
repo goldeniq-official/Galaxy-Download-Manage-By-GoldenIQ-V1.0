@@ -2,6 +2,7 @@
 :root { color-scheme: dark; --bg: #060912; --chip: rgba(255,255,255,.08); --chip-h: rgba(255,255,255,.16); --tx: #e4e7f0; --mut: #8a91a6; --done: #b5e61d; --warn: #f5a524; --acc: linear-gradient(135deg, #1f6fe0 0%, #1660d0 45%, #0b3a9c 100%); --plate: rgba(255,255,255,.40); }
 @media (prefers-color-scheme: light) { :root { color-scheme: light; --bg: #f9fafc; --chip: rgba(16,28,64,.06); --chip-h: rgba(16,28,64,.11); --tx: #1f2738; --mut: #5b6478; --done: #3a6806; --warn: #a35a00; --plate: #26324d; } }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; width: 340px; background: var(--bg); color: var(--tx); font: 500 13px/1.6 system-ui, "Khmer UI", "Leelawadee UI", sans-serif; }
 main { padding: 14px 16px; }
 header { display: flex; align-items: center; gap: 10px; font-size: 14px; }
@@ -25,3 +26,9 @@ li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; paddin
 li .meta { flex: none; } /* a long file name is cut, never its state or time */
 li.col { flex-direction: column; gap: 4px; }
 .meta.wrap { white-space: normal; }
+.btn, .meta.wrap { overflow-wrap: anywhere; }
+.btn, .toggle { transition: background-color .15s ease-out; }
+button.btn:focus-visible, button.toggle:focus-visible { background: var(--plate); color: #fff; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::after { transition: none !important; }
+}

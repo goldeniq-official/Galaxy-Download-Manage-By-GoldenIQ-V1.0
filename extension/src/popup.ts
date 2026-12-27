@@ -73,6 +73,7 @@ void (async () => {
       /* keep the address */
     }
     b.textContent = `${msg("videoStream")} · ${s.kind.toUpperCase()} · ${leaf}`;
+    b.title = b.textContent;
     b.onclick = async () => {
       await chrome.runtime.sendMessage({ t: "video", page: s.url, tab: tab?.id, media: true, incognito: !!tab?.incognito }).catch(() => null);
       window.close();

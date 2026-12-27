@@ -82,6 +82,7 @@ function render() {
   document.querySelectorAll("#lang [data-l]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.l === S.lang)));
   $("#ver").textContent = S.version ? `v${S.version}` : "";
   $("#dir").textContent = S.dir;
+  $("#dir").title = S.dir;
   if (S.installed) {
     const same = S.installed === S.version;
     $("#p-welcome h1").textContent = tr(same ? "againT" : "updateT", { v: S.version });
@@ -101,6 +102,7 @@ function render() {
     li.querySelector("i").textContent = n < step ? "✓" : String(n);
   });
   const list = $("#browsers");
+  const focus = list.contains(document.activeElement) ? document.activeElement.dataset.browser : null;
   list.replaceChildren();
   if (!S.browsers.length) {
     const p = document.createElement("p");
@@ -120,8 +122,10 @@ function render() {
     tile.append(g);
     const name = document.createElement("b");
     name.textContent = b.name;
+    name.title = b.name;
     const btn = document.createElement("button");
     btn.type = "button";
+    btn.dataset.browser = b.key;
     btn.className = "fx btn btn-s" + (S.sent.has(b.key) ? " sent" : "");
     btn.textContent = S.sent.has(b.key) ? tr("sent") : tr("add");
     btn.onclick = () => {
@@ -131,6 +135,7 @@ function render() {
     };
     row.append(tile, name, btn);
     list.append(row);
+    if (focus === b.key) btn.focus({ preventScroll: true });
   }
 }
 
@@ -157,6 +162,9 @@ window.gdm = (m) => {
   } else if (m.t === "unpacked") {
     S.unpacked = m.page; // no store item yet: Setup started the browser and showed the folder; the user pastes the page
     render();
+    const steps = $("#p-done .how");
+    steps.classList.add("manual");
+    steps.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   } else if (m.t === "done") {
     S.busy = false;
     show("done");

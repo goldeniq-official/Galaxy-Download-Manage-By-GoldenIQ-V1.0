@@ -70,7 +70,8 @@ function chip(tag: string, word: string) {
   style.textContent = `:host { all: initial; position: fixed; z-index: 2147483647; display: none; }
     button { all: initial; display: flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 12px; cursor: pointer;
       background: rgba(21, 23, 28, .92); color: #f1f3f7; font: 600 13px/1.2 system-ui, "Segoe UI", sans-serif; white-space: nowrap; }
-    button:hover { background: #2563eb; }
+    button:hover, button:focus-visible { background: #2563eb; }
+    @media (prefers-reduced-motion: no-preference) { button { transition: background-color .15s ease-out; } }
     svg { width: 16px; height: 16px; flex: none; }`;
   const btn = document.createElement("button");
   btn.type = "button";
@@ -133,7 +134,8 @@ void (async () => {
       // above the bar when there is room, else below it
       const h = btn.offsetHeight;
       host.style.left = `${Math.round(r.x2 - btn.offsetWidth)}px`;
-      host.style.top = `${Math.round(r.y1 - h - 6 >= 0 ? r.y1 - h - 6 : r.y2 + 6)}px`;
+      const y = r.y1 - h - 6 >= 0 ? r.y1 - h - 6 : r.y2 + 6;
+      host.style.top = `${Math.max(0, Math.min(Math.round(y), innerHeight - h))}px`;
       return;
     }
     host.style.left = `${Math.round(r.x2 - btn.offsetWidth - 12)}px`;
@@ -144,11 +146,15 @@ void (async () => {
   document.addEventListener(
     "pointermove",
     (e) => {
+      // The composed path is cleared by the time the animation frame runs.
+      if (e.composedPath().includes(host)) {
+        hideAt = 0;
+        return;
+      }
       if (pending) return;
       pending = true;
       requestAnimationFrame(() => {
         pending = false;
-        if (e.composedPath().includes(host)) return void (hideAt = 0);
         const hit = [...document.querySelectorAll<HTMLMediaElement>(MEDIA)].find((v) => {
           if (!playable(v)) return false;
           const r = visible(v);
