@@ -75,8 +75,9 @@ async fn c02_pause_all_pauses_every_running_download_as_the_users_pause() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn c03_resume_all_restarts_paused_downloads_but_not_failed_or_finished_ones() {
-    // a server that takes the connection and never answers: no reply can end a run while the test looks
-    // (a resumed run had already ended once on macos-15-intel, CI 2026-12-18)
+    // a server that takes the connection and never answers: no reply can end a run while the test looks. Typed, as
+    // the user's own address: an untyped 127.0.0.1 is refused (private address) and the run ended at once, so
+    // `is_running` was a race (macos-15-intel, CI 2026-12-18 and 2026-12-27)
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = silent.local_addr().unwrap();
     let d = std::env::temp_dir().join(format!("gdm-ct3-{}", std::process::id()));
@@ -87,7 +88,7 @@ async fn c03_resume_all_restarts_paused_downloads_but_not_failed_or_finished_one
     let ids: Vec<String> = (0..cases.len())
         .map(|i| {
             let url = format!("http://{addr}/file?seed={i}");
-            a.engine.add(gdm_core::NewJob { url, dir: d.join("dl"), ..Default::default() }).unwrap()
+            a.engine.add(gdm_core::NewJob { url, dir: d.join("dl"), typed: true, ..Default::default() }).unwrap()
         })
         .collect();
     for (id, (state, err, _)) in ids.iter().zip(cases) {
