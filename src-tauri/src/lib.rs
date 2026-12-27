@@ -68,9 +68,11 @@ fn fit_to_screen(w: &tauri::WebviewWindow) {
     let a = m.work_area();
     if let Some((x, y, nw, nh)) = fit_rect((p.x, p.y, s.width, s.height), (a.position.x, a.position.y, a.size.width, a.size.height)) {
         // set_size is the inner size: take the frame off, or the window still runs a few pixels past the taskbar
-        let i = w.inner_size().unwrap_or(s);
-        let (fw, fh) = (s.width.saturating_sub(i.width), s.height.saturating_sub(i.height));
-        let _ = w.set_size(tauri::PhysicalSize::new(nw.saturating_sub(fw), nh.saturating_sub(fh)));
+        if (nw, nh) != (s.width, s.height) {
+            let i = w.inner_size().unwrap_or(s);
+            let (fw, fh) = (s.width.saturating_sub(i.width), s.height.saturating_sub(i.height));
+            let _ = w.set_size(tauri::PhysicalSize::new(nw.saturating_sub(fw), nh.saturating_sub(fh)));
+        }
         let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     }
 }

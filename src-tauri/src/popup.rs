@@ -63,6 +63,14 @@ pub fn build(h: &AppHandle, i: usize) -> tauri::Result<WebviewWindow> {
     no_alt_menu(&w);
     let (h2, l) = (h.clone(), label(i));
     w.on_window_event(move |e| {
+        // Expanding More can put the action row below the taskbar even when
+        // the new height alone fits the monitor. Keep the existing origin
+        // whenever possible, including on monitors with negative coordinates.
+        if let tauri::WindowEvent::Resized(_) = e {
+            if let Some(window) = h2.get_webview_window(&l).filter(|w| w.is_visible().unwrap_or(false)) {
+                crate::fit_to_screen(&window);
+            }
+        }
         if let tauri::WindowEvent::CloseRequested { api, .. } = e {
             api.prevent_close();
             close(&h2, &l);
@@ -294,12 +302,12 @@ pub(crate) fn area(m: &tauri::Monitor) -> (i32, i32, i32, i32) {
 
 /// top-left for a `w`×`h` (physical) window `off` px in from the bottom-right of a work area
 pub(crate) fn corner((x, y, aw, ah): (i32, i32, i32, i32), w: i32, h: i32, off: i32) -> (i32, i32) {
-    (x + aw - w - off, y + ah - h - off)
+    (x + (aw - w - off).max(0), y + (ah - h - off).max(0))
 }
 
 /// top-left for a `w`×`h` (physical) window centred on a work area
 pub(crate) fn centre((x, y, aw, ah): (i32, i32, i32, i32), w: i32, h: i32) -> (i32, i32) {
-    (x + (aw - w) / 2, y + (ah - h) / 2)
+    (x + (aw - w).max(0) / 2, y + (ah - h).max(0) / 2)
 }
 
 #[cfg(test)]
@@ -334,5 +342,7 @@ mod tests {
             assert!((x + aw - (cx + w) - (cx - x)).abs() <= 1 && (y + ah - (cy + h) - (cy - y)).abs() <= 1, "centred on {a:?}");
         }
         assert_eq!(corner((-3840, -200, 3840, 2100), 780, 582, 36), (-816, 1282));
+        assert_eq!(corner((-600, 40, 600, 400), 520, 388, 96), (-600, 40));
+        assert_eq!(centre((30, -320, 500, 320), 520, 388), (30, -320));
     }
 }

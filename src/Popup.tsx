@@ -2,7 +2,7 @@
 // The small download window (docs/v2/contract.md §1, design/mockups/v2 a/b/c): one window per download, three views.
 // A = a browser capture waits for Download / Later / Cancel; B = progress; C = complete. The window learns its job
 // from every tick (the slot can be reused for another job; dl-0 is kept hidden between jobs and gets no event when shown).
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { api, errText, inTauri, type Detail, type Row } from "./api";
@@ -72,6 +72,7 @@ function ZipPreview({ id }: { id: string }) {
 
 function useFit(k: string) {
   useLayoutEffect(() => {
+    let requested = "";
     const fit = () => {
       const pad = document.querySelector<HTMLElement>(".ppad");
       const acts = pad?.querySelector<HTMLElement>(":scope > .pacts");
@@ -80,10 +81,17 @@ function useFit(k: string) {
       const top = pad.getBoundingClientRect().top - pad.scrollTop;
       const css = getComputedStyle(pad);
       const need = before.getBoundingClientRect().bottom - top + 16 + acts.offsetHeight + parseFloat(css.paddingBottom);
-      const w = POP_W;
+      const w = Math.min(POP_W, screen.availWidth);
       const h = Math.min(Math.max(POP_H, Math.ceil(pad.offsetTop + need)), screen.availHeight);
-      document.documentElement.dataset.fit = `${w}x${h}`;
-      if (inTauri && (w !== window.innerWidth || Math.abs(h - window.innerHeight) > 1)) void getCurrentWindow().setSize(new LogicalSize(w, h));
+      // Native fitting can take a few pixels off for the window frame. Do
+      // not fight it or issue another resize for every progress tick.
+      const size = `${w}x${h}`;
+      if (requested === size) return;
+      requested = size;
+      document.documentElement.dataset.fit = size;
+      if (inTauri && (w !== window.innerWidth || Math.abs(h - window.innerHeight) > 1)) {
+        void getCurrentWindow().setSize(new LogicalSize(w, h)).catch(() => { requested = ""; });
+      }
     };
     fit();
     window.addEventListener("resize", fit);
@@ -100,7 +108,7 @@ function useFit(k: string) {
       mo.disconnect();
       ro.disconnect();
     };
-  });
+  }, [k]);
 }
 
 export default function Popup() {
@@ -121,16 +129,18 @@ export default function Popup() {
   });
   // no job yet (dl-0 shown for a new one before its next tick): blank, never "gone" with a Close that frees it
   const k = !id || !ticked || row === undefined ? "" : !row ? "gone" : pending ? "a" : isDone(row) ? "c" : "b";
-  useFit(k);
+  const cancel = useRef<() => void>(null);
+  const viewKey = k + ":" + id;
+  useFit(viewKey);
   if (!k) return <div id="pop" className="pop" />;
   const close = () => void api.popupClose();
   const title = k === "a" ? t("pop.titleA") : k === "c" ? t("pop.titleC") : k === "b" ? (pct != null ? `${pct}% · ` : "") + row!.name : t("app");
   document.title = title;
   return (
     <div id="pop" className="pop">
-      <TitleBar title={title} min max={false} onClose={k === "a" ? () => void api.infoCancel(row!.id).finally(close) : close} />
-      <div className="ppad">
-        {k === "a" ? <ViewA key={row!.id} r={row!} onId={setId} /> : k === "b" ? <ViewB key={row!.id} r={row!} /> : k === "c" ? <ViewC key={row!.id} r={row!} /> : <Gone />}
+      <TitleBar title={title} min max={false} onClose={k === "a" ? () => cancel.current?.() : close} />
+      <div className="ppad" key={viewKey}>
+        {k === "a" ? <ViewA r={row!} onId={setId} cancelRef={cancel} /> : k === "b" ? <ViewB r={row!} /> : k === "c" ? <ViewC r={row!} /> : <Gone />}
       </div>
     </div>
   );
@@ -140,6 +150,7 @@ export default function Popup() {
 function useKeys(enter: () => void, esc: () => void) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.repeat || document.querySelector(".menu")) return;
       if (e.key === "Escape") esc();
       else if (e.key === "Enter" && (e.target as HTMLElement).tagName !== "BUTTON" && (e.target as HTMLElement).tagName !== "SELECT") enter();
       else return;
@@ -226,7 +237,7 @@ function Acts({ ask, setAsk, children }: { ask: Ask; setAsk: (a: Ask) => void; c
   );
 }
 
-function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
+function ViewA({ r, onId, cancelRef }: { r: Row; onId: (id: string) => void; cancelRef: Ref<() => void> }) {
   const { t, i18n } = useTranslation();
   const settings = useStore((s) => s.settings)!;
   const l = useStore((s) => s.live[r.id]);
@@ -259,11 +270,21 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
   const total = l?.total || r.size || 0;
   const meta = [bytes(total || null), host(r.url), scheme(r.url)].join(" · ");
   const [err, setErr] = useState("");
-  const confirm = (later: boolean) =>
-    go(later).catch((e) => {
+  // A successful confirmation is followed by a tick. Do not send a second
+  // Download, Later or Cancel in the interval before the progress view arrives.
+  const submitted = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const confirm = (later: boolean) => {
+    if (submitted.current) return;
+    submitted.current = true;
+    setBusy(true);
+    void go(later).catch((e) => {
+      submitted.current = false;
+      setBusy(false);
       const c = errText(e);
       setErr(t(`errs.${c.split(":")[0].trim()}`, { defaultValue: c }));
     });
+  };
   const go = async (later: boolean) => {
     setErr("");
     if (desc !== (r.description ?? "")) await api.desc(r.id, desc).catch(() => {});
@@ -280,8 +301,13 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
     // IDM "Show minimized": the progress goes on in the taskbar; the done view comes up again by itself
     if (settings.progress_min && inTauri) void getCurrentWindow().minimize();
   };
-  const cancel = () => void api.infoCancel(r.id).finally(() => void api.popupClose());
-  useKeys(() => armed && void confirm(false), cancel);
+  const cancel = () => {
+    if (submitted.current) return;
+    submitted.current = true;
+    void api.infoCancel(r.id).finally(() => void api.popupClose());
+  };
+  useImperativeHandle(cancelRef, () => cancel);
+  useKeys(() => armed && confirm(false), cancel);
   return (
     <>
       <Head r={{ ...r, name }} meta={meta} />
@@ -322,7 +348,7 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
             <Icon n="folder" />
           )}
           <span className="grow pfpath">
-            {mode === "smart" && <b>{catName(lang, c)}</b>}
+            {mode === "smart" && <b className="clip1" data-tip-overflow data-tip={catName(lang, c)}>{catName(lang, c)}</b>}
             <span className="mono" data-tip-overflow data-tip={saveTo}>
               {saveTo}
             </span>
@@ -390,17 +416,17 @@ function ViewA({ r, onId }: { r: Row; onId: (id: string) => void }) {
         {l && <Conns id={r.id} n={l.conns} />}
         {ext === "zip" && !done && <ZipPreview id={r.id} />}
       </More>
-      <div className="pacts">
+      <div className="pacts" aria-busy={busy}>
         <span className="sp err-t clip1" role="alert" data-tip-overflow data-tip={err || undefined}>
           {err}
         </span>
-        <button type="button" className="fx btn btn-g" onClick={cancel}>
+        <button type="button" className="fx btn btn-g" aria-disabled={busy} onClick={cancel}>
           {t("info.cancel")}
         </button>
-        <button type="button" className="fx btn btn-s" onClick={() => void confirm(true)}>
+        <button type="button" className="fx btn btn-s" aria-disabled={busy} onClick={() => confirm(true)}>
           {t("pop.later")}
         </button>
-        <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!armed} onClick={() => armed && void confirm(false)}>
+        <button type="button" className="fx btn btn-p fx-strong" aria-disabled={!armed || busy} onClick={() => armed && confirm(false)}>
           {t("pop.download")}
           <kbd>Enter</kbd>
         </button>

@@ -289,7 +289,9 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 /* ---------- v2 download window (Popup.tsx; design/mockups/v2 a, b, c) ---------- */
 #root:has(> .pop) { display: block; }
 .pop { height: 100vh; display: flex; flex-direction: column; background: var(--sunk); color: var(--tx-2); }
-.ppad { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px 18px; display: flex; flex-direction: column; }
+.ppad { flex: 1; min-height: 0; overflow: auto; scroll-padding-block: 12px; padding: 16px 18px 18px; display: flex; flex-direction: column; }
+.ppad > * { flex-shrink: 0; }
+.ppad > :has(+ .pacts) { margin-bottom: 16px; }
 .ppad > .pacts { margin-top: auto; } /* one window size: the buttons stay on the bottom edge (useFit keeps >= 16px above) */
 .pfig { margin-top: 14px; }
 .pdir { font-weight: 500; color: var(--tx-2); }
@@ -359,6 +361,14 @@ html:lang(km) .pct.done, html:lang(km) .pct.err { font-family: var(--f-khmer), v
 .psafe .prow > .clip1 { min-width: 0; } .psafe .pnone { flex: none; }
 .psafe .warn-l .ico { color: var(--warn); }
 .bar.pbar.done { margin-top: 14px; }
+@media (max-width: 519px) {
+  .ppad { padding-inline: 12px; }
+  .pacts, .pfhead { flex-wrap: wrap; }
+  .pacts { justify-content: flex-end; }
+  .pacts .btn { padding-inline: 8px; }
+  .pacts .pask, .pacts .err-t:not(:empty) { flex-basis: 100%; }
+  .pstats { grid-template-columns: minmax(0, 1fr); }
+}
 .row.is-selected .ext.danger { color: var(--tx-1); }
 @media (max-width: 759px) { .foot .cnt { display: none; } }
 
@@ -432,7 +442,7 @@ button.sfchip.more:hover { background: var(--chip-hover); }
 .pfield .in { gap: 8px; }
 .pfi.ft { width: 22px; height: 22px; }
 .pfpath { display: flex; align-items: center; gap: 6px; line-height: 1.5; }
-.pfpath > b { flex: none; font-weight: 600; color: var(--tx-1); }
+.pfpath > b { flex: none; max-width: 65%; font-weight: 600; color: var(--tx-1); }
 .pfpath > .mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--tx-3); font-size: 12px; }
 .pfpath > .mono { white-space: nowrap; }
 .pwhy { margin: 6px 0 0; line-height: 1.6; }
