@@ -760,6 +760,7 @@ pub fn grab_login(app: &App, start: &str, user: Option<String>, password: Option
 /// one crawl at a time (the wizard's or a project round's), with its progress for the UI
 pub async fn grab_crawl(cfg: gdm_core::grab::Config) -> R<gdm_core::grab::Report> {
     use std::sync::atomic::Ordering::SeqCst;
+    #[cfg(windows)] // only Windows renders pages (elsewhere `mut` failed clippy on unix CI, 2026-12-27)
     let mut cfg = cfg;
     #[cfg(windows)]
     if cfg.run_js {

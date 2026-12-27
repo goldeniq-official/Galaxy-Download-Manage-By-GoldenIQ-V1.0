@@ -25,7 +25,8 @@ fn challenge(r: &Response) -> String {
 }
 
 /// a 401's body is read (at most 64 KiB, 10 s in all) so its connection goes back to the client's pool for the
-/// next leg
+/// next leg (only the Windows handshake has legs: elsewhere it was dead code, clippy failed on unix CI 2026-12-27)
+#[cfg(windows)]
 async fn drain(mut r: Response) {
     let mut left = 64 * 1024usize;
     let end = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
