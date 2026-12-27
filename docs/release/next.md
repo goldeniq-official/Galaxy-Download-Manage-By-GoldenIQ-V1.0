@@ -36,6 +36,7 @@
 - ផ្ទាំង terminal ខ្មៅលែងលោតឡើងពេលចុច ឬពេលពិនិត្យមេរោគ។
 - ផ្អាក បន្ត និងចាប់ផ្ដើមឡើងវិញ ធ្វើការត្រឹមត្រូវ ទោះ server ប្ដូរឯកសារ ឬឆ្លើយតែមួយផ្នែក។
 - ឯកសារទទេ (0 byte), drive ដែល map និងឈ្មោះខ្មែរវែងៗ លែងបរាជ័យ។
+- ការទាញយកលែងគាំងយូរនៅជិតចប់ ពេល connection មួយស្ងាត់ ឬយឺត។
 - GDM មិនដែលទាញដោយរំលង proxy ដោយស្ងាត់ទេ។
 - ការព្រមានពេល folder មិនមែន NTFS បង្ហាញឡើងវិញ។
 - "ពិនិត្យឥឡូវ" ប្រាប់ច្បាស់ពេលអ្នកមានកំណែចុងក្រោយ។
@@ -43,7 +44,7 @@
 ## ដែនកំណត់ដែលដឹងរួច
 
 1. **គ្មានហត្ថលេខា Authenticode** ដូច្នេះ SmartScreen អាចព្រមាន។ ផ្ទៀងផ្ទាត់ដោយ `SHA256SUMS.txt` និង `gh attestation verify`។
-2. **ល្បឿនធៀប IDM 6.43.21** វាស់តែក្នុង Windows Sandbox ជាមួយ server ក្នុងម៉ាស៊ីន៖ ស្មើគ្នាលើ 4 ក្នុង 5 តេស្ត និងលឿនជាង 31% ពេលឯកសារតូច (មធ្យម 1.06)។ មិនទាន់វាស់លើ Internet ពិតទេ។
+2. **ល្បឿនធៀប IDM 6.43.21** លើ Internet ពិត (5 CDN, ខ្សែប្រហែល 100 Mbit/s, Windows Sandbox)៖ ស្មើគ្នាលើ 3 និងយឺតជាងប្រហែល 3% លើ 2 (មធ្យម 0.99)។ ជាមួយ server ក្នុងម៉ាស៊ីន៖ ស្មើគ្នាលើ 4 ក្នុង 5 តេស្ត និងលឿនជាង 31% ពេលឯកសារតូច។ មិនទាន់វាស់លើខ្សែលឿនជាងនេះទេ។
 3. Extension មិនទាន់នៅក្នុង Chrome Web Store, Edge Add-ons ឬ Firefox Add-ons ទេ។
 4. បានសាកលើម៉ាស៊ីនពិតតែ Windows 11 x64។ Windows 10, ARM64, macOS និង Linux ជា preview។ macOS មិនទាន់ notarize (បើកម្ដង រួច System Settings › Privacy & Security › Open Anyway)។
 5. ការបើកកុំព្យូទ័រពីដេកតាមម៉ោង queue និងការដាច់ភ្លើង មិនទាន់សាកលើម៉ាស៊ីនពិត។
@@ -87,6 +88,7 @@ Your downloads and settings from 1.0.0 are kept. If you loaded the extension by 
 - Black terminal windows no longer flash on clicks or virus scans.
 - Pause, resume and start over work correctly even when the server changes the file or answers with only a part of it.
 - Empty (0-byte) files, mapped drives and long Khmer names no longer fail.
+- A download no longer waits long near its end when one connection goes silent or slow.
 - GDM never silently downloads around your proxy.
 - The warning for a folder that is not on NTFS shows again.
 - "Check now" says so when you have the latest version.
@@ -94,7 +96,7 @@ Your downloads and settings from 1.0.0 are kept. If you loaded the extension by 
 ### Known limitations
 
 1. **No Authenticode signature**, so SmartScreen may warn. Check `SHA256SUMS.txt` and `gh attestation verify`.
-2. **Speed against IDM 6.43.21** was measured only in Windows Sandbox with a server on the same PC: equal in 4 of 5 tests and 31% faster for small files (1.06 on average). Not yet measured on the real Internet.
+2. **Speed against IDM 6.43.21** on the real Internet (5 CDNs, a line of about 100 Mbit/s, Windows Sandbox): equal on 3, about 3% slower on 2 (0.99 on average). With a server on the same PC: equal in 4 of 5 tests and 31% faster for small files. Not measured on a faster line.
 3. The extension is not yet in the Chrome Web Store, Edge Add-ons or Firefox Add-ons.
 4. Only Windows 11 x64 has been tested on real machines. Windows 10, ARM64, macOS and Linux are previews. macOS is not notarized (open it once, then System Settings › Privacy & Security › Open Anyway).
 5. Waking the computer for a queue's schedule, and power loss, have not been tested on real machines.

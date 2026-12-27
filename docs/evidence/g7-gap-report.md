@@ -19,7 +19,7 @@ owner publishes a beta build (push + release, owner-only) and recruits the teste
 | 7 | Drag a finished file out of a toast | the row in the list can be dragged out (2026-12-25); not the toast | [Open] / [Open folder] | decisions 2026-11-13 (P3) |
 | 8 | ~~Choosing which toolbar buttons show~~ **closed 2026-12-23**: right-click the toolbar (or Tasks › Toolbar buttons…) | — | — | decisions 2026-12-23 |
 | 9 | PAC scripts that name SOCKS (WinHTTP limit) | such routes are refused, not silently direct | set SOCKS manually | decisions 2026-11-13 |
-| 10 | Speed against IDM 6.43.21 measured in Windows Sandbox (2026-12-26): geometric mean 1.058, equal on 4 of 5 and faster on small files | loopback in a VM, not a real network | a run on a real LAN or the Internet | decisions 2026-12-26 |
+| 10 | Speed against IDM 6.43.21: real Internet, 5 CDNs (2026-12-27): geometric mean 0.992, equal on 3, about 3 % slower on 2; loopback in Windows Sandbox (2026-12-26): 1.058 | none to notice on a ~100 Mbit/s line; faster lines not measured | - | docs/v2/perf.md |
 | 11 | Microsoft Store (MSIX) | no Store listing | NSIS installer + GitHub Releases | decisions 2026-11-13 |
 | 12 | Video component install needs the owner-signed `components.json` | until published, the video install button fails | — | G7.md §8 |
 | 13 | ~~Site grabber (§04 Grabber rows)~~ **closed in G9**: Tasks › Site grabber (depth, other sites, file types, a login for the start page; never opens logout/delete links, reads pages only); `crates/gdm-core/src/grab.rs`, tests `g9_grabber` (24) | — | — | decisions 2026-11-13 (G9) |
