@@ -239,8 +239,15 @@ pub fn rename(f: &File, dir: &Dir, from: &str, leaf: &str, replace: bool) -> Res
 /// a finished file to another place; another disk = a copy, then the old one goes
 pub fn move_file(from: &Path, to: &Path) -> Result<(), FsError> {
     let e = |x: std::io::Error| FsError::Io(x.to_string());
-    if std::fs::symlink_metadata(to).is_ok() {
-        return Err(FsError::Exists); // as on Windows: never over a file that is there
+    if let Ok(t) = std::fs::symlink_metadata(to) {
+        // a folder that ignores letter case (macOS) finds `to` when only the case changes: that is this very file
+        // (one name only: two hard links that differ in case are two names, and rename(2) between them does nothing)
+        use std::os::unix::fs::MetadataExt;
+        let low = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        let same = t.nlink() == 1 && std::fs::symlink_metadata(from).is_ok_and(|f| (f.dev(), f.ino()) == (t.dev(), t.ino()));
+        if !(same && from.parent() == to.parent() && low(from) == low(to)) {
+            return Err(FsError::Exists); // as on Windows: never over a file that is there
+        }
     }
     match std::fs::rename(from, to) {
         Err(x) if x.kind() == std::io::ErrorKind::CrossesDevices => {
