@@ -143,4 +143,4 @@ button, input, select { font: inherit; color: inherit; border: 0; outline: none;
   .fx.toggle[aria-checked="true"]:focus-visible::after { background: Highlight !important; }
 }
 
-@media (prefers-reduced-motion: reduce) { * { transition-duration: 0ms !important; animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0ms !important; animation: none !important; } }

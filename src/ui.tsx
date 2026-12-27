@@ -63,7 +63,7 @@ export function Tabs<T extends string>({ value, items, label, onChange }: { valu
     measure();
     // labels change width when the language switches or the Khmer font arrives: the capsule stuck out past the bar
     const ro = new ResizeObserver(measure);
-    for (const b of Array.from(el.children).slice(1)) ro.observe(b);
+    for (const b of Array.from(el.children).slice(1)) ro.observe(b, { box: "border-box" });
     return () => ro.disconnect();
   }, [at, items.length, value]);
   const onKey = (e: RKE<HTMLDivElement>) => {

@@ -19,10 +19,11 @@ select.sel option { background: var(--shell); color: var(--tx-1); }
 .modal.wide { width: 640px; }
 /* dialogs hang from a fixed top (.scrim): when content grows only the bottom moves, never the title or the fields.
    Dialogs whose content changes a lot (.tall) have a fixed height: footer pinned at the bottom, body scrolls. */
-.modal { max-width: calc(100vw - 32px); max-height: calc(100vh - clamp(16px, 9vh, 72px) - 16px); overflow: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; }
+.scrim { --dialog-top: clamp(48px, 9vh, 72px); padding-top: var(--dialog-top); }
+.modal { max-width: calc(100vw - 32px); max-height: calc(100vh - var(--dialog-top) - 16px); overflow: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; overflow-wrap: anywhere; }
 .modal > * { flex: none; }
 .modal > .mfoot { margin-top: auto; padding-top: 20px; }
-.modal.tall { height: min(620px, calc(100vh - clamp(16px, 9vh, 72px) - 16px)); }
+.modal.tall { height: 620px; }
 /* one reserved line for a dialog error: it appears without moving anything */
 .in:has(input[aria-invalid="true"]) { background: color-mix(in srgb, var(--err) 14%, var(--field)); }
 .pacts > .sp.err-t { margin: 0; min-width: 0; }
@@ -61,11 +62,16 @@ select.sel option { background: var(--shell); color: var(--tx-1); }
 }
 /* mini 360-479 (IDM progress-dialog replacement): list only */
 @media (max-width: 479px) {
-  .rail, .foot, .top .search, .cols { display: none; }
+  .body:not(:has(.sfm)) { grid-template-columns: minmax(0, 1fr); }
+  .body:not(:has(.sfm)) .rail, .foot, .top .search, .cols { display: none; }
+  .top[data-search] .search { display: flex; }
   .list { padding: 0 6px 6px; }
 }
 @media (max-height: 260px) {
-  .top, .foot, .banner { display: none; }
+  .col > .top, .foot, .banner { display: none; }
+  .col > .top[data-search] { display: flex; padding-block: 4px; }
+  .col > .top[data-search] > :not(.search) { display: none; }
+  .col > .top[data-search] .search { margin: 0; max-width: none; }
 }
 span.bar { display: block; }
 /* radio tabs: the checked one carries the accent (aria-checked; aria-selected is not allowed on role=radio) */
@@ -152,7 +158,7 @@ span.bar { display: block; }
 .empty p { margin: 0; font-size: 13px; }
 
 /* Settings: one dialog over the app (IDM Options, Mazer Settings). Fixed size: switching sections never resizes it. */
-.modal.setdlg { width: min(1040px, calc(100vw - 32px)); height: min(720px, calc(100vh - clamp(16px, 9vh, 72px) - 16px)); padding: 0; overflow: hidden; display: grid; grid-template-columns: minmax(170px, 232px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+.modal.setdlg { width: 1040px; height: 720px; padding: 0; overflow: hidden; display: grid; grid-template-columns: clamp(170px, 23vw, 232px) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
 .setnav { grid-row: 1 / 3; display: flex; flex-direction: column; gap: 2px; padding: 18px 10px; overflow: auto; background: var(--row); }
 .setnav h2 { margin: 0 0 10px; padding: 0 12px; font-size: 18px; font-weight: 700; color: var(--tx-1); }
 .setnav .nav { height: 40px; flex: none; }
@@ -240,11 +246,22 @@ span.bar { display: block; }
 :root[data-theme="light"] .mi { color: var(--tx-1); }
 .mi:hover { background: rgba(255,255,255,.08); }
 :root[data-theme="light"] .mi:hover { background: var(--chip-hover); }
-.menu { min-width: 240px; }
+.menu { min-width: 240px; width: max-content; max-height: calc(100vh - 56px); overflow-wrap: anywhere; }
+.menu > * { flex: none; }
+.mi > span { min-width: 0; }
+.scrim[inert] { z-index: calc(var(--z-modal) - 1); }
 /* dialogs and menus arrive by fading (Mazer: glass does not move): backdrop 180 ms, card 220 ms */
 @keyframes gdm-fade-in { from { opacity: 0; } to { opacity: 1; } }
 .scrim { animation: gdm-fade-in 180ms var(--ease-out) both; }
-.modal, .menu, .toast { animation: gdm-fade-in 220ms var(--ease-out) both; }
+.modal, .menu, .toast { animation: gdm-fade-in var(--motion-base) var(--ease-out) both; }
+.sbody, .ob > .card, .sfnew, .pmore-body, .ppad, .sec > .btn[aria-expanded=true] + .list-card {
+  animation: gdm-fade-in var(--motion-quick) var(--ease-out);
+}
+.bar > i, .psegs > i > b { transition: width var(--motion-slow) var(--ease-out); }
+.mi, .check, .mini, .act, .pill, .sfg, .sfadd, .pmore, .colh {
+  transition: background-color var(--motion-hover) var(--ease-out), color var(--motion-hover) var(--ease-out);
+}
+.btn-s:active:not(:disabled), .btn-g:active:not(:disabled) { transform: scale(.98); }
 /* scrollbar thumb lights up under the pointer (Mazer) */
 ::-webkit-scrollbar-thumb:hover { background-color: #4a5060; }
 
@@ -465,3 +482,81 @@ html.droppage, html.droppage body, html.droppage #root { background: transparent
 .droptile { width: 56px; height: 56px; display: grid; place-items: center; border-radius: var(--r-box); background: var(--shell); cursor: grab; user-select: none; }
 .droptile:hover { background: var(--chip-hover); }
 .droptile.is-over { background: var(--accent-grad); }
+
+/* A customized toolbar may have up to nine tools, in any order. Keep the search
+   and Tasks reachable even when an extra line of buttons is needed. */
+.col > .top { flex-wrap: wrap; }
+.col > .top .search { flex: 1 1 120px; max-width: 240px; }
+.foot > .sp { flex-basis: auto; }
+.foot .spd { white-space: nowrap; }
+@media (max-width: 579px) {
+  .col > .top { gap: 4px; padding-inline: 8px; }
+  .col > .top > .btn-p { width: 34px; padding: 0; }
+  .col > .top > .btn-p span, .tsep { display: none; }
+  .col > .top .search { flex-basis: 110px; min-width: 110px; }
+}
+@media (max-width: 839px) {
+  .foot { gap: 6px; padding-inline: 8px; }
+  .foot .spd b { min-width: 0; }
+  .foot:has(.banner) .cnt { display: none; }
+}
+
+/* First run sits below the title bar. Keep Next in view when there is room
+   for a browser list, then scroll the whole step on very short displays. */
+.ob { --space: max(20px, (100vh - 540px) / 2); padding-top: var(--space); grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.ob > .card { max-height: calc(100vh - 44px - var(--space) - 20px); overflow-wrap: anywhere; }
+.ob > .card > .list-card, .setdlg .sbody { container-type: inline-size; }
+@media (max-height: 480px), (max-width: 539px) {
+  .ob { padding: 12px; }
+  .ob > .card { max-height: none; padding: 16px; }
+  .ob > .card > .list-card { overflow: visible; }
+  .ob .mfoot .btn { padding-inline: 10px; min-width: 0; }
+}
+
+/* Preserve the section list, switching to the same icon rail as the main window. */
+@media (max-width: 699px) {
+  .modal.setdlg { grid-template-columns: 52px minmax(0, 1fr); scrollbar-gutter: auto; }
+  .setnav { padding: 10px 6px; }
+  .setnav .nav { justify-content: center; }
+  .setnav h2, .setnav .nav .lbl { display: none; }
+  .sethead { padding: 8px 10px; }
+  .setdlg .sbody { padding: 0 8px 12px; }
+}
+@media (max-height: 260px) {
+  .modal.setdlg { grid-template-rows: auto auto; overflow-y: auto; }
+  .setdlg .setnav { position: sticky; top: 0; max-height: calc(100vh - 64px); }
+  .setdlg .sbody { overflow: visible; }
+}
+.opt > .t { overflow-wrap: anywhere; }
+.opt > .sel, .opt > .btn, .opt > img, .tabs { max-width: 100%; }
+.opt > img { height: auto; }
+.tab { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.fld, .in, .check > span { min-width: 0; }
+.opt:not(.col-opt) { flex-wrap: wrap; }
+.opt:not(.col-opt) > .t { flex-basis: 140px; }
+.opt > .qpick { flex-basis: 148px; }
+@container (max-width: 480px) {
+  .opt { padding: 10px; gap: 8px; }
+  .opt .tab { padding-inline: 8px; }
+  .opt .btn { padding-inline: 10px; white-space: normal; }
+  .opt .hl-add, .opt .two { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .opt .hl-row { gap: 6px; }
+  .opt .t:has(~ .tabs, ~ .snd, ~ img) { flex-basis: 100%; }
+  .opt .short { max-width: 100%; }
+}
+@media (max-width: 539px) {
+  .modal:not(.setdlg) { padding: 14px; }
+  .modal .two { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .modal .btn { white-space: normal; max-width: 100%; padding-inline: 10px; }
+  .mfoot { justify-content: flex-end; }
+  .sfscroll { padding: 10px; }
+  .sfhead, .sfcard .prow { flex-wrap: wrap; gap: 8px; }
+  .sfcard .pcol, .sfhead .pcol { flex-basis: 128px; }
+}
+.sfname, .sfnote, .sfhead { overflow-wrap: anywhere; }
+.sfchip.site { max-width: 100%; white-space: normal; overflow-wrap: anywhere; height: auto; min-height: 26px; }
+.sfchip > button { flex: none; }
+.sfaddin { max-width: 100%; }
+.sfaddin input { min-width: 0; }
+.pwhy, .pchk, .pask, .toast .tt { overflow-wrap: anywhere; }
+.btn[aria-expanded] > span { transition: transform var(--motion-quick) var(--ease-out); }

@@ -191,9 +191,9 @@ export function SettingsView() {
       <nav className="setnav" aria-label={t("nav.settings")}>
         <h2>{t("nav.settings")}</h2>
         {secs.map(([k, ic, label]) => (
-          <button key={k} type="button" className={"fx nav" + (navK === k ? " is-selected" : "")} aria-current={navK === k ? "true" : undefined} onClick={() => go(k)}>
+          <button key={k} type="button" className={"fx nav" + (navK === k ? " is-selected" : "")} aria-current={navK === k ? "true" : undefined} aria-label={label} data-tip={label} data-tip-overflow data-tip-side="right" onClick={() => go(k)}>
             <Icon n={ic} lg fill={navK === k} />
-            <span className="lbl">{label}</span>
+            <span className="lbl" data-tip-measure>{label}</span>
           </button>
         ))}
       </nav>
@@ -203,7 +203,7 @@ export function SettingsView() {
           <Icon n="x" />
         </button>
       </div>
-      <div className="sbody">
+      <div className="sbody" key={page}>
         {page === "general" && (
           <>
             <Sec id="general" title={t("set.general")}>
@@ -899,7 +899,7 @@ export function Onboarding() {
   return (
     <div id="shell" className="win">
       <div className="ob">
-        <div className="card" role="dialog" aria-label={t(`ob.t${step}`)}>
+        <div className="card" key={step} role="dialog" aria-label={t(`ob.t${step}`)}>
           <div className="dots" aria-hidden="true">
             {[1, 2, 3].map((n) => (
               <i key={n} className={n === step ? "on" : n < step ? "past" : ""} />

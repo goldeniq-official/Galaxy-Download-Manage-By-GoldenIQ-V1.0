@@ -226,7 +226,7 @@ async function scheduleProject(p: GrabSummary) {
 }
 
 function NavBtn({ ic, label, n, sel, sub, onClick, onMenu, onRows }: { ic: string; label: string; n?: number; sel: boolean; sub?: boolean; onClick: () => void; onMenu?: (x: number, y: number) => void; onRows?: () => void }) {
-  // labels are visible from 760 px (sidebar 196 px); below that the icon button needs its name
+  // In the full rail the visible label supplies the name. Only the icons need an override.
   const showLabel = useWide() >= 760;
   const [over, setOver] = useState(false);
   const rows = (e: DragEvent) => !!onRows && (e.dataTransfer.types.includes(ROWS_DRAG) || !!outRow);
@@ -237,7 +237,7 @@ function NavBtn({ ic, label, n, sel, sub, onClick, onMenu, onRows }: { ic: strin
       aria-current={sel ? "page" : undefined}
       aria-label={showLabel ? undefined : label}
       data-tip={label}
-      data-tip-overflow={showLabel || undefined}
+      data-tip-overflow
       data-tip-side="right"
       onClick={onClick}
       onContextMenu={onMenu && ((e) => (e.preventDefault(), onMenu(e.clientX, e.clientY)))}
@@ -465,7 +465,8 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
   const [menu, setMenu] = useState<{ x: number; y: number; label: string; groups: MenuGroup[] } | null>(null);
   const w = useWide();
   // toolbar words need ~860 px beside the 196 px sidebar; below that the buttons are icons with their name as a tooltip
-  const words = w >= 1100;
+  const tb = shownTb(settings!.columns);
+  const words = w >= 1100 + Math.max(0, tb.length - TB_DEFAULT.length) * 150;
   const narrow = w < 760;
   const shown = shownCols(settings!.columns);
   const order = colOrder(settings!.columns);
@@ -647,7 +648,6 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
       ],
     });
   };
-  const tb = shownTb(settings!.columns);
   const saveTb = (l: Tb[]) => void useStore.getState().saveSettings({ columns: [...keep("tb:"), `tb:${l.join(",")}`] });
   // `on` = the button right-clicked: it moves by the menu too (dragging it does the same)
   const tbMenu = (x: number, y: number, on?: Tb) => {
@@ -692,6 +692,10 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     batch: { ic: "list-bullets", label: t("tb.b.batch"), onClick: () => useStore.getState().setDlg({ k: "batch" }) },
   };
   const searchRef = useRef<HTMLInputElement>(null);
+  const [searching, setSearching] = useState(false);
+  useLayoutEffect(() => {
+    if (searching) searchRef.current?.focus();
+  }, [searching]);
 
   const click = (e: RME, r: Row, i: number) => {
     const s = useStore.getState();
@@ -752,7 +756,7 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
       const key = e.key.toLowerCase();
       if (key === "f") {
         e.preventDefault();
-        searchRef.current?.focus();
+          setSearching(true);
       } else if (key === "a" && !typing()) {
         e.preventDefault();
         useStore.setState({ selAll: true, sel: new Set() });
@@ -794,16 +798,17 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
     <main className="main" onDragOver={(e) => e.preventDefault()} onDrop={(e) => void onDrop(e)}>
       <div className="col">
         <div
-          className="top"
+            className="top"
+            data-search={searching || !!q || undefined}
           onContextMenu={(e) => {
             if ((e.target as Element).closest("input")) return; // the search box keeps its own menu
             e.preventDefault();
             tbMenu(e.clientX, e.clientY, (e.target as Element).closest<HTMLElement>("[data-tb]")?.dataset.tb as Tb | undefined);
           }}
         >
-          <button type="button" className="fx btn btn-p fx-strong" onClick={() => useStore.getState().setAdding(true)}>
+          <button type="button" className="fx btn btn-p fx-strong" aria-label={t("tb.add")} data-tip={w < 580 ? t("tb.add") : undefined} onClick={() => useStore.getState().setAdding(true)}>
             <Icon n="plus" />
-            {t("tb.add")}
+            <span>{t("tb.add")}</span>
           </button>
           {tb.map((b, i) => (
             <Fragment key={b}>
@@ -814,7 +819,12 @@ function Main({ onWhy }: { onWhy: (k: string) => void }) {
           <ToolBtn ic="dots-three" label={t("tasks.menu")} words={false} menu onClick={(e) => tasks(e.currentTarget)} />
           <label className="search">
             <Icon n="magnifying-glass" />
-            <input ref={searchRef} type="search" value={q} placeholder={t("search")} aria-label={t("search")} onChange={(e) => setQ(e.target.value)} />
+            <input ref={searchRef} type="search" value={q} placeholder={t("search")} aria-label={t("search")}
+              onFocus={() => setSearching(true)} onBlur={() => setSearching(false)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !e.nativeEvent.isComposing && !q) e.currentTarget.blur();
+              }}
+              onChange={(e) => setQ(e.target.value)} />
           </label>
         </div>
         <div className="list" ref={scroller} role="grid" aria-label={title} aria-multiselectable="true" aria-rowcount={total + 1} onKeyDown={onKey}>

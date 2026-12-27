@@ -27,7 +27,7 @@ type Place = { left: number; top: number; side: Side; arrow: number; width: numb
 
 const isTruncated = (anchor: HTMLElement) => {
   const a = anchor.querySelector<HTMLElement>("[data-tip-measure]") ?? anchor; // the cut-off part, when it is a child
-  return a.scrollWidth > a.clientWidth + 1 || a.scrollHeight > a.clientHeight + 1;
+  return (a !== anchor && !a.getClientRects().length) || a.scrollWidth > a.clientWidth + 1 || a.scrollHeight > a.clientHeight + 1;
 };
 const hasContent = (a: HTMLElement) => !!(a.getAttribute("data-tip") ?? "").trim() && (!a.hasAttribute("data-tip-overflow") || isTruncated(a));
 const sideOf = (a: HTMLElement): Side => {
