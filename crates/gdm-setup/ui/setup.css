@@ -78,34 +78,34 @@ footer { margin-top: auto; display: flex; align-items: center; gap: 8px; padding
 .track i { position: absolute; inset: 0 auto 0 0; width: 34%; border-radius: 4px; background: var(--accent-grad); animation: slide 1.25s var(--ease-in-out) infinite; }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 
-/* done */
-.ok, .bad { display: inline-flex; align-self: flex-start; align-items: center; gap: 6px; margin-top: 4px; padding: 3px 12px 3px 8px; border-radius: var(--r-pill); font-weight: 700; font-size: 12px; }
-.ok { background: rgba(181,230,29,.14); color: var(--done); }
-.bad { background: var(--err-wash); color: var(--err); }
-.ok .ico, .bad .ico { width: 14px; height: 14px; stroke-width: 2.6; }
-.browsers { margin-top: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.brow { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 9px 0 12px; border-radius: var(--r-box); background: var(--card-a); min-width: 0; }
+.bad { display: inline-flex; align-self: flex-start; align-items: center; gap: 6px; margin-top: 4px; padding: 3px 12px 3px 8px; border-radius: var(--r-pill); font-weight: 700; font-size: 12px; background: var(--err-wash); color: var(--err); }
+.bad .ico { width: 14px; height: 14px; stroke-width: 2.6; }
+
+/* done: pick a browser, then its steps, one action a line */
+.browsers { margin-top: 18px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.browsers:has(.brow:nth-child(5)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.brow { display: flex; align-items: center; gap: 6px; height: 48px; padding: 0 7px 0 14px; border-radius: var(--r-box); background: var(--card-a); min-width: 0; transition: background var(--motion-base) var(--ease-out); }
+.brow:only-child, .none { grid-column: 1 / -1; }
+.brow.now { background: var(--accent-wash); }
 .brow b { flex: 1; color: var(--tx-1); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.brow .tile { width: 30px; height: 30px; border-radius: 9px; }
-.brow .tile .ico { width: 16px; height: 16px; }
-.brow .btn-s.sent { background: var(--accent-wash); color: var(--accent); }
-.none { grid-column: 1 / -1; color: var(--tx-muted); font-size: 12.5px; padding: 14px; border-radius: var(--r-box); background: var(--card-a); }
-.how { list-style: none; margin-top: 14px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.how li { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--tx-3); }
-.how i { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--chip); font: 700 11px/1 var(--f-latin); font-style: normal; color: var(--tx-1); flex: none; margin-top: 1px; }
+.brow .btn-s { padding: 0 11px; }
+.brow .btn-s.sent { background: none; color: var(--accent); }
+.brow .btn-s.sent:hover { background: var(--chip-hover); }
+.brow .btn-s:disabled { background: none; color: var(--tx-muted); font-size: 12px; padding: 0 7px; cursor: default; }
+.none { color: var(--tx-muted); font-size: 12.5px; padding: 14px; border-radius: var(--r-box); background: var(--card-a); }
+.hint { margin-top: 16px; color: var(--tx-3); font-size: 13px; }
+.how { list-style: none; margin-top: 16px; display: grid; gap: 7px; overflow-wrap: anywhere; }
+.how[hidden] { display: none; }
+.how li { display: flex; gap: 11px; align-items: flex-start; font-size: 13px; line-height: 22px; color: var(--tx-2); }
+.how i { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--chip); font: 700 11.5px/1 var(--f-latin); font-style: normal; color: var(--tx-1); flex: none; }
+.how code { padding: 2px 7px; border-radius: 6px; background: var(--chip); font: 500 12px var(--f-mono), monospace; color: var(--tx-1); white-space: nowrap; }
 
 .err { margin-top: 16px; padding: 10px 12px; border-radius: var(--r-ctl); background: var(--field); font: 500 12px var(--f-mono), monospace; color: var(--tx-3); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 
-/* Six browser choices plus the manual installation steps can exceed the
+/* Many browsers plus the manual steps, or a long error, can exceed the
    fixed window. Scroll the instructions or error, keeping the actions in place. */
 main, .details, .err { min-height: 0; }
 .details, .err { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
-.how { overflow-wrap: anywhere; padding-bottom: 4px; }
-.browsers:has(.brow:nth-child(5)) { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; gap: 6px; }
-.browsers:has(.brow:nth-child(5)) .brow { height: 44px; padding: 0 5px 0 9px; gap: 4px; }
-.browsers:has(.brow:nth-child(5)) .tile { display: none; }
-.browsers:has(.brow:nth-child(5)) .btn-s { padding-inline: 9px; }
-.how.manual { grid-template-columns: 1fr 2fr 1fr; }
 .page > footer { flex: none; }
 
 @media (prefers-reduced-motion: reduce) {

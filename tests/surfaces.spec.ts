@@ -19,7 +19,7 @@ for (const lang of ["km", "en"]) {
     const send = (event: Record<string, unknown>) => page.evaluate((e) => {
       (window as unknown as { gdm: (event: unknown) => void }).gdm(e);
     }, event);
-    const browsers = ["Chrome", "Edge", "Firefox", "Brave", "Vivaldi", "Opera"].map((name) => ({ name, key: name.toLowerCase() }));
+    const browsers = ["Chrome", "Edge", "Firefox", "Brave", "Vivaldi", "Opera"].map((name) => ({ name, key: name.toLowerCase(), soon: name === "Firefox" }));
     await send({ t: "hello", lang, version: "1.0.0", dir: "C:/Users/" + "a".repeat(65), installed: false, browsers, payload: true });
     await page.evaluate(() => document.fonts.ready);
     await expect(page.locator("#go")).toBeInViewport({ ratio: 1 });
@@ -32,7 +32,15 @@ for (const lang of ["km", "en"]) {
     await last.focus();
     await last.press("Enter");
     await expect(last).toBeFocused();
-    await send({ t: "unpacked", page: "chrome://extensions" });
+    await expect(page.locator("[data-browser=firefox]")).toBeDisabled(); // not on AMO yet: no dead store page
+    await send({ t: "guide", b: "chrome", page: "" });
+    await expect(page.locator(".how li")).toHaveCount(2);
+    await send({ t: "guide", b: "opera", page: "opera://extensions" });
+    await expect(page.locator(".how li")).toHaveCount(4);
+    await expect(page.locator(".how code")).toHaveText("opera://extensions");
+    await expect(page.locator(".how li").first()).toContainText("Opera");
+    await expect(page.locator(".brow.now")).toContainText("Opera");
+    expect(await page.locator(".brow b").evaluateAll((l) => l.filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent))).toEqual([]);
     await expect(page.locator(".how")).toBeInViewport({ ratio: 1 });
     await expect(page.locator("#open")).toBeInViewport({ ratio: 1 });
     expect(await page.locator("main").evaluate((e) => [e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight])).toEqual([0, 0]);
