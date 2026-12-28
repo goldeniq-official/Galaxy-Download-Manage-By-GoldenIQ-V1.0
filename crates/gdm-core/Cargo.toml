@@ -25,7 +25,7 @@ unicode-normalization = "0.1"
 # a long name is cut between letters as the reader sees them (Khmer clusters): already in the tree
 unicode-segmentation = "1"
 httpdate = "1"
-getrandom = "0.3"
+getrandom = "0.4"
 gdm-auth = { path = "../gdm-auth" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # the grabber's offline copy (offline.rs): both already in the tree through tauri (dom_query: html5ever 0.40)
