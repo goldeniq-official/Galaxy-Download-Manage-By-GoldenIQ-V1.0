@@ -24,7 +24,7 @@ mod win {
     use std::process::Command;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use gdm_bridge::browsers::{add_unpacked, browsers, store_key, store_url};
+    use gdm_bridge::browsers::{add_unpacked, available, browsers, store_key, store_url};
     use serde_json::{json, Value};
     use tao::dpi::LogicalSize;
     use tao::event::{Event, WindowEvent};
@@ -33,7 +33,9 @@ mod win {
     use tao::window::{Icon, WindowBuilder};
     use windows::core::{w, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
-    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE};
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
+    };
     use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
     use windows::Win32::System::Threading::CreateMutexW;
@@ -114,6 +116,8 @@ mod win {
                 (&pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
                 4,
             );
+            // no line round the window (Windows 11 draws a grey one); the shadow stays
+            let _ = DwmSetWindowAttribute(HWND(window.hwnd() as _), DWMWA_BORDER_COLOR, (&DWMWA_COLOR_NONE as *const u32).cast(), 4);
             // Alt alone would put Windows in its menu mode: Setup stood still and the next click was lost (the same as
             // src-tauri/src/popup.rs, no_alt_menu)
             unsafe extern "system" fn sub(
@@ -183,8 +187,11 @@ mod win {
                     let m: Value = serde_json::from_str(&body).unwrap_or_default();
                     match (m["c"].as_str().unwrap_or(""), state) {
                         ("ready", _) => {
-                            let list: Vec<Value> =
-                                browsers().into_iter().filter(|b| b.2).map(|(key, name, _)| json!({ "key": key, "name": name })).collect();
+                            let list: Vec<Value> = browsers()
+                                .into_iter()
+                                .filter(|b| b.2)
+                                .map(|(key, name, _)| json!({ "key": key, "name": name, "soon": !available(key) }))
+                                .collect();
                             let hello = json!({
                                 "t": "hello",
                                 "version": env!("CARGO_PKG_VERSION"),
@@ -208,12 +215,13 @@ mod win {
                             // only a browser this PC has, only its fixed store page
                             let b = m["b"].as_str().unwrap_or("");
                             let ext = app.as_ref().map(|exe| exe.with_file_name("extension")).unwrap_or_default();
-                            if !browsers().into_iter().any(|x| x.0 == b && x.2) {
+                            if !browsers().into_iter().any(|x| x.0 == b && x.2) || !available(b) {
                             } else if let Some(page) = add_unpacked(b, &ext) {
                                 // no store item yet: the page shows the steps for this browser
-                                let _ = webview.evaluate_script(&format!("gdm({})", json!({ "t": "unpacked", "b": b, "page": page })));
+                                let _ = webview.evaluate_script(&format!("gdm({})", json!({ "t": "guide", "b": b, "page": page })));
                             } else if let Some(url) = store_url(store_key(b)) {
                                 open(&url);
+                                let _ = webview.evaluate_script(&format!("gdm({})", json!({ "t": "guide", "b": b, "page": "" })));
                             }
                         }
                         ("link", _) => match m["k"].as_str() {

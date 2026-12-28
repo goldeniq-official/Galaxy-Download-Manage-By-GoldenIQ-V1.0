@@ -11,15 +11,16 @@ const T = {
     f1: "ទាញលឿន ច្រើនខ្សែក្នុងពេលតែមួយ", f1s: "ផ្អាក បន្ត ហើយទាញបន្តពីកន្លែងដែលដាច់",
     f2: "ចាប់ download ពី browser", f2s: "Chrome, Edge, Firefox, Brave, Vivaldi, Opera",
     f3: "ឯកសារត្រូវបានផ្ទៀងផ្ទាត់", f3s: "ពិនិត្យដោយ Windows Security មុនពេលអ្នកបើក",
-    where: "ដំឡើងសម្រាប់តែអ្នក នៅក្នុង", noPayload: "ច្បាប់នេះគ្មានកម្មវិធីដំឡើងនៅខាងក្នុងទេ (build សម្រាប់អ្នកអភិវឌ្ឍ)។",
+    where: "ដំឡើងក្នុង", noPayload: "ច្បាប់នេះគ្មានកម្មវិធីដំឡើងនៅខាងក្នុងទេ (build សម្រាប់អ្នកអភិវឌ្ឍ)។",
     license: "អាជ្ញាប័ណ្ណ", privacy: "ឯកជនភាព", cancel: "បោះបង់", install: "ដំឡើង", update: "ធ្វើបច្ចុប្បន្នភាព",
     runT: "កំពុងដំឡើង…", runP: "ចំណាយពេលតែប៉ុន្មានវិនាទីប៉ុណ្ណោះ។",
     runNote: "បើ GDM កំពុងបើក វានឹងបិទខ្លួនឯង ហើយ download ដែលកំពុងដំណើរការនឹងបន្តពេលបើកម្ដងទៀត។",
-    doneOk: "ដំឡើងរួចរាល់", doneT: "ជំហានចុងក្រោយ៖ ភ្ជាប់ browser របស់អ្នក",
-    doneP: "បន្ថែម extension GDM ទៅ browser ដែលអ្នកប្រើ ដើម្បីឲ្យ GDM ចាប់ download ជំនួស browser។",
-    add: "បន្ថែម", sent: "បានបើក", none: "រកមិនឃើញ browser ទេ។ ពេលក្រោយ អ្នកអាចបន្ថែមពី GDM › ការកំណត់ › Browser។",
-    h1: "ចុច “បន្ថែម” ក្បែរ browser", h2: "នៅក្នុងហាង ចុច “Add to {b}” ឬ “Get”",
-    h2u: "បិទភ្ជាប់ {p} ក្នុង address bar (បានចម្លងរួច) › បើក “Developer mode” › អូស folder “extension” ដែល GDM បើកឲ្យ ទម្លាក់លើទំព័រនោះ", h3: "GDM បង្ហាញ “បានភ្ជាប់” នោះជាការរួចរាល់",
+    doneT: "ដំឡើងរួចហើយ។ ឥឡូវភ្ជាប់ browser",
+    doneP: "បន្ថែម extension ដើម្បីឲ្យ GDM ចាប់ download ជំនួស browser។",
+    add: "បន្ថែម", sent: "បានបើក", soon: "ឆាប់ៗ", none: "រកមិនឃើញ browser ទេ។ ពេលក្រោយ អ្នកអាចបន្ថែមពី GDM › ការកំណត់ › Browser។",
+    hint: "ចុច “បន្ថែម” ក្បែរ browser ដែលអ្នកប្រើ។ ជំហានបន្ទាប់នឹងបង្ហាញនៅទីនេះ។",
+    store: ["នៅក្នុងទំព័រហាង ចុច “Add to {b}” ឬ “Get”", "ត្រឡប់មកទីនេះ ហើយចុច “បើក GDM”"],
+    manual: ["ក្នុង {b} បិទភ្ជាប់ {p} លើ address bar (បានចម្លងរួច) ហើយចុច Enter", "បើក “Developer mode”", "អូស folder “extension” ដែល GDM បើកឲ្យ ទម្លាក់លើទំព័រនោះ", "ត្រឡប់មកទីនេះ ហើយចុច “បើក GDM”"],
     close: "បិទ", open: "បើក GDM",
     failOk: "មិនបានដំឡើង", failT: "ការដំឡើងមិនបានបញ្ចប់",
     failP: "គ្មានអ្វីផ្សេងត្រូវបានប្ដូរទេ។ សូមព្យាយាមម្ដងទៀត ឬប្រាប់យើងជាមួយសារខាងក្រោម។",
@@ -32,15 +33,16 @@ const T = {
     f1: "Fast, many connections at once", f1s: "Pause, resume, and pick up where a download broke",
     f2: "Catches downloads from your browser", f2s: "Chrome, Edge, Firefox, Brave, Vivaldi, Opera",
     f3: "Every file verified", f3s: "Checked by Windows Security before you open it",
-    where: "Installs for you only, in", noPayload: "This copy has no installer inside (a developer build).",
+    where: "Installs in", noPayload: "This copy has no installer inside (a developer build).",
     license: "License", privacy: "Privacy", cancel: "Cancel", install: "Install", update: "Update",
     runT: "Installing…", runP: "This takes only a few seconds.",
     runNote: "If GDM is open it closes itself; running downloads continue when it opens again.",
-    doneOk: "Installed", doneT: "Last step: connect your browser",
-    doneP: "Add the GDM extension to the browsers you use, so GDM catches their downloads.",
-    add: "Add", sent: "Opened", none: "No browser found. You can add it later from GDM › Settings › Browsers.",
-    h1: "Click “Add” next to a browser", h2: "In the store, click “Add to {b}” or “Get”",
-    h2u: "Paste {p} in the address bar (copied) › turn on “Developer mode” › drag the “extension” folder GDM opened onto that page", h3: "GDM shows “Connected”: you're done",
+    doneT: "Installed. Now connect your browser",
+    doneP: "Add the extension so GDM catches downloads instead of the browser.",
+    add: "Add", sent: "Opened", soon: "Soon", none: "No browser found. You can add it later from GDM › Settings › Browsers.",
+    hint: "Click “Add” next to a browser you use. The next steps appear here.",
+    store: ["On the store page, click “Add to {b}” or “Get”", "Come back here and click “Open GDM”"],
+    manual: ["In {b}, paste {p} into the address bar (already copied) and press Enter", "Turn on “Developer mode”", "Drag the “extension” folder GDM opened onto that page", "Come back here and click “Open GDM”"],
     close: "Close", open: "Open GDM",
     failOk: "Not installed", failT: "Setup could not finish",
     failP: "Nothing else was changed. Try again, or tell us with the message below.",
@@ -58,13 +60,11 @@ const ICONS = {
   download: '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
-  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
-  link: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
 };
 
 const $ = (s) => document.querySelector(s);
 const post = (c, x = {}) => window.ipc.postMessage(JSON.stringify({ c, ...x }));
-const S = { lang: "km", page: "welcome", version: "", dir: "", upgrade: false, browsers: [], payload: true, sent: new Set(), busy: false, unpacked: "" };
+const S = { lang: "km", page: "welcome", version: "", dir: "", upgrade: false, browsers: [], payload: true, sent: new Set(), busy: false, guide: null };
 
 function icon(el) {
   el.setAttribute("viewBox", "0 0 24 24");
@@ -74,7 +74,25 @@ function icon(el) {
 function tr(k, v = {}) {
   return (T[S.lang][k] ?? k).replace(/\{(\w+)\}/g, (_, n) => v[n] ?? "");
 }
-const storeName = (k) => (k === "firefox" ? "Firefox" : k === "edge" ? "Edge" : "Chrome");
+// {b: browser key, p: its extensions page, "" = the store}. Brave, Vivaldi and Opera use Chrome's store ("Add to Chrome").
+function steps({ b, p }) {
+  const name = p ? S.browsers.find((x) => x.key === b)?.name : b === "firefox" ? "Firefox" : b === "edge" ? "Edge" : "Chrome";
+  return T[S.lang][p ? "manual" : "store"].map((text, n) => {
+    const li = document.createElement("li");
+    const num = document.createElement("i");
+    num.textContent = String(n + 1);
+    const span = document.createElement("span");
+    const [before, after] = text.replace("{b}", name ?? "browser").split("{p}");
+    span.append(before);
+    if (after !== undefined) {
+      const code = document.createElement("code");
+      code.textContent = p;
+      span.append(code, after);
+    }
+    li.append(num, span);
+    return li;
+  });
+}
 
 function render() {
   document.documentElement.lang = S.lang;
@@ -93,8 +111,9 @@ function render() {
   $("#x").disabled = S.page === "run";
   $("#nopayload").hidden = S.payload;
   $("#go").disabled = !S.payload;
-  const first = S.browsers[0]?.key ?? "chrome";
-  $("#p-done .how li:nth-child(2) span").textContent = tr(S.unpacked ? "h2u" : "h2", { b: storeName(first), p: S.unpacked });
+  $("#hint").hidden = !!S.guide || !S.browsers.some((b) => !b.soon);
+  $("#how").hidden = !S.guide;
+  $("#how").replaceChildren(...(S.guide ? steps(S.guide) : []));
   const step = { welcome: 1, run: 1, fail: 1, done: 2 }[S.page];
   document.querySelectorAll("#steps li").forEach((li) => {
     const n = Number(li.dataset.s);
@@ -112,14 +131,7 @@ function render() {
   }
   for (const b of S.browsers) {
     const row = document.createElement("div");
-    row.className = "brow";
-    const tile = document.createElement("span");
-    tile.className = "tile";
-    const g = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    g.classList.add("ico");
-    g.dataset.i = "globe";
-    icon(g);
-    tile.append(g);
+    row.className = "brow" + (S.guide?.b === b.key ? " now" : "");
     const name = document.createElement("b");
     name.textContent = b.name;
     name.title = b.name;
@@ -127,13 +139,14 @@ function render() {
     btn.type = "button";
     btn.dataset.browser = b.key;
     btn.className = "fx btn btn-s" + (S.sent.has(b.key) ? " sent" : "");
-    btn.textContent = S.sent.has(b.key) ? tr("sent") : tr("add");
+    btn.textContent = tr(b.soon ? "soon" : S.sent.has(b.key) ? "sent" : "add");
+    btn.disabled = !!b.soon;
     btn.onclick = () => {
       post("store", { b: b.key });
       S.sent.add(b.key);
       render();
     };
-    row.append(tile, name, btn);
+    row.append(name, btn);
     list.append(row);
     if (focus === b.key) btn.focus({ preventScroll: true });
   }
@@ -159,12 +172,11 @@ window.gdm = (m) => {
   if (m.t === "hello") {
     Object.assign(S, { version: m.version, lang: m.lang, dir: m.dir, installed: m.installed, browsers: m.browsers, payload: m.payload });
     show("welcome");
-  } else if (m.t === "unpacked") {
-    S.unpacked = m.page; // no store item yet: Setup started the browser and showed the folder; the user pastes the page
+  } else if (m.t === "guide") {
+    // page: no store item yet, so Setup started the browser and showed the folder; the user pastes the page
+    S.guide = { b: m.b, p: m.page };
     render();
-    const steps = $("#p-done .how");
-    steps.classList.add("manual");
-    steps.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    $("#how").scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   } else if (m.t === "done") {
     S.busy = false;
     show("done");
