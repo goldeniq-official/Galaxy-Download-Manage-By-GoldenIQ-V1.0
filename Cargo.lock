@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "galaxy-download-manager"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aes",
  "cbc",
@@ -1524,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "gdm-auth"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.3.4",
@@ -1535,7 +1535,7 @@ dependencies = [
 
 [[package]]
 name = "gdm-bridge"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "embed-resource",
  "libc",
@@ -1546,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "gdm-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1576,7 +1576,7 @@ dependencies = [
 
 [[package]]
 name = "gdm-fixture"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "sha2",
  "tokio",
@@ -1584,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "gdm-media"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aes",
  "cbc",
@@ -1594,7 +1594,7 @@ dependencies = [
 
 [[package]]
 name = "gdm-setup"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "embed-resource",
  "gdm-bridge",
